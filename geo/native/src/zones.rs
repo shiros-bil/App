@@ -26,7 +26,11 @@ impl Default for ZoneTex {
 impl Sim {
     // field: 1 inside zone set, 0 outside (inside region), outside cells replicate nearest inside value, 3x3 blur
     pub fn zone_field(&self, r: u32, in_z: &dyn Fn(usize) -> bool) -> (i64, i64, usize, usize, Vec<f32>) {
-        let [x0, y0, x1, y1] = self.cell_box(r as usize);
+        let b = self.cell_box(r as usize);
+        self.zone_field_box(r, in_z, b)
+    }
+    pub fn zone_field_box(&self, r: u32, in_z: &dyn Fn(usize) -> bool, b: [usize; 4]) -> (i64, i64, usize, usize, Vec<f32>) {
+        let [x0, y0, x1, y1] = b;
         let (bx, by) = (x0 as i64 - 2, y0 as i64 - 2);
         let (w, h) = (x1 - x0 + 5, y1 - y0 + 5);
         let mut ind = vec![-1f32; w * h];
@@ -134,9 +138,25 @@ impl Sim {
         }
         out
     }
-    fn zone_region(&mut self, zt: &mut ZoneTex, r: u32) -> [usize; 4] {
+    // recompute zone textures of region r; with `sub`, only around that cell box (the field depends on
+    // cells at most 4 away, so inputs are read from sub+8 and outputs written to sub+4)
+    fn zone_region(&mut self, zt: &mut ZoneTex, r: u32, sub: Option<[usize; 4]>) -> [usize; 4] {
         let r1 = (r + 1) as u16;
-        let [x0, y0, x1, y1] = self.cell_box(r as usize);
+        let rb = self.cell_box(r as usize);
+        let grow = |b: [usize; 4], m: usize| [b[0].saturating_sub(m), b[1].saturating_sub(m), (b[2] + m).min(GW - 1), (b[3] + m).min(GH - 1)];
+        let isect = |a: [usize; 4], b: [usize; 4]| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+        let (ob, wb) = match sub {
+            Some(sb) => (isect(grow(sb, 4), grow(rb, 2)), isect(grow(sb, 8), rb)),
+            None => (grow(rb, 2), rb),
+        };
+        if ob[2] < ob[0] || ob[3] < ob[1] || wb[2] < wb[0] || wb[3] < wb[1] {
+            return ob;
+        }
+        let inside = |k: usize| {
+            let (i, j) = (k % GW, k / GW);
+            i >= ob[0] && i <= ob[2] && j >= ob[1] && j <= ob[3]
+        };
+        let [x0, y0, x1, y1] = isect(ob, rb);
         for j in y0..=y1 {
             for i in x0..=x1 {
                 let k = j * GW + i;
@@ -149,10 +169,10 @@ impl Sim {
         let has_any = self.g.zones.iter().any(|z| z.r == r && z.c > 0);
         if !has_any {
             zt.cutq.push(r);
-            return [x0, y0, x1, y1];
+            return ob;
         }
         let ctl = &self.ctl;
-        let (bx, by, w, h, f) = self.zone_field(r, &|k| ctl[k] > 0);
+        let (bx, by, w, h, f) = self.zone_field_box(r, &|k| ctl[k] > 0, wb);
         let has_z: HashSet<u32> = self.g.zones.iter().filter(|z| z.c > 0).map(|z| z.r).collect();
         for j in 0..h {
             let cj = by + j as i64;
@@ -165,6 +185,9 @@ impl Sim {
                     continue;
                 }
                 let k = cj as usize * GW + ci as usize;
+                if !inside(k) {
+                    continue;
+                }
                 let rg = self.w.reg[k];
                 if rg == r1 || rg == 0 || !has_z.contains(&(rg as u32 - 1)) {
                     zt.ff[k] = (f[j * w + i] * 255.0).round() as u8;
@@ -184,6 +207,9 @@ impl Sim {
                         continue;
                     }
                     let k = cj as usize * GW + ci as usize;
+                    if !inside(k) {
+                        continue;
+                    }
                     if zt.zid[k] != 0 && zt.zid[k] & 32768 == 0 {
                         continue;
                     }
@@ -205,11 +231,11 @@ impl Sim {
             }
         }
         zt.cutq.push(r);
-        [bx.max(0) as usize, by.max(0) as usize, ((bx + w as i64 - 1).min(GW as i64 - 1)) as usize, ((by + h as i64 - 1).min(GH as i64 - 1)) as usize]
+        ob
     }
     // returns true if textures changed; budget in ms (0 = all)
     pub fn zone_flush(&mut self, zt: &mut ZoneTex, full: bool, budget_ms: f64, clock: &dyn Fn() -> f64) {
-        let regs: Vec<u32> = if full {
+        let regs: Vec<(u32, Option<[usize; 4]>)> = if full {
             zt.zid.iter_mut().for_each(|v| *v = 0);
             zt.ff.iter_mut().for_each(|v| *v = 0);
             zt.cut.clear();
@@ -218,20 +244,22 @@ impl Sim {
             s.sort();
             s.dedup();
             zt.full = true;
-            s
+            s.into_iter().map(|r| (r, None)).collect()
         } else {
-            let mut v: Vec<u32> = self.chr.drain().collect();
-            v.sort();
+            let mut v: Vec<(u32, Option<[usize; 4]>)> = self.chr.drain().map(|(r, b)| (r, Some(b))).collect();
+            v.sort_by_key(|x| x.0);
             v
         };
         let t0 = clock();
         let mut b = zt.dirty.unwrap_or([GW, GH, 0, 0]);
-        for r in regs {
+        for (r, sb) in regs {
             if !full && budget_ms > 0.0 && clock() - t0 > budget_ms {
-                self.chr.insert(r);
+                if let Some(sb) = sb {
+                    self.chr.insert(r, sb);
+                }
                 continue;
             }
-            let bb = self.zone_region(zt, r);
+            let bb = self.zone_region(zt, r, sb);
             b = [b[0].min(bb[0]), b[1].min(bb[1]), b[2].max(bb[2]), b[3].max(bb[3])];
         }
         if b[2] >= b[0] {

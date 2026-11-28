@@ -278,6 +278,26 @@ fn main() {
                 }
                 eprintln!("{} h: reassignments {} total move {:.1}", nn, jumps, moved);
             }
+            "zcheck" => {
+                let clock = app.clock;
+                let mut zt = std::mem::take(&mut app.zt);
+                app.s.zone_flush(&mut zt, false, 0.0, &clock);
+                let (a, b) = (zt.zid.clone(), zt.ff.clone());
+                app.s.zone_flush(&mut zt, true, 0.0, &clock);
+                let re = |v: u16| if v < 32768 { v } else { 0 }; let dz = a.iter().zip(zt.zid.iter()).filter(|(x, y)| re(**x) != re(**y)).count();
+                let dr: usize = (0..a.len()).filter(|&k| zt.zid[k] != 0 && zt.zid[k] < 32768 && (b[k] as i32 - zt.ff[k] as i32).abs() > 1).count();
+                eprintln!("real-id diffs {} ff diffs on zone cells {}", dz, dr);
+                let df = b.iter().zip(zt.ff.iter()).filter(|(x, y)| (**x as i32 - **y as i32).abs() > 1).count();
+                let nz = zt.zid.iter().filter(|v| **v != 0).count();
+                eprintln!("zcheck: zone cells {} zid diffs {} ff diffs {}", nz, dz, df);
+                app.zt = zt;
+            }
+            "fgt" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let t = std::time::Instant::now();
+                for _ in 0..10 { let _ = app.s.front_geom(i); }
+                eprintln!("front_geom {} x10 {:?}", p[1], t.elapsed());
+            }
             "atk" => {
                 for f in &app.s.g.fronts { eprintln!("front divs {} atk {} exec {}", f.divs.len(), f.atk.len(), f.exec); }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();

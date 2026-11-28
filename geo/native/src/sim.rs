@@ -172,7 +172,7 @@ pub struct Sim {
     pub ctl_ver: u64,
     pub own_ver: u64,
     pub econ_ver: u64,
-    pub chr: HashSet<u32>,
+    pub chr: HashMap<u32, [usize; 4]>,
     pub dbl: Vec<[f32; 4]>,
     pub osq: Vec<[f32; 4]>,
     pub anq: Vec<Pocket>,
@@ -229,7 +229,7 @@ impl Sim {
             ctl_ver: 1,
             own_ver: 1,
             econ_ver: 0,
-            chr: HashSet::new(),
+            chr: HashMap::new(),
             dbl: Vec::new(),
             osq: Vec::new(),
             anq: Vec::new(),
@@ -698,7 +698,13 @@ impl Sim {
         self.ctl_ver += 1;
         let rg = self.w.reg[i];
         if rg != 0 {
-            self.chr.insert(rg as u32 - 1);
+            // dirty cell box per region: zone textures are recomputed only around it
+            let (ci, cj) = (i % GW, i / GW);
+            let e = self.chr.entry(rg as u32 - 1).or_insert([ci, cj, ci, cj]);
+            e[0] = e[0].min(ci);
+            e[1] = e[1].min(cj);
+            e[2] = e[2].max(ci);
+            e[3] = e[3].max(cj);
         }
     }
     pub fn zone_for(&mut self, r: u32, o: u16) -> u16 {

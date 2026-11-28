@@ -49,6 +49,7 @@ pub struct App {
     pub own_seen: u64,
     pub z_flush_t: f64,
     pub cut_t: f64,
+    pub fl_t: f64,
     pub pk_t: f64,
     pub lbl_t: f64,
     pub debug: bool,
@@ -101,6 +102,7 @@ impl App {
             own_seen: 0,
             z_flush_t: 0.0,
             cut_t: 0.0,
+            fl_t: 0.0,
             pk_t: 0.0,
             lbl_t: 0.0,
             debug: false,
@@ -1095,7 +1097,7 @@ impl App {
             zt.anx_t = now;
             self.zt = zt;
             self.z_flush_t = now;
-        } else if !self.s.chr.is_empty() && now - self.z_flush_t > 90.0 {
+        } else if !self.s.chr.is_empty() && now - self.z_flush_t > 30.0 {
             self.z_flush_t = now;
             let t0 = clock();
             let mut zt = std::mem::take(&mut self.zt);
@@ -1106,6 +1108,18 @@ impl App {
             }
             self.zt = zt;
             self.pf("карта", clock() - t0);
+        }
+        // front lines follow captures in real time (not only on the 6-hour cover pass)
+        if now - self.fl_t > 150.0 {
+            self.fl_t = now;
+            let t0 = clock();
+            for fi in 0..self.s.g.fronts.len() {
+                if self.s.g.fronts[fi].t.is_some() && self.s.g.fronts[fi].v != self.s.ctl_ver {
+                    self.s.front_upd(fi);
+                    break; // one front per pass keeps the cost per frame small
+                }
+            }
+            self.pf("линия фронта", clock() - t0);
         }
         // zone cut lines are not drawn (they outlined whole provinces): drop the queue
         self.zt.cutq.clear();
