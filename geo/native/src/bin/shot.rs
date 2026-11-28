@@ -298,6 +298,14 @@ fn main() {
                 for _ in 0..10 { let _ = app.s.front_geom(i); }
                 eprintln!("front_geom {} x10 {:?}", p[1], t.elapsed());
             }
+            "desel" => { app.s.sels.clear(); app.s.sel_div = None; }
+            "tapnat" => {
+                // tap a free point controlled by nation (mode 0) or its land occupied by us (mode 1)
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap();
+                let r = app.cmd("scr", i as i64, p[2].parse().unwrap(), "");
+                eprintln!("scr {}", r);
+                if let Some((x, y)) = r.split_once(',') { let t = app.tap(x.parse().unwrap(), y.parse().unwrap()); eprintln!("tap -> {} | panel {}", t, app.ui_json().split("\"panel\"").nth(1).unwrap_or("").chars().take(300).collect::<String>()); }
+            }
             "atk" => {
                 for f in &app.s.g.fronts { eprintln!("front divs {} atk {} exec {}", f.divs.len(), f.atk.len(), f.exec); }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();

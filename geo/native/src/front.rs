@@ -1628,7 +1628,34 @@ impl Sim {
         let _ = now;
         self.cover.insert(id, st);
     }
+    // fronts against nations we are no longer at war with are disbanded (lines, plans and posts go away;
+    // the divisions stay where they are)
+    pub fn drop_dead_fronts(&mut self) {
+        let war = self.g.war.clone();
+        let dead: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| matches!(self.g.fronts[fi].t, Some(t) if !war.contains(&t))).collect();
+        if dead.is_empty() {
+            return;
+        }
+        for &fi in dead.iter().rev() {
+            let f = self.g.fronts.remove(fi);
+            self.cover.remove(&f.id);
+            self.fseg.remove(&f.id);
+            self.parea.remove(&f.id);
+            let ids: HashSet<u32> = f.divs.iter().copied().collect();
+            for d in self.g.divs.iter_mut() {
+                if ids.contains(&d.id) {
+                    d.cv = None;
+                    d.tk = None;
+                    d.ln = None;
+                    d.pf = 0;
+                    d.role = 0;
+                }
+            }
+        }
+        self.dirty_ui = true;
+    }
     pub fn cover_tick(&mut self) {
+        self.drop_dead_fronts();
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {
             if self.g.fronts[fi].t.is_none() {

@@ -1121,8 +1121,15 @@ impl App {
             }
             self.pf("линия фронта", clock() - t0);
         }
-        // zone cut lines are not drawn (they outlined whole provinces): drop the queue
-        self.zt.cutq.clear();
+        // zone border lines (against land held by others), refreshed a few times a second
+        if !self.zt.cutq.is_empty() && now - self.cut_t > 300.0 {
+            self.cut_t = now;
+            let t0 = clock();
+            let mut zt = std::mem::take(&mut self.zt);
+            self.s.cut_flush(&mut zt, 3.0, &clock);
+            self.zt = zt;
+            self.pf("границы зон", clock() - t0);
+        }
         if self.s.dirty_ui {
             self.s.dirty_ui = false;
             self.ui_ver += 1;
@@ -1337,13 +1344,9 @@ impl App {
                 self.batch.line(a, b, 2.0 * dpr, rgba(127, 208, 255, 1.0));
             }
         }
-        if self.sel >= 0 && self.sel_z.is_none() {
-            self.outline_region(self.sel as usize, ox, kd, 2.5 * dpr, rgba(255, 216, 74, 1.0));
-        }
+
         if self.started {
-            if let Some(sz) = self.sel_z {
-                self.draw_sel(sz, ox, kd);
-            }
+
         }
         self.draw_cities(ox, kd);
         if k >= 1.6 {
@@ -1355,7 +1358,27 @@ impl App {
             }
         }
         if self.started {
+            // borders of occupied/annexed zones against land held by others
+            let (vx0, vx1, vy0, vy1) = (-ox / kd, (self.sw - ox) / kd, -self.cam.y / kd, (self.sh - self.cam.y) / kd);
+            let cuts: Vec<Vec<f32>> = self.zt.cut.values().map(|v| v.1.clone()).collect();
+            for segs in cuts {
+                for c in segs.chunks(4) {
+                    if (c[0] < vx0 && c[2] < vx0) || (c[0] > vx1 && c[2] > vx1) || (c[1] < vy0 && c[3] < vy0) || (c[1] > vy1 && c[3] > vy1) {
+                        continue;
+                    }
+                    self.batch.line(self.m2s([c[0], c[1]], ox, kd), self.m2s([c[2], c[3]], ox, kd), 1.4 * dpr, rgba(0, 0, 0, 0.85));
+                }
+            }
             self.draw_fronts(ox, kd);
+            // selection on top of front lines, so every edge of the selected area is visible
+            if let Some(sz) = self.sel_z {
+                self.draw_sel(sz, ox, kd);
+            }
+        }
+        if self.sel >= 0 && self.sel_z.is_none() {
+            self.outline_region(self.sel as usize, ox, kd, 2.5 * dpr, rgba(255, 216, 74, 1.0));
+        }
+        if self.started {
             if self.debug {
                 self.draw_plan_dbg(ox, kd);
                 self.draw_cover_dbg(ox, kd);
@@ -1405,7 +1428,8 @@ impl App {
                     }
                     for (&r, &g) in &s.g.rg {
                         if g == sz.g && s.g.owner[r as usize] == s.g.player {
-                            add(s, r, &|_| true);
+                            // only the part the owner really controls (no foreign zone on it)
+                            add(s, r, &|k| s.ctl[k] == 0);
                         }
                     }
                 } else if sz.z != 0 {
