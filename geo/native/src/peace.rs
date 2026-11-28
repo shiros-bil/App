@@ -416,7 +416,7 @@ impl Sim {
         }
         self.g.war.retain(|&w| w != x);
         self.socc_clean();
-        self.drop_dead_fronts();
+        self.drop_dead_fronts(x);
         self.g.rel.insert(x, -20.0);
         let terr_me: Vec<u32> = self.terr(me).clone();
         for di in 0..self.g.divs.len() {

@@ -339,6 +339,24 @@ fn main() {
                 eprintln!("cell reg {} name {} nat {} owner {} rc {} ctl {} ctrl_of {}", rg, app.s.rn[r], app.w.regions[r].nat, app.s.g.owner[r], app.w.rc[r], app.s.ctl[k], app.s.ctrl_of(k));
                 if app.s.ctl[k] != 0 { let z = &app.s.g.zones[app.s.ctl[k] as usize - 1]; eprintln!("zone r {} o {} k {} c {}", z.r, z.o, z.k, z.c); }
             }
+            "lakeroute" => {
+                // order division 0 across the biggest lake near (x0,y0)->(x1,y1) and count path samples inside lakes
+                let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
+                let d0 = 0usize;
+                app.s.g.divs[d0].x = v[0]; app.s.g.divs[d0].y = v[1];
+                let r = app.s.region_at(v[2], v[3]); if r < 0 { eprintln!("route target in water"); continue; }
+                let ok = app.s.order_div(d0, v[2], v[3], r as u32, false);
+                let path = app.s.g.divs[d0].path.clone();
+                let (mut x, mut y, mut inl, mut n) = (v[0], v[1], 0, 0);
+                for q in &path {
+                    for t in 0..20 { let f = t as f32 / 20.0; let (px, py) = (x + (q[0]-x)*f, y + (q[1]-y)*f); n += 1;
+                        if app.w.lakes.iter().any(|l| px >= l.bb[0] && px <= l.bb[2] && py >= l.bb[1] && py <= l.bb[3] && geopolit::world::point_in_rings(&l.rings, px, py)) { inl += 1; } }
+                    x = q[0]; y = q[1];
+                }
+                let zero = app.w.reg[app.s.cell_at(1600.0, 203.0)] as usize; eprintln!("path {:?}", path.iter().map(|q| (q[0] as i32, q[1] as i32, q[2] as i32)).collect::<Vec<_>>());
+                { let (mut x, mut y) = (v[0], v[1]); for q in &path { let mut bad = 0; for t in 0..40 { let f = t as f32/40.0; let k = app.s.cell_at(x+(q[0]-x)*f, y+(q[1]-y)*f); if app.w.reg[k]==0 { bad+=1; } } eprintln!("seg -> ({:.1},{:.1}) water samples {}", q[0], q[1], bad); x=q[0]; y=q[1]; } }
+                eprintln!("route ok {} points {} samples {} in lakes {} | water cells {}", ok, path.len(), n, inl, zero);
+            }
             "atk" => {
                 for f in &app.s.g.fronts { eprintln!("front divs {} atk {} exec {}", f.divs.len(), f.atk.len(), f.exec); }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();

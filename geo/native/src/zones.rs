@@ -368,7 +368,8 @@ impl Sim {
         for r in l {
             zt.cut.retain(|_, v| v.0 != r);
             for (i, z) in self.g.zones.iter().enumerate() {
-                if z.r == r && z.c > 0 {
+                // only annexed land (peace treaty) gets a border line; occupation shows by hatch + front line
+                if z.r == r && z.c > 0 && z.k == 'a' {
                     let id = (i + 1) as u16;
                     let segs = self.zone_border_lines(id);
                     zt.cut.insert(id, (r, segs));

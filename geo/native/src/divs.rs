@@ -73,6 +73,36 @@ impl Sim {
         }
         self.ce_ok(a, r as u32 - 1)
     }
+    // coarse cell has water (or impassable land) among its fine cells
+    fn coarse_wet(&self, a: &mut AStar, ci: usize, cj: usize) -> bool {
+        for fj in 0..CGS {
+            for fi in 0..CGS {
+                if self.w.reg[(cj * CGS + fj) * GW + ci * CGS + fi] == 0 {
+                    return true;
+                }
+            }
+        }
+        let _ = a;
+        false
+    }
+    // passable fine cell nearest to the coarse cell centre
+    fn coarse_rep(&self, a: &mut AStar, ci: usize, cj: usize) -> Option<[f32; 2]> {
+        let mut best = None;
+        let mut bd = i32::MAX;
+        for fj in 0..CGS {
+            for fi in 0..CGS {
+                let fk = (cj * CGS + fj) * GW + ci * CGS + fi;
+                if self.pass_k(a, fk) {
+                    let d = (2 * fi as i32 - CGS as i32 + 1).pow(2) + (2 * fj as i32 - CGS as i32 + 1).pow(2);
+                    if d < bd {
+                        bd = d;
+                        best = Some([((ci * CGS + fi) as f32 + 0.5) * MW / GW as f32, ((cj * CGS + fj) as f32 + 0.5) * MH / GH as f32]);
+                    }
+                }
+            }
+        }
+        best
+    }
     fn los_ok(&self, a: &mut AStar, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
         let (fa, fb, fc, fe) = (x0 * GW as f32 / MW, y0 * GH as f32 / MH, x1 * GW as f32 / MW, y1 * GH as f32 / MH);
         let n = ((fc - fa).hypot(fe - fb) * 2.0).ceil() as i32 + 1;
@@ -248,6 +278,28 @@ impl Sim {
                         }
                     }
                     let x = vi.rem_euclid(cgw) as usize;
+                    // next to water (lake/sea) the coarse step must also be a dry straight line between the land
+                    // points of both cells, otherwise routes hop across narrow lakes
+                    if v != t0 {
+                        let (ux, uy) = (ui.rem_euclid(cgw) as usize, uj as usize);
+                        if self.coarse_wet(a, ux, uy) || self.coarse_wet(a, x, vj as usize) {
+                            match (self.coarse_rep(a, ux, uy), self.coarse_rep(a, x, vj as usize)) {
+                                (Some(p0), Some(p1)) => {
+                                    let mut p1 = p1;
+                                    while p1[0] - p0[0] > MW / 2.0 {
+                                        p1[0] -= MW;
+                                    }
+                                    while p1[0] - p0[0] < -MW / 2.0 {
+                                        p1[0] += MW;
+                                    }
+                                    if !self.los_ok(a, p0[0], p0[1], p1[0], p1[1]) {
+                                        continue;
+                                    }
+                                }
+                                _ => continue,
+                            }
+                        }
+                    }
                     // fording a major river costs extra, so routes prefer fewer crossings
                     let ford = if self.w.riv[(vj as usize * CGS + 2) * GW + x * CGS + 2] != 0 { 2.5 } else { 0.0 };
                     let ng = g + if di != 0 && dj != 0 { 1.4142 } else { 1.0 } + ford;
@@ -269,7 +321,23 @@ impl Sim {
         let mut k = t0 as i32;
         while k >= 0 && k as usize != s0 {
             let ku = k as usize;
-            cells.push([(a.pi[ku] as f32 + 0.5) * MW / CGW as f32, ((ku / CGW) as f32 + 0.5) * MH / CGH as f32]);
+            // centre of the coarse cell, moved onto the nearest passable fine cell inside it (never into a lake)
+            let (ci, cj) = (a.pi[ku].rem_euclid(cgw) as usize, ku / CGW);
+            let mut best = [(a.pi[ku] as f32 + 0.5) * MW / CGW as f32, (cj as f32 + 0.5) * MH / CGH as f32];
+            let mut bd = i32::MAX;
+            for fj in 0..CGS {
+                for fi in 0..CGS {
+                    let fk = (cj * CGS + fj) * GW + ci * CGS + fi;
+                    if self.pass_k(a, fk) {
+                        let d = (2 * fi as i32 - CGS as i32 + 1).pow(2) + (2 * fj as i32 - CGS as i32 + 1).pow(2);
+                        if d < bd {
+                            bd = d;
+                            best = [((a.pi[ku] * CGS as i32 + fi as i32) as f32 + 0.5) * MW / GW as f32, ((cj * CGS + fj) as f32 + 0.5) * MH / GH as f32];
+                        }
+                    }
+                }
+            }
+            cells.push(best);
             k = a.pr[ku];
         }
         cells.reverse();
@@ -355,7 +423,7 @@ impl Sim {
     // divisions marching to the same place don't walk in single file: each keeps its own lane, shifted
     // sideways from the common route (fading in after the start and out before the target), where the
     // shifted point is still land it may enter
-    fn spread_path(&self, di: usize, p: &mut Vec<[f32; 2]>) {
+    fn spread_path(&mut self, di: usize, p: &mut Vec<[f32; 2]>) {
         if p.len() < 3 {
             return;
         }
@@ -385,7 +453,8 @@ impl Sim {
             }
             let q = [src[i][0] - dy / l * lane * f, src[i][1] + dx / l * lane * f];
             let r = self.region_at(q[0], q[1]);
-            if r >= 0 && self.can_enter(r as u32) {
+            // the shifted point must be on land (not a lake) and reachable in a straight line both ways
+            if r >= 0 && self.can_enter(r as u32) && self.w.reg[self.cell_at(q[0], q[1])] != 0 && self.los_free(p[i - 1][0], p[i - 1][1], q[0], q[1]) && self.los_free(q[0], q[1], src[i + 1][0], src[i + 1][1]) {
                 p[i] = q;
             }
         }

@@ -1663,11 +1663,10 @@ impl Sim {
         let _ = now;
         self.cover.insert(id, st);
     }
-    // fronts against nations we are no longer at war with are disbanded (lines, plans and posts go away;
-    // the divisions stay where they are)
-    pub fn drop_dead_fronts(&mut self) {
-        let war = self.g.war.clone();
-        let dead: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| matches!(self.g.fronts[fi].t, Some(t) if !war.contains(&t))).collect();
+    // fronts against a nation we just made peace with are disbanded (lines, plans and posts go away;
+    // the divisions stay where they are). Defensive fronts against nations we never fought stay.
+    pub fn drop_dead_fronts(&mut self, x: u16) {
+        let dead: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].t == Some(x)).collect();
         if dead.is_empty() {
             return;
         }
@@ -1690,7 +1689,6 @@ impl Sim {
         self.dirty_ui = true;
     }
     pub fn cover_tick(&mut self) {
-        self.drop_dead_fronts();
         self.socc_clean();
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {
