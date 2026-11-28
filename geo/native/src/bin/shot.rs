@@ -371,6 +371,125 @@ fn main() {
                 let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
                 for r in 0..app.w.nreg() { if app.w.regions[r].nat == i { let zs: Vec<_> = app.s.g.zones.iter().filter(|z| z.r as usize == r).map(|z| (z.o, z.k, z.c)).collect(); eprintln!("r{} owner {} zones {:?}", r, app.s.g.owner[r], zs); } }
             }
+            "sel" => {
+                // select divisions by index range [a, b)
+                let (a, b): (usize, usize) = (p[1].parse().unwrap(), p[2].parse().unwrap());
+                app.s.sels = app.s.g.divs.iter().skip(a).take(b - a).map(|d| d.id).collect();
+            }
+            "frontsel" => {
+                // front against a nation for the current selection (keeps the selection)
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap();
+                let r = app.s.terr(i as u16)[0];
+                let lp = app.w.lp(r as usize);
+                app.s.front_on_nation(lp[0], lp[1]);
+            }
+            "fstat" => {
+                for f in app.s.g.fronts.clone() {
+                    let ds = app.s.plan_divs(&f);
+                    let (mut mv, mut at, mut idle, mut nocv) = (0, 0, 0, 0);
+                    for &d in &ds {
+                        let dv = &app.s.g.divs[d];
+                        match dv.cv {
+                            None => nocv += 1,
+                            Some(c) => {
+                                if !dv.path.is_empty() { mv += 1; } else if (dv.x - c[0]).hypot(dv.y - c[1]) < 0.35 { at += 1; } else { idle += 1; }
+                            }
+                        }
+                    }
+                    let still = ds.iter().filter(|&&d| app.s.g.divs[d].path.is_empty()).count();
+                    eprintln!("front {} t {:?} exec {} divs {} moving {} at_post {} idle_away {} no_post {} (no path {})", f.id, f.t, f.exec, ds.len(), mv, at, idle, nocv, still);
+                }
+            }
+            "idle" => {
+                let me = app.s.g.player;
+                let n = app.s.g.divs.len();
+                let mut shown = 0;
+                for d in 0..n {
+                    let dv = app.s.g.divs[d].clone();
+                    if let Some(c) = dv.cv { if dv.path.is_empty() && (dv.x - c[0]).hypot(dv.y - c[1]) >= 0.35 && shown < 6 {
+                        shown += 1;
+                        let k = app.s.cell_at(c[0], c[1]); let kd = app.s.cell_at(dv.x, dv.y);
+                        let r = app.s.region_at(c[0], c[1]);
+                        app.s.route_own = true; let g1 = app.s.grid_route(dv.x, dv.y, c[0], c[1]).map(|g| g.len()); app.s.route_own = false;
+                        let g2 = app.s.grid_route(dv.x, dv.y, c[0], c[1]).map(|g| g.len());
+                        eprintln!("div {} at ({:.2},{:.2}) reg {} cellreg {} ctrl {} | post ({:.2},{:.2}) reg {} cellreg {} ctrl {} can {} | own {:?} any {:?} hold {} pf {} wait {}", dv.id, dv.x, dv.y, dv.r, app.w.reg[kd], app.s.ctrl_of(kd), c[0], c[1], r, app.w.reg[k], app.s.ctrl_of(k), r >= 0 && app.s.can_enter(r as u32), g1, g2, dv.hold, dv.pf, dv.wait);
+                        let _ = me;
+                    }}
+                }
+            }
+            "atkst" => {
+                for f in app.s.g.fronts.clone() {
+                    if !f.exec { continue; }
+                    let left = app.s.parea.get(&f.id).map(|a| (a.left, a.cells.len()));
+                    eprintln!("front {} atk {:?} area left {:?}", f.id, f.atk.len(), left);
+                    for d in app.s.atk_divs(&f) {
+                        let dv = &app.s.g.divs[d];
+                        eprintln!("  atk div {} ({:.2},{:.2}) path {} tk {:?} ln {:?} pf {} hold {}", dv.id, dv.x, dv.y, dv.path.len(), dv.tk, dv.ln, dv.pf, dv.hold);
+                    }
+                }
+            }
+            "drawfront" => {
+                // line along the border with a nation, pushed `off` map units into its land (as a player would draw it)
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let off: f32 = p[2].parse().unwrap();
+                let (pts, _) = app.s.front_geom(i).unwrap();
+                let rs = app.s.terr(i).clone();
+                let (mut cx, mut cy) = (0f32, 0f32);
+                for &r in &rs { let lp = app.w.lp(r as usize); cx += lp[0]; cy += lp[1]; }
+                cx /= rs.len() as f32; cy /= rs.len() as f32;
+                let step = (pts.len() / 30).max(1);
+                let line: Vec<[f32; 2]> = pts.iter().step_by(step).map(|q| { let (dx, dy) = (cx - q[0], cy - q[1]); let l = dx.hypot(dy).max(1e-6); [q[0] + dx / l * off, q[1] + dy / l * off] }).collect();
+                app.s.make_front(line, None);
+            }
+            "fdivs" => {
+                let fid: u32 = p[1].parse().unwrap();
+                if let Some(f) = app.s.g.fronts.iter().find(|f| f.id == fid).cloned() {
+                    for d in app.s.plan_divs(&f).into_iter().take(6) {
+                        let dv = &app.s.g.divs[d];
+                        eprintln!("  div {} ({:.2},{:.2}) r {} path {} next {:?} last {:?} cv {:?} hold {} pf {} tk {:?} wait {}", dv.id, dv.x, dv.y, dv.r, dv.path.len(), dv.path.first(), dv.path.last(), dv.cv, dv.hold, dv.pf, dv.tk, dv.wait);
+                    }
+                }
+            }
+            "planonly" => {
+                // plan arrow through a nation's centroid, between fractions f0..f1 of its width; no execution
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let rs = app.s.terr(i).clone();
+                let (mut cy, mut x0, mut x1) = (0f32, 1e9f32, -1e9f32);
+                for &r in &rs { let lp = app.w.lp(r as usize); cy += lp[1]; x0 = x0.min(lp[0]); x1 = x1.max(lp[0]); }
+                cy /= rs.len() as f32;
+                let (f0, f1): (f32, f32) = (p[2].parse().unwrap(), p[3].parse().unwrap());
+                let (a, b) = (x0 + (x1 - x0) * f0, x0 + (x1 - x0) * f1);
+                let mut pl = vec![]; let mut x = a; while x <= b { pl.push([x, cy]); x += 2.0; }
+                app.s.make_plan(pl);
+                for f in &app.s.g.fronts { eprintln!("front {} plan {}", f.id, f.plan.is_some()); }
+            }
+            "toasts" => {
+                let mut last = String::new();
+                for t in app.s.toasts.drain(..) { if t != last { eprintln!("toast: {}", t); last = t; } }
+            }
+            "ring" => {
+                // occupy a ring of a nation's land around its centroid: the land inside is encircled
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let (r1, r2): (f32, f32) = (p[2].parse().unwrap(), p[3].parse().unwrap());
+                let me = app.s.g.player;
+                let gw = geopolit::world::GW;
+                let cells: Vec<usize> = (0..app.s.ctl.len()).filter(|&k| app.w.reg[k] != 0 && app.s.g.owner[app.w.reg[k] as usize - 1] == i).collect();
+                let cx = cells.iter().map(|&k| (k % gw) as f32).sum::<f32>() / cells.len() as f32;
+                let cy = cells.iter().map(|&k| (k / gw) as f32).sum::<f32>() / cells.len() as f32;
+                let mut inner = 0;
+                for &k in &cells {
+                    let d = ((k % gw) as f32 - cx).hypot((k / gw) as f32 - cy);
+                    if d >= r1 && d <= r2 { let z = app.s.zone_for(app.w.reg[k] as u32 - 1, me); app.s.set_cell(k, z); } else if d < r1 { inner += 1; }
+                }
+                let _ = me;
+                eprintln!("ring: inner enemy cells {}", inner);
+            }
+            "held" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let me = app.s.g.player;
+                let n = (0..app.s.ctl.len()).filter(|&k| app.w.reg[k] != 0 && app.s.g.owner[app.w.reg[k] as usize - 1] == i && app.s.ctrl_of(k) == me).count();
+                eprintln!("held cells of {}: {} (pending pockets {})", p[1], n, app.s.anq.len());
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);

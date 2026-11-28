@@ -23,6 +23,7 @@ pub struct Cfg {
     pub atk_radius: f32,
     pub min_spacing: f32,
     pub hold_slack: f32,
+    pub hold_back: f32,
 }
 pub const CFG: Cfg = Cfg {
     plan_full_ticks: 24,
@@ -42,6 +43,7 @@ pub const CFG: Cfg = Cfg {
     atk_radius: 14.0,
     min_spacing: 0.7,
     hold_slack: 0.6,
+    hold_back: 1.8,
 };
 
 pub struct Area {
@@ -274,6 +276,42 @@ impl Sim {
         }
         best
     }
+    // a holding post a little behind the front line, on our side (as real lines are held: not on the very
+    // border but some way back from it). `f` scales the distance (per division, so the line looks natural).
+    pub fn back_post(&self, q: [f32; 2], f: f32) -> Option<[f32; 3]> {
+        let me = self.g.player;
+        let k0 = self.cell_at(q[0], q[1]);
+        let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+        let (mut vx, mut vy) = (0f32, 0f32);
+        let r = 6i64;
+        for dj in -r..=r {
+            for di in -r..=r {
+                let j = cj + dj;
+                if j < 0 || j >= GH as i64 || di * di + dj * dj > r * r || (di == 0 && dj == 0) {
+                    continue;
+                }
+                let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                if self.w.reg[k] == 0 {
+                    continue;
+                }
+                let w = if self.ctrl_of(k) == me { 1.0 } else { -1.0 };
+                let l = ((di * di + dj * dj) as f32).sqrt();
+                vx += w * di as f32 / l;
+                vy += w * dj as f32 / l;
+            }
+        }
+        let l = vx.hypot(vy);
+        if l > 2.0 {
+            let d = CFG.hold_back * f;
+            // cell units -> map units
+            let (mx, my) = (vx / l * d, vy / l * d * (MH / GH as f32) / (MW / GW as f32));
+            let t = [q[0] + mx, q[1] + my];
+            if let Some(p) = self.snap_mine(t[0], t[1], 3).filter(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < d * 2.5) {
+                return Some(p);
+            }
+        }
+        self.snap_mine(q[0], q[1], 8).or_else(|| self.snap_mine(q[0], q[1], 20))
+    }
     fn is_frontier(&self, k: usize) -> bool {
         let me = self.g.player;
         let i = k % GW;
@@ -313,7 +351,7 @@ impl Sim {
                 x += vx / l * 0.8 * ech as f32;
                 y += vy / l * 0.8 * ech as f32;
             }
-            let sp = match self.snap_mine(x, y, 8) {
+            let sp = match self.snap_mine(x, y, 8).or_else(|| self.snap_mine(x, y, 30)) {
                 Some(s) => s,
                 None => continue,
             };
@@ -667,10 +705,34 @@ impl Sim {
         cnt.into_iter().max_by_key(|x| x.1).map(|x| x.0)
     }
     // front against `t` for the current selection (or for everyone if nothing is selected)
-    fn front_vs(&mut self, t: u16) -> Option<usize> {
+    // with several fronts against the same nation (among those holding the selection, if any) the plan goes
+    // to the one whose divisions stand closest to where the arrow starts
+    fn front_vs(&mut self, t: u16, p: &[[f32; 2]]) -> Option<usize> {
         let sel: Vec<u32> = self.sel_divs().iter().map(|&i| self.g.divs[i].id).collect();
-        if let Some(fi) = self.g.fronts.iter().position(|f| f.t == Some(t) && (sel.is_empty() || sel.iter().any(|id| f.divs.contains(id)))) {
-            return Some(fi);
+        let cands: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].t == Some(t) && (sel.is_empty() || sel.iter().any(|id| self.g.fronts[fi].divs.contains(id)))).collect();
+        if !cands.is_empty() {
+            if cands.len() == 1 || p.is_empty() {
+                return Some(cands[0]);
+            }
+            let s0 = p[0];
+            let mut best = (cands[0], f32::MAX);
+            for &fi in &cands {
+                let f = &self.g.fronts[fi];
+                let mut bd = f32::MAX;
+                for d in self.plan_divs(f) {
+                    let dv = &self.g.divs[d];
+                    let (x, y) = dv.cv.map(|c| (c[0], c[1])).unwrap_or((dv.x, dv.y));
+                    let mut ex = (x - s0[0]).abs();
+                    if ex > MW / 2.0 {
+                        ex = MW - ex;
+                    }
+                    bd = bd.min(ex.hypot(y - s0[1]));
+                }
+                if bd < best.1 {
+                    best = (fi, bd);
+                }
+            }
+            return Some(best.0);
         }
         let g = match self.front_geom(t) {
             Some(g) => g,
@@ -707,7 +769,7 @@ impl Sim {
                 return;
             }
         };
-        if let Some(fi) = self.front_vs(t) {
+        if let Some(fi) = self.front_vs(t, &p) {
             self.g.fronts[fi].plan = Some(p);
             self.g.fronts[fi].exec = false;
             self.g.fronts[fi].atk.clear();
@@ -1318,6 +1380,8 @@ impl Sim {
     fn finish_plan(&mut self, fi: usize, ds: &[usize]) {
         let id = self.g.fronts[fi].id;
         self.clean_holes(id);
+        // whatever the advance cut off surrenders now, not up to half a day later
+        self.close_pockets();
         self.g.fronts[fi].atk.clear();
         let all = self.plan_divs(&self.g.fronts[fi]);
         let ds: &[usize] = if all.is_empty() { ds } else { &all };
@@ -1350,7 +1414,83 @@ impl Sim {
             self.send_along(ds, &pl);
         }
         self.toast("Наступление завершено: область захвачена");
+        self.rebalance_from(fi);
         self.dirty_ui = true;
+    }
+    // after an offensive: if another front against an enemy is much thinner, a couple of divisions from this
+    // one (those closest to it) are sent there
+    fn rebalance_from(&mut self, fi: usize) {
+        let me = self.g.player;
+        let n0 = self.g.fronts[fi].divs.len();
+        if n0 < 5 || self.g.fronts[fi].t.is_none() {
+            return;
+        }
+        let flen = |l: &[[f32; 2]]| -> f32 {
+            let mut s = 0.0;
+            for i in 1..l.len() {
+                let d = (l[i][0] - l[i - 1][0]).hypot(l[i][1] - l[i - 1][1]);
+                if d < 3.0 {
+                    s += d;
+                }
+            }
+            s
+        };
+        let s0 = flen(&self.g.fronts[fi].line) / n0 as f32;
+        let mut best: Option<(usize, f32)> = None;
+        for fj in 0..self.g.fronts.len() {
+            let f = &self.g.fronts[fj];
+            if fj == fi || f.exec || f.line.len() < 2 {
+                continue;
+            }
+            let t = match f.t {
+                Some(t) => t,
+                None => continue,
+            };
+            if !self.at_war(me, t) {
+                continue;
+            }
+            let sj = flen(&f.line) / f.divs.len().max(1) as f32;
+            if sj > s0 * 1.6 && sj > CFG.sector_len && best.map(|b| sj > b.1).unwrap_or(true) {
+                best = Some((fj, sj));
+            }
+        }
+        let (fj, sj) = match best {
+            Some(b) => b,
+            None => return,
+        };
+        let m = (if sj > s0 * 3.0 { 3 } else { 2 }).min(n0 - 3);
+        let tl = self.g.fronts[fj].line.clone();
+        let mut cand: Vec<(f32, u32)> = self
+            .plan_divs(&self.g.fronts[fi])
+            .into_iter()
+            .map(|d| {
+                let dv = &self.g.divs[d];
+                let bd = tl.iter().step_by(3).map(|q| (q[0] - dv.x).hypot(q[1] - dv.y)).fold(f32::MAX, f32::min);
+                (bd, dv.id)
+            })
+            .collect();
+        cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let mv: Vec<u32> = cand.iter().take(m).map(|c| c.1).collect();
+        if mv.is_empty() {
+            return;
+        }
+        self.g.fronts[fi].divs.retain(|id| !mv.contains(id));
+        self.g.fronts[fj].divs.extend_from_slice(&mv);
+        for &id in &mv {
+            if let Some(i) = self.div_index(id) {
+                let d = &mut self.g.divs[i];
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+            }
+        }
+        self.cover_front(fi, true);
+        self.cover_front(fj, true);
+        let t = self.g.fronts[fj].t.unwrap();
+        let s = format!("{} див. переброшены на фронт против {}", mv.len(), self.nm(t));
+        self.add_log(s.clone());
+        self.toast(s);
     }
     pub fn exec_plans(&mut self) {
         let mut n = 0;
@@ -1570,7 +1710,7 @@ impl Sim {
             .collect();
         hs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(self.g.divs[a.1].id.cmp(&self.g.divs[b.1].id)));
         // 4) holes: places on the line farther than ~one spacing from every post
-        let thr = spacing * 0.95 + 0.6;
+        let thr = spacing * 0.95 + 0.6 + CFG.hold_back * 1.15;
         let posts: Vec<[f32; 2]> = hs.iter().filter(|h| !h.2).map(|h| self.g.divs[h.1].cv.unwrap()).collect();
         let mut holes: Vec<f32> = Vec::new();
         for (pi, p) in pieces.iter().enumerate() {
@@ -1652,7 +1792,8 @@ impl Sim {
             let d = h.1;
             if let Some(t) = target[k] {
                 let q = point_at(t);
-                if let Some(pp) = self.snap_mine(q[0], q[1], 8).or_else(|| self.snap_mine(q[0], q[1], 20)) {
+                let jit = 0.75 + 0.4 * (((self.g.divs[d].id.wrapping_mul(2654435761) >> 8) & 0xff) as f32 / 255.0);
+                if let Some(pp) = self.back_post(q, jit) {
                     let keep = !h.2 && self.g.divs[d].cv.map(|cv| (cv[0] - pp[0]).hypot(cv[1] - pp[1]) < slack).unwrap_or(false);
                     if !keep {
                         self.cover_order(d, pp);
@@ -1698,8 +1839,130 @@ impl Sim {
         }
         self.dirty_ui = true;
     }
+    // encirclements: enemy land along our fronts that is cut off from the rest of the enemy (only our land,
+    // or a bit of coast, around it) surrenders, as a closing wave. Islands off the coast are not pockets.
+    pub fn close_pockets(&mut self) {
+        let me = self.g.player;
+        let wars: Vec<u16> = self.g.war.clone();
+        if wars.is_empty() {
+            return;
+        }
+        const LIMIT: usize = 4000;
+        let pending: HashSet<u32> = self.anq.iter().flat_map(|a| a.c[a.i..].iter().copied()).collect();
+        let en = |s: &Sim, k: usize| -> bool {
+            if s.w.reg[k] == 0 {
+                return false;
+            }
+            let c = s.ctrl_of(k);
+            c != me && s.at_war(me, c)
+        };
+        // 1 = walked (pocket or not), 2 = part of a big (open) area
+        let mut st_map: HashMap<u32, u8> = HashMap::new();
+        let mut found: Vec<Vec<u32>> = Vec::new();
+        for &t in &wars {
+            let pts = match self.front_geom(t) {
+                Some(g) => g.0,
+                None => continue,
+            };
+            for q in pts.iter().step_by(2) {
+                let k0 = self.cell_at(q[0], q[1]);
+                let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+                for dj in -1i64..=1 {
+                    for di in -1i64..=1 {
+                        let j = cj + dj;
+                        if j < 1 || j >= GH as i64 - 1 {
+                            continue;
+                        }
+                        let s0 = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                        if st_map.contains_key(&(s0 as u32)) || pending.contains(&(s0 as u32)) || !en(self, s0) {
+                            continue;
+                        }
+                        let mut comp = vec![s0 as u32];
+                        let mut stk = vec![s0];
+                        st_map.insert(s0 as u32, 1);
+                        let (mut big, mut mine_e, mut water_e, mut other_e) = (false, 0u32, 0u32, 0u32);
+                        while let Some(k) = stk.pop() {
+                            if comp.len() > LIMIT {
+                                big = true;
+                                break;
+                            }
+                            let x = k % GW;
+                            for o in [-1i64, 1, -(GW as i64), GW as i64] {
+                                let n = if x == 0 && o == -1 {
+                                    k + GW - 1
+                                } else if x == GW - 1 && o == 1 {
+                                    k + 1 - GW
+                                } else {
+                                    (k as i64 + o) as usize
+                                };
+                                if n < GW || n >= GW * (GH - 1) {
+                                    big = true;
+                                    continue;
+                                }
+                                match st_map.get(&(n as u32)) {
+                                    Some(2) => {
+                                        big = true;
+                                        continue;
+                                    }
+                                    Some(_) => continue,
+                                    None => {}
+                                }
+                                if self.w.reg[n] == 0 {
+                                    water_e += 1;
+                                } else if en(self, n) {
+                                    st_map.insert(n as u32, 1);
+                                    stk.push(n);
+                                    comp.push(n as u32);
+                                } else if self.ctrl_of(n) == me {
+                                    mine_e += 1;
+                                } else {
+                                    other_e += 1;
+                                }
+                            }
+                            if big {
+                                break;
+                            }
+                        }
+                        if big {
+                            for &c in &comp {
+                                st_map.insert(c, 2);
+                            }
+                            for k in stk {
+                                st_map.insert(k as u32, 2);
+                            }
+                            continue;
+                        }
+                        if other_e == 0 && mine_e >= 3 && mine_e >= water_e {
+                            // a pocket is a cut-off piece: the enemy must still hold much more land elsewhere
+                            // (a whole small country inside our land does not just surrender)
+                            let mut cnt: HashMap<u16, usize> = HashMap::new();
+                            for &c in &comp {
+                                *cnt.entry(self.ctrl_of(c as usize)).or_insert(0) += 1;
+                            }
+                            let main = cnt.into_iter().max_by_key(|x| x.1).map(|x| x.0).unwrap_or(t);
+                            let total: u64 = self.terr(main).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
+                            if (comp.len() as f64) < total as f64 * 0.4 {
+                                found.push(comp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // only real encirclements are announced, not the small leftovers an advance leaves behind
+        let n = found.iter().filter(|c| c.len() >= 150).count();
+        for comp in found {
+            self.queue_pocket(me, comp);
+        }
+        if n > 0 {
+            self.toast(if n == 1 { "Котёл закрыт: окружённые войска сдаются".to_string() } else { format!("Котлы закрыты: {}", n) });
+        }
+    }
     pub fn cover_tick(&mut self) {
         self.socc_clean();
+        if self.g.hour % 12 == 0 && self.g.fronts.iter().any(|f| f.t.is_some()) {
+            self.close_pockets();
+        }
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {
             if self.g.fronts[fi].t.is_none() {
