@@ -635,7 +635,9 @@ impl Sim {
                     } else {
                         self.g.divs[di].r = nr;
                         let o = self.g.owner[nr as usize];
-                        if o != me && self.at_war(me, o) && self.w.rc[nr as usize] < 4 {
+                        // a sliver province (too small for the cell grid) changes hands only once the land
+                        // around it is already ours, never just because a division walked across it
+                        if o != me && self.at_war(me, o) && self.w.rc[nr as usize] < 4 && self.sliver_surrounded(me, nr) {
                             self.conquer(me, nr);
                         }
                     }
@@ -662,6 +664,30 @@ impl Sim {
         mv
     }
 
+    // all land cells in a small ring around the sliver's label point are held by `me`
+    pub fn sliver_surrounded(&self, me: u16, r: u32) -> bool {
+        let p = self.w.lp(r as usize);
+        let c = self.cell_at(p[0], p[1]);
+        let (ci, cj) = ((c % GW) as i64, (c / GW) as i64);
+        let mut land = 0;
+        for dj in -3i64..=3 {
+            for di in -3i64..=3 {
+                let j = cj + dj;
+                if j < 0 || j >= GH as i64 {
+                    continue;
+                }
+                let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                if self.w.reg[k] == 0 || self.w.reg[k] as u32 == r + 1 {
+                    continue;
+                }
+                land += 1;
+                if self.ctrl_of(k) != me {
+                    return false;
+                }
+            }
+        }
+        land > 0
+    }
     pub fn div_index(&self, id: u32) -> Option<usize> {
         self.g.divs.iter().position(|d| d.id == id)
     }

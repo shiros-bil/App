@@ -306,6 +306,39 @@ fn main() {
                 eprintln!("scr {}", r);
                 if let Some((x, y)) = r.split_once(',') { let t = app.tap(x.parse().unwrap(), y.parse().unwrap()); eprintln!("tap -> {} | panel {}", t, app.ui_json().split("\"panel\"").nth(1).unwrap_or("").chars().take(300).collect::<String>()); }
             }
+            "strays" => {
+                // connected components of cells we hold inside the given nation's original land
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let me = app.s.g.player;
+                let (gw, gh) = (geopolit::world::GW, geopolit::world::GH);
+                let mut seen = vec![false; gw * gh];
+                let mut comps: Vec<(usize, usize, usize)> = vec![];
+                for k in 0..gw * gh {
+                    let rg = app.w.reg[k];
+                    if seen[k] || rg == 0 || app.w.regions[rg as usize - 1].nat != i || app.s.ctrl_of(k) != me { continue; }
+                    let mut st = vec![k]; seen[k] = true; let mut n = 0;
+                    while let Some(c) = st.pop() {
+                        n += 1;
+                        for q in [c.wrapping_sub(1), c + 1, c.wrapping_sub(gw), c + gw] {
+                            if q >= gw * gh || seen[q] { continue; }
+                            let r2 = app.w.reg[q];
+                            if r2 == 0 || app.w.regions[r2 as usize - 1].nat != i || app.s.ctrl_of(q) != me { continue; }
+                            seen[q] = true; st.push(q);
+                        }
+                    }
+                    comps.push((n, k % gw, k / gw));
+                }
+                comps.sort();
+                eprintln!("components {}: {:?}", comps.len(), comps.iter().take(15).collect::<Vec<_>>());
+            }
+            "cell" => {
+                let (x, y): (usize, usize) = (p[1].parse().unwrap(), p[2].parse().unwrap());
+                let k = y * geopolit::world::GW + x;
+                let rg = app.w.reg[k];
+                let r = rg as usize - 1;
+                eprintln!("cell reg {} name {} nat {} owner {} rc {} ctl {} ctrl_of {}", rg, app.s.rn[r], app.w.regions[r].nat, app.s.g.owner[r], app.w.rc[r], app.s.ctl[k], app.s.ctrl_of(k));
+                if app.s.ctl[k] != 0 { let z = &app.s.g.zones[app.s.ctl[k] as usize - 1]; eprintln!("zone r {} o {} k {} c {}", z.r, z.o, z.k, z.c); }
+            }
             "atk" => {
                 for f in &app.s.g.fronts { eprintln!("front divs {} atk {} exec {}", f.divs.len(), f.atk.len(), f.exec); }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();

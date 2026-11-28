@@ -279,6 +279,7 @@ impl Sim {
         }
     }
     fn fill_holes(&mut self, r: u32, zid: u16) {
+        let me = self.g.player;
         let [x0, y0, x1, y1] = self.cell_box(r as usize);
         let w = x1 - x0 + 1;
         let h = y1 - y0 + 1;
@@ -300,9 +301,10 @@ impl Sim {
                 while a < q.len() {
                     let c = q[a];
                     a += 1;
+                    // keep walking the whole component (so none of it is mistaken for a small hole later);
+                    // it just can't be filled
                     if q.len() > 80 {
                         ok = false;
-                        break;
                     }
                     for o in [-1i64, 1, -(GW as i64), GW as i64] {
                         let n = (c as i64 + o) as usize;
@@ -312,9 +314,14 @@ impl Sim {
                             continue;
                         }
                         let nl = (nj - y0) * w + ni - x0;
-                        if self.w.reg[n] == r1 && self.ctl[n] != zid && vis[nl] == 0 {
-                            vis[nl] = 1;
-                            q.push(n);
+                        if self.w.reg[n] == r1 && self.ctl[n] != zid {
+                            if vis[nl] == 0 {
+                                vis[nl] = 1;
+                                q.push(n);
+                            }
+                        } else if self.w.reg[n] != r1 && self.w.reg[n] != 0 && self.ctrl_of(n) != me {
+                            // touches land of another province we don't hold: not an enclosed hole
+                            ok = false;
                         }
                     }
                 }
