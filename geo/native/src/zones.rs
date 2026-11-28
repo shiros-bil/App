@@ -329,6 +329,12 @@ impl Sim {
                 if ins.iter().all(|&b| b) || ins.iter().all(|&b| !b) || !near_own(i, j) {
                     continue;
                 }
+                // only where the zone edge runs inside one province: along province/country borders the exact
+                // vector border line is already drawn (a raster copy of it would sit a cell off)
+                let r0 = self.w.reg[at(i, j)];
+                if r0 == 0 || self.w.reg[at(i + 1, j)] != r0 || self.w.reg[at(i, j + 1)] != r0 || self.w.reg[at(i + 1, j + 1)] != r0 {
+                    continue;
+                }
                 let mut cr: Vec<[f32; 2]> = Vec::new();
                 for k in 0..4 {
                     let (p, q) = (cs[k], cs[(k + 1) & 3]);

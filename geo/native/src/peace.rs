@@ -405,7 +405,17 @@ impl Sim {
                 self.set_cell(i as usize, 0);
             }
         }
+        // occupied slivers of the defeated nation: kept if the land around them is now ours
+        let sl: Vec<u32> = self.g.socc.iter().filter(|(&r, &o)| o == me && self.g.owner[r as usize] == x).map(|(&r, _)| r).collect();
+        for r in sl {
+            if self.sliver_surrounded(me, r) {
+                self.g.owner[r as usize] = me;
+                self.occ_clear_region(r);
+            }
+            self.g.socc.remove(&r);
+        }
         self.g.war.retain(|&w| w != x);
+        self.socc_clean();
         self.drop_dead_fronts();
         self.g.rel.insert(x, -20.0);
         let terr_me: Vec<u32> = self.terr(me).clone();

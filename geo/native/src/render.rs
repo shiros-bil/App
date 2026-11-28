@@ -200,6 +200,7 @@ void main(){{vec3 c=vC.rgb;\n\
       uint z=texelFetch(uZid,clamp(ci+o,ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==vR){{inf=f;ok=true;break;}}}}}}\n\
     if(ok&&texture(uZf,vM/vec2(2000.,1000.)).r>.5){{uint g=inf.g;vec3 zc=vec3(float((g>>16)&255u),float((g>>8)&255u),float(g&255u))/255.;\n\
       if(inf.a>=2147483648u&&mod((vM.x+vM.y)*uK,18.)<7.)c=mix(c,zc,.4);else c=zc;}}}}\n\
+  if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y)*uK,18.)<7.)c=c*.62;\n\
   if(uGray.a>0.&&vC.a<.5)c=uGray.rgb;\n\
   o=vec4(c,uA);}}",
                 gw = GW - 1,
@@ -232,8 +233,8 @@ void main(){{int l=int(aLR.x+.5),r=int(aLR.y+.5);uvec4 ol=texelFetch(uOwn,rid(l)
                 "#version 300 es\nprecision highp float;precision highp int;\nin vec4 vC;in vec2 vM;flat in ivec2 vLR;flat in uvec4 vO;flat in int vMode;uniform float uWR,uAR;out vec4 o;\n{z}\n\
 void main(){{if(vMode==0){{o=vC;return;}}\n\
   uint oL=vO.x,oR=vO.y,gL=vO.z,gR=vO.w;\n\
-  uvec4 f=zoneNear(vM,vLR.x,1,true);if(f.r!=99999u){{oL=f.b;gL=f.a&2147483647u;}}\n\
-  f=zoneNear(vM,vLR.y,1,true);if(f.r!=99999u){{oR=f.b;gR=f.a&2147483647u;}}\n\
+  uvec4 f=zoneNear(vM,vLR.x,1,false);if(f.r==99999u)f=zoneNear(vM,vLR.x,3,false);if(f.r!=99999u){{oL=f.b;gL=f.a&2147483647u;}}\n\
+  f=zoneNear(vM,vLR.y,1,false);if(f.r==99999u)f=zoneNear(vM,vLR.y,3,false);if(f.r!=99999u){{oR=f.b;gR=f.a&2147483647u;}}\n\
   if(gL!=0u&&gL==gR)discard;\n\
   if(oL==oR){{if(uWR<=0.)discard;o=vec4(0.,0.,0.,uAR);return;}}\n\
   o=vC;}}"

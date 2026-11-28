@@ -358,16 +358,51 @@ impl Sim {
         let (mut x0, mut y0, mut x1, mut y1) = (GW, GH, 0usize, 0usize);
         let mut bins: HashMap<usize, [f32; 2]> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
+        // tiny enemy specks left inside our land are not a front (pockets take them); memo of component size
+        let mut big: HashMap<usize, bool> = HashMap::new();
+        let mut real_t = |k: usize, s: &Sim| -> bool {
+            if s.w.reg[k] == 0 || s.ctrl_of(k) != t {
+                return false;
+            }
+            if let Some(&b) = big.get(&k) {
+                return b;
+            }
+            let mut q = vec![k];
+            let mut seen: HashSet<usize> = HashSet::new();
+            seen.insert(k);
+            let mut h = 0;
+            let mut is_big = false;
+            while h < q.len() && !is_big {
+                let c = q[h];
+                h += 1;
+                for n in [c - 1, c + 1, c - GW, c + GW] {
+                    if n < GW || n + GW >= GW * GH || seen.contains(&n) || s.w.reg[n] == 0 || s.ctrl_of(n) != t {
+                        continue;
+                    }
+                    if big.get(&n) == Some(&true) {
+                        is_big = true;
+                        break;
+                    }
+                    seen.insert(n);
+                    q.push(n);
+                    if q.len() >= 25 {
+                        is_big = true;
+                        break;
+                    }
+                }
+            }
+            for c in seen {
+                big.insert(c, is_big);
+            }
+            is_big
+        };
         for j in gy0..=gy1 {
             for i in gx0..=gx1 {
                 let k = j * GW + i;
                 if self.w.reg[k] == 0 || self.ctrl_of(k) != me {
                     continue;
                 }
-                let hit = (self.w.reg[k - 1] != 0 && self.ctrl_of(k - 1) == t)
-                    || (self.w.reg[k + 1] != 0 && self.ctrl_of(k + 1) == t)
-                    || (self.w.reg[k - GW] != 0 && self.ctrl_of(k - GW) == t)
-                    || (self.w.reg[k + GW] != 0 && self.ctrl_of(k + GW) == t);
+                let hit = real_t(k - 1, self) || real_t(k + 1, self) || real_t(k - GW, self) || real_t(k + GW, self);
                 if hit {
                     x0 = x0.min(i);
                     x1 = x1.max(i);
@@ -1656,6 +1691,7 @@ impl Sim {
     }
     pub fn cover_tick(&mut self) {
         self.drop_dead_fronts();
+        self.socc_clean();
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {
             if self.g.fronts[fi].t.is_none() {

@@ -359,6 +359,7 @@ pub struct World {
     pub seas: Vec<Sea>,
     pub sea_ol: Vec<Vec<[f32; 4]>>,
     pub cities: Vec<City>,
+    pub riv: Vec<u8>,
 }
 
 pub const KMU: f32 = 20.04;
@@ -519,19 +520,13 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
     progress("Загрузка карты (2/3)…");
     let mid = topo::parse(a.world_mid);
     let lod1 = build_lod(&mid, &nat_of);
-    let reg = rasterize(&mid);
+    let mut reg = rasterize(&mid);
     drop(mid);
     progress("Загрузка карты (3/3)…");
     let hi = topo::parse(a.world_hi);
     let lod2 = build_lod(&hi, &nat_of);
     drop(hi);
     let n = regions.len();
-    let mut rc = vec![0u32; n];
-    for &v in &reg {
-        if v > 0 {
-            rc[v as usize - 1] += 1;
-        }
-    }
     let mut rkm = vec![0f32; n];
     for r in 0..n {
         let c = ((90.0 - lod1.lp[r][1] / MH * 180.0) * std::f32::consts::PI / 180.0).cos();
@@ -751,7 +746,47 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
         .map(|(lon, lat, n, c)| City { x: (lon + 180.0) / 360.0 * MW, y: (90.0 - lat) / 180.0 * MH, name: n.replace('\u{301}', ""), cap: c != 0 })
         .collect();
     cities.sort_by_key(|c| if c.cap { 0 } else { 1 });
-    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities }
+    // lakes are water: their cells leave the land grid (no walking, capturing or routing across them)
+    let (sx, sy) = (GW as f32 / MW, GH as f32 / MH);
+    for lk in &lakes {
+        let (x0, y0) = (((lk.bb[0] * sx).floor() as i64).max(0), ((lk.bb[1] * sy).floor() as i64).max(0));
+        let (x1, y1) = (((lk.bb[2] * sx).ceil() as i64).min(GW as i64 - 1), ((lk.bb[3] * sy).ceil() as i64).min(GH as i64 - 1));
+        for j in y0..=y1 {
+            for i in x0..=x1 {
+                let (cx, cy) = ((i as f32 + 0.5) / sx, (j as f32 + 0.5) / sy);
+                if point_in_rings(&lk.rings, cx, cy) {
+                    reg[j as usize * GW + i as usize] = 0;
+                }
+            }
+        }
+    }
+    let mut rc = vec![0u32; n];
+    for &v in &reg {
+        if v > 0 {
+            rc[v as usize - 1] += 1;
+        }
+    }
+    // major rivers: cells a division has to ford (slower there, and routes avoid needless crossings)
+    let mut riv = vec![0u8; GW * GH];
+    for rv in &rivers {
+        if rv.canal || rv.rank > 6 {
+            continue;
+        }
+        for l in &rv.lines {
+            for k in 1..l.len() {
+                let (ax, ay, bx, by) = (l[k - 1][0] * sx, l[k - 1][1] * sy, l[k][0] * sx, l[k][1] * sy);
+                let m = ((bx - ax).hypot(by - ay) * 2.0).ceil().max(1.0) as i32;
+                for q in 0..=m {
+                    let t = q as f32 / m as f32;
+                    let (x, y) = ((ax + (bx - ax) * t).floor() as i64, (ay + (by - ay) * t).floor() as i64);
+                    if x >= 0 && y >= 0 && (x as usize) < GW && (y as usize) < GH {
+                        riv[y as usize * GW + x as usize] = 1;
+                    }
+                }
+            }
+        }
+    }
+    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv }
 }
 
 pub fn point_in_rings(rings: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {

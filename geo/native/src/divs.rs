@@ -36,7 +36,10 @@ impl Sim {
     pub fn div_spd(&self, d: &Div) -> f32 {
         let base = if d.kmh > 0.0 { d.kmh } else { BASE_KMH };
         let plan = if d.k > 0.0 { d.k } else { 1.0 };
-        base * self.reg_spd(d.r) * plan
+        // crossing a major river: much slower while on the river cell (and next to it)
+        let c = self.cell_at(d.x, d.y);
+        let ford = if self.w.riv[c] != 0 || self.w.riv[c.saturating_sub(1)] != 0 || self.w.riv[(c + 1).min(GW * GH - 1)] != 0 { 0.3 } else { 1.0 };
+        base * self.reg_spd(d.r) * plan * ford
     }
     pub fn path_km(d: &Div) -> f32 {
         let (mut x, mut y, mut l) = (d.x, d.y, 0.0);
@@ -244,7 +247,10 @@ impl Sim {
                             continue;
                         }
                     }
-                    let ng = g + if di != 0 && dj != 0 { 1.4142 } else { 1.0 };
+                    let x = vi.rem_euclid(cgw) as usize;
+                    // fording a major river costs extra, so routes prefer fewer crossings
+                    let ford = if self.w.riv[(vj as usize * CGS + 2) * GW + x * CGS + 2] != 0 { 2.5 } else { 0.0 };
+                    let ng = g + if di != 0 && dj != 0 { 1.4142 } else { 1.0 } + ford;
                     let gv = if a.st[v] == gen { a.g[v] } else { 1e30 };
                     if ng < gv {
                         a.st[v] = gen;
@@ -638,7 +644,7 @@ impl Sim {
                         // a sliver province (too small for the cell grid) changes hands only once the land
                         // around it is already ours, never just because a division walked across it
                         if o != me && self.at_war(me, o) && self.w.rc[nr as usize] < 4 && self.sliver_surrounded(me, nr) {
-                            self.conquer(me, nr);
+                            self.occupy_sliver(me, nr);
                         }
                     }
                 }

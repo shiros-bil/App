@@ -853,13 +853,12 @@ impl App {
                     self.s.sels = self.s.g.divs.iter().map(|d| d.id).collect();
                 }
             }
-            "draw" => {
+            "draw" if sarg != "spear" => {
                 let m = sarg.to_string();
                 self.draw = if self.draw.as_deref() == Some(&m) { None } else { Some(m) };
                 self.drawp.clear();
                 if let Some(d) = &self.draw {
                     self.s.toast(match d.as_str() {
-                        "spear" => "Проведите стрелку прорыва",
                         "front" => "Нажмите на страну или проведите линию фронта",
                         _ => "Проведите линию плана наступления",
                     });
@@ -944,7 +943,6 @@ impl App {
                 }
                 match m.as_str() {
                     "front" => self.s.make_front(p, None),
-                    "spear" => self.s.make_spear(p),
                     _ => self.s.make_plan(p),
                 }
             }
@@ -1168,7 +1166,12 @@ impl App {
             let started = self.started;
             let me = self.s.g.player;
             for i in 0..n {
-                let o = if started { self.s.g.owner[i] } else { self.w.regions[i].nat };
+                let mut o = if started { self.s.g.owner[i] } else { self.w.regions[i].nat };
+                // occupied sliver: drawn in the occupier's colour, hatched (alpha flag 200)
+                let socc = if started { self.s.g.socc.get(&(i as u32)).copied() } else { None };
+                if let Some(oc) = socc {
+                    o = oc;
+                }
                 let nd = &self.w.nations[o as usize];
                 let c = nat_color(o as usize, &nd.iso, &nd.e);
                 let a = match pcx {
@@ -1179,7 +1182,13 @@ impl App {
                             0
                         }
                     }
-                    None => 255,
+                    None => {
+                        if socc.is_some() {
+                            200
+                        } else {
+                            255
+                        }
+                    }
                 };
                 col[4 * i..4 * i + 4].copy_from_slice(&[c[0], c[1], c[2], a]);
                 own[4 * i] = o as u32;

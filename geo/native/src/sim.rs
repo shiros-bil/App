@@ -116,6 +116,9 @@ pub struct Game {
     pub zones: Vec<Zone>,
     #[serde(default)]
     pub rg: HashMap<u32, u32>,
+    // sliver provinces (too small for the cell grid) occupied during a war: province -> occupier
+    #[serde(default)]
+    pub socc: HashMap<u32, u16>,
     #[serde(default)]
     pub rn: HashMap<u32, String>,
     #[serde(default)]
@@ -451,6 +454,40 @@ impl Sim {
         self.income(self.g.player) * 0.004 + 8.0
     }
 
+    // occupy a sliver province: its few cells become an occupation zone and the whole polygon is drawn as
+    // occupied (hatched) until a peace treaty decides who keeps it
+    pub fn occupy_sliver(&mut self, me: u16, r: u32) {
+        if self.g.socc.get(&r) == Some(&me) {
+            return;
+        }
+        self.g.socc.insert(r, me);
+        let [x0, y0, x1, y1] = self.cell_box(r as usize);
+        for j in y0..=y1 {
+            for i in x0..=x1 {
+                let k = j * GW + i;
+                if self.w.reg[k] as u32 == r + 1 && self.ctrl_of(k) != me {
+                    let z = self.zone_for(r, me);
+                    self.set_cell(k, z);
+                }
+            }
+        }
+        self.own_ver += 1;
+        self.dirty_ui = true;
+    }
+    // drop sliver occupations that no longer stand (war over / province changed hands)
+    pub fn socc_clean(&mut self) {
+        let before = self.g.socc.len();
+        let owner = self.g.owner.clone();
+        let war = self.g.war.clone();
+        let me = self.g.player;
+        self.g.socc.retain(|&r, &mut o| {
+            let ow = owner[r as usize];
+            ow != o && (if o == me { war.contains(&ow) } else { ow != me || war.contains(&o) })
+        });
+        if self.g.socc.len() != before {
+            self.own_ver += 1;
+        }
+    }
     pub fn conquer(&mut self, a: u16, t: u32) {
         self.occ_clear_region(t);
         let o = self.g.owner[t as usize];
@@ -921,9 +958,9 @@ impl Sim {
                     if ci <= x0 || ci >= x1 || cj <= y0 || cj >= y1 {
                         ok = false;
                     }
+                    // big areas are walked to the end (so no leftover piece looks like a small pocket) but not taken
                     if q.len() > 1500 {
                         ok = false;
-                        break;
                     }
                     for o in [-g, g, -1, 1] {
                         let n2 = (c as isize + o) as usize;

@@ -369,7 +369,6 @@ class MainActivity : Activity() {
         ftb.addView(u.space(6, 1))
         ftb.addView(tb("План", "arrow-right", draw == "plan") { Native.cmd("draw", 0, 0, "plan"); refreshUi() })
         ftb.addView(u.space(6, 1))
-        ftb.addView(tb("Прорыв", "zap", draw == "spear") { Native.cmd("draw", 0, 0, "spear"); refreshUi() })
         ftb.addView(u.space(6, 1))
         ftb.addView(tb("Наступать", "swords", false, f.optBoolean("ready")) { Native.cmd("exec", 0, 0, ""); refreshUi() })
         ftb.addView(u.space(6, 1))
