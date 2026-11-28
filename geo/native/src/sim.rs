@@ -67,6 +67,11 @@ pub struct Div {
     pub ox: f32,
     #[serde(skip)]
     pub oy: f32,
+    // on-screen position, eased toward the simulated one every frame (0,0 = not placed yet)
+    #[serde(skip)]
+    pub vx: f32,
+    #[serde(skip)]
+    pub vy: f32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -130,8 +135,11 @@ pub struct Game {
 pub struct Pocket {
     pub me: u16,
     pub c: Vec<u32>,
+    // ring index of each cell (distance from the encircling line), same order as `c`
+    pub d: Vec<u16>,
     pub i: usize,
     pub t0: f64,
+    pub dur: f64,
 }
 
 pub const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
@@ -967,11 +975,13 @@ impl Sim {
             }
         }
         let mut h = 0;
+        let mut dist: Vec<u16> = Vec::with_capacity(cells.len());
         while h < fr.len() {
             let c = fr[h];
             h += 1;
             let d = set[&c];
             order.push(c);
+            dist.push(d.max(0) as u16);
             for o in [-1i64, 1, -g, g] {
                 let n = (c as i64 + o) as u32;
                 if set.get(&n) == Some(&-1) {
@@ -980,20 +990,28 @@ impl Sim {
                 }
             }
         }
+        let maxd = dist.last().copied().unwrap_or(0);
         for &c in &cells {
             if set[&c] == -1 {
                 order.push(c);
+                dist.push(maxd + 1);
             }
         }
-        self.anq.push(Pocket { me, c: order, i: 0, t0: self.now_ms });
+        // the wave crosses the pocket at a steady visual pace: bigger pockets take a bit longer
+        let dur = (700.0 + (maxd as f64 + 1.0) * 45.0).clamp(900.0, 3200.0);
+        self.anq.push(Pocket { me, c: order, d: dist, i: 0, t0: self.now_ms, dur });
     }
     pub fn step_pockets(&mut self) {
         let now = self.now_ms;
         let mut anq = std::mem::take(&mut self.anq);
         for a in anq.iter_mut() {
             let n = a.c.len();
-            let e = n.min(((n as f64) * ((now - a.t0) / 1200.0).min(1.0)).ceil() as usize);
-            while a.i < e {
+            let t = ((now - a.t0) / a.dur).clamp(0.0, 1.0);
+            // smoothstep: the ring tightens softly at the start, quickly in the middle, softly at the end
+            let e = t * t * (3.0 - 2.0 * t);
+            let maxd = a.d.last().copied().unwrap_or(0) as f64 + 1.0;
+            let radius = if t >= 1.0 { f64::MAX } else { e * maxd };
+            while a.i < n && (a.d[a.i] as f64) <= radius {
                 let k = a.c[a.i] as usize;
                 a.i += 1;
                 let rg = self.w.reg[k];

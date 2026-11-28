@@ -1085,6 +1085,22 @@ impl App {
             }
             self.s.divf = self.s.h_acc.min(1.0) as f32;
         }
+        // smooth on-screen motion: ease each division's drawn position toward its interpolated sim position,
+        // so uneven numbers of hour ticks per frame never show as jerks
+        {
+            let divf = self.s.divf;
+            let a = 1.0 - (-(dt as f32) * 14.0).exp();
+            for d in self.s.g.divs.iter_mut() {
+                let t = if d.ox != 0.0 && (d.x - d.ox).abs() < MW / 2.0 { [d.ox + (d.x - d.ox) * divf, d.oy + (d.y - d.oy) * divf] } else { [d.x, d.y] };
+                if (d.vx == 0.0 && d.vy == 0.0) || (t[0] - d.vx).abs() > 6.0 || (t[1] - d.vy).abs() > 6.0 {
+                    d.vx = t[0];
+                    d.vy = t[1];
+                } else {
+                    d.vx += (t[0] - d.vx) * a;
+                    d.vy += (t[1] - d.vy) * a;
+                }
+            }
+        }
         if !self.s.anq.is_empty() && now - self.pk_t > 16.0 {
             self.pk_t = now;
             self.s.step_pockets();
@@ -1589,7 +1605,9 @@ impl App {
         let (vx0, vx1, vy0, vy1) = (-ox / kd - 2.0, (self.sw - ox) / kd + 2.0, -self.cam.y / kd - 2.0, (self.sh - self.cam.y) / kd + 2.0);
         let divf = self.s.divf;
         let ipos = |d: &crate::sim::Div| -> [f32; 2] {
-            if !d.path.is_empty() && d.ox != 0.0 && (d.x - d.ox).abs() < MW / 2.0 {
+            if d.vx != 0.0 || d.vy != 0.0 {
+                [d.vx, d.vy]
+            } else if d.ox != 0.0 && (d.x - d.ox).abs() < MW / 2.0 {
                 [d.ox + (d.x - d.ox) * divf, d.oy + (d.y - d.oy) * divf]
             } else {
                 [d.x, d.y]
