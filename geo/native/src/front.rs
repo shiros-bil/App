@@ -191,6 +191,34 @@ impl Sim {
             .collect();
         dist.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let mut out: Vec<u32> = dist.iter().filter(|x| x.0 <= r).map(|x| x.1).collect();
+        // plus everyone posted on the stretch of front between the plan's two ends (projected onto the front
+        // line), with a margin: the divisions where the arrow starts and ends attack too
+        let line = self.g.fronts[fi].line.clone();
+        if line.len() >= 2 {
+            if let Some(pl) = self.g.fronts[fi].plan.clone() {
+                let c = pl_len(&line, 0.0);
+                let ltot = c[c.len() - 1].max(1e-3);
+                let mut ts: Vec<f32> = vec![pl_proj(&line, &c, pl[0][0], pl[0][1]), pl_proj(&line, &c, pl[pl.len() - 1][0], pl[pl.len() - 1][1])];
+                for &(sx, sy) in start.iter().step_by(4) {
+                    ts.push(pl_proj(&line, &c, sx * MW / GW as f32, sy * MH / GH as f32));
+                }
+                let lo = ts.iter().cloned().fold(f32::MAX, f32::min);
+                let hi = ts.iter().cloned().fold(f32::MIN, f32::max);
+                let spacing = ltot / ds.len().max(1) as f32;
+                let margin = (2.0 * spacing).max(3.0) / ltot;
+                for &d in &ds {
+                    let dv = &self.g.divs[d];
+                    let (x, y) = match dv.cv {
+                        Some(cv) => (cv[0], cv[1]),
+                        None => (dv.x, dv.y),
+                    };
+                    let t = pl_proj(&line, &c, x, y);
+                    if t >= lo - margin && t <= hi + margin && !out.contains(&dv.id) {
+                        out.push(dv.id);
+                    }
+                }
+            }
+        }
         // at least one division per ~sector of start line, but never more than the front has
         let need = ((start.len() as f32 * 2.0 * MW / GW as f32 / CFG.sector_len / 2.0).ceil() as usize).clamp(1, ds.len());
         let mut i = 0;
@@ -419,8 +447,10 @@ impl Sim {
                         if ii < 0 || jj < 0 || ii >= w as i32 || jj >= h as i32 {
                             continue;
                         }
-                        sm += m[jj as usize * w + ii as usize];
-                        n += 1.0;
+                        // same 2-1 weighted kernel as the zone fill field, so the front line sits exactly on the fill edge
+                        let wt = (if a != 0 { 1.0 } else { 2.0 }) * (if b != 0 { 1.0 } else { 2.0 });
+                        sm += m[jj as usize * w + ii as usize] * wt;
+                        n += wt;
                     }
                 }
                 f[j * w + i] = sm / n;
