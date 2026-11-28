@@ -1130,9 +1130,61 @@ impl Sim {
                 self.rn[k as usize] = v;
             }
         }
+        self.drop_stray_occ();
         self.ctl_ver += 1;
         self.zone_econ();
         self.chr.clear();
+    }
+    // occupied specks cut off from all of the occupier's land (islands taken as "holes" by older versions)
+    pub fn drop_stray_occ(&mut self) {
+        let mut seen = vec![false; GW * GH];
+        let g = GW as isize;
+        let offs8 = [-g - 1, -g, -g + 1, -1, 1, g - 1, g, g + 1];
+        let mut st: Vec<usize> = Vec::new();
+        for s in GW..GW * (GH - 1) {
+            let z = self.ctl[s];
+            if seen[s] || z == 0 || self.g.zones[z as usize - 1].k != 'o' {
+                continue;
+            }
+            let o = self.g.zones[z as usize - 1].o;
+            let mut comp = vec![s];
+            st.clear();
+            st.push(s);
+            seen[s] = true;
+            let (mut anchored, mut land_e, mut water_e) = (false, 0u32, 0u32);
+            while let Some(k) = st.pop() {
+                let x = k % GW;
+                for &d in &offs8 {
+                    let n = (k as isize + d) as usize;
+                    if n < GW || n >= GW * (GH - 1) || x == 0 || x == GW - 1 {
+                        anchored = true;
+                        continue;
+                    }
+                    if self.w.reg[n] == 0 {
+                        water_e += 1;
+                        continue;
+                    }
+                    if self.ctrl_of(n) != o {
+                        land_e += 1;
+                        continue;
+                    }
+                    let zn = self.ctl[n];
+                    if zn == 0 || self.g.zones[zn as usize - 1].k != 'o' {
+                        anchored = true;
+                    }
+                    if !seen[n] {
+                        seen[n] = true;
+                        st.push(n);
+                        comp.push(n);
+                    }
+                }
+            }
+            if !anchored && comp.len() <= 300 && water_e >= land_e {
+                for k in comp {
+                    self.set_cell(k, 0);
+                }
+            }
+        }
     }
     pub fn occ_rle(&self) -> Vec<u32> {
         let mut o = Vec::new();

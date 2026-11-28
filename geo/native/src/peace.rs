@@ -297,6 +297,8 @@ impl Sim {
                 q.push(k);
                 vis[li] = 1;
                 let mut ok = true;
+                // edges against the annexed zone vs against water: an island piece off the coast is not a hole
+                let (mut in_e, mut water_e) = (0u32, 0u32);
                 let mut a = 0;
                 while a < q.len() {
                     let c = q[a];
@@ -314,6 +316,11 @@ impl Sim {
                             continue;
                         }
                         let nl = (nj - y0) * w + ni - x0;
+                        if self.w.reg[n] == 0 {
+                            water_e += 1;
+                        } else if self.ctl[n] == zid {
+                            in_e += 1;
+                        }
                         if self.w.reg[n] == r1 && self.ctl[n] != zid {
                             if vis[nl] == 0 {
                                 vis[nl] = 1;
@@ -325,7 +332,7 @@ impl Sim {
                         }
                     }
                 }
-                if ok {
+                if ok && in_e >= 3 && in_e >= water_e {
                     for &c in q.clone().iter() {
                         self.set_cell(c, zid);
                     }

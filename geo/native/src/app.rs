@@ -1814,6 +1814,8 @@ impl App {
             let pc = self.s.pc.as_ref().unwrap();
             (pc.cam, [pc.x0 as f32 * MW / GW as f32, pc.y0 as f32 * MH / GH as f32, (pc.x1 - pc.x0 + 1) as f32 * MW / GW as f32, (pc.y1 - pc.y0 + 1) as f32 * MH / GH as f32])
         };
+        let px = [self.s.g.player as i32, self.s.pc.as_ref().map(|p| p.x as i32).unwrap_or(-1)];
+        self.r.as_mut().unwrap().pc_px = px;
         let r = self.r.as_ref().unwrap();
         let gl = &r.gl;
         let [rx, ry, rw, rh] = self.pc_rect;

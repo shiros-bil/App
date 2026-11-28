@@ -64,6 +64,7 @@ pub struct Renderer {
     pub anx: Vec<Option<GLine>>,
     pub pc_t: Option<glow::Texture>,
     pub pc_dim: [usize; 2],
+    pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
 }
 
 const HDR: &str = "#version 300 es\nprecision highp float;precision highp int;\nuniform vec2 uRes;uniform float uK;uniform vec2 uOff;\nvec4 toClip(vec2 s){vec2 c=s/uRes*2.0-1.0;return vec4(c.x,-c.y,0.,1.);}\nivec2 rid(int i){return ivec2(i%4096,i/4096);}\n";
@@ -192,16 +193,16 @@ impl Renderer {
             &gl,
             &format!("{HDR}layout(location=0) in vec2 aP;layout(location=1) in float aR;\nuniform sampler2D uCol;out vec4 vC;out vec2 vM;flat out int vR;\nvoid main(){{gl_Position=toClip(aP*uK+uOff);vR=int(aR+.5);vC=texelFetch(uCol,rid(vR),0);vM=aP;}}"),
             &format!(
-                "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform int uZon;uniform vec4 uGray;\n\
+                "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform int uZon;uniform vec4 uGray;uniform ivec2 uPx;\n\
 uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;out vec4 o;\n\
-void main(){{vec3 c=vC.rgb;\n\
+void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
   if(uZon==1){{ivec2 ci=ivec2(clamp(vM*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));uvec4 inf=uvec4(0u);bool ok=false;\n\
     for(int k=0;k<9;k++){{ivec2 o=ivec2(k%3-1,k/3-1);if(k==0)o=ivec2(0);else if(k==4)o=ivec2(-1);\n\
       uint z=texelFetch(uZid,clamp(ci+o,ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==vR){{inf=f;ok=true;break;}}}}}}\n\
-    if(ok&&texture(uZf,vM/vec2(2000.,1000.)).r>.5){{uint g=inf.g;vec3 zc=vec3(float((g>>16)&255u),float((g>>8)&255u),float(g&255u))/255.;\n\
+    if(ok&&texture(uZf,vM/vec2(2000.,1000.)).r>.5){{zoned=int(inf.b)==uPx.x||int(inf.b)==uPx.y;uint g=inf.g;vec3 zc=vec3(float((g>>16)&255u),float((g>>8)&255u),float(g&255u))/255.;\n\
       if(inf.a>=2147483648u&&mod((vM.x+vM.y)*uK,18.)<7.)c=mix(c,zc,.4);else c=zc;}}}}\n\
   if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y)*uK,18.)<7.)c=c*.62;\n\
-  if(uGray.a>0.&&vC.a<.5)c=uGray.rgb;\n\
+  if(uGray.a>0.&&vC.a<.5&&!zoned)c=uGray.rgb;\n\
   o=vec4(c,uA);}}",
                 gw = GW - 1,
                 gh = GH - 1
@@ -329,6 +330,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             anx: vec![],
             pc_t: None,
             pc_dim: [0, 0],
+            pc_px: [-1, -1],
         })
     }
 
@@ -572,6 +574,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.bind_texture(glow::TEXTURE_2D, Some(self.zf_t));
         gl.uniform_1_i32(p.u("uZf"), 3);
         gl.uniform_1_i32(p.u("uZon"), self.zon as i32);
+        gl.uniform_2_i32(p.u("uPx"), self.pc_px[0], self.pc_px[1]);
         if gray_mode {
             gl.uniform_4_f32(p.u("uGray"), 0.2, 0.23, 0.286, 1.0);
         } else {

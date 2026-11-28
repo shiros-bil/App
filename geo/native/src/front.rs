@@ -1059,6 +1059,8 @@ impl Sim {
                 let mut st = vec![k0];
                 seen[l(k0)] = 1;
                 let mut open = false;
+                // edges against our land vs against water: an island off the coast (only water around) is not a hole
+                let (mut mine_e, mut water_e) = (0u32, 0u32);
                 while let Some(k) = st.pop() {
                     for o in [-1i64, 1, -(GW as i64), GW as i64] {
                         let n = (k as i64 + o) as usize;
@@ -1067,7 +1069,15 @@ impl Sim {
                             open = true;
                             continue;
                         }
-                        if self.w.reg[n] == 0 || self.ctrl_of(n) == me || seen[l(n)] != 0 {
+                        if self.w.reg[n] == 0 {
+                            water_e += 1;
+                            continue;
+                        }
+                        if self.ctrl_of(n) == me {
+                            mine_e += 1;
+                            continue;
+                        }
+                        if seen[l(n)] != 0 {
                             continue;
                         }
                         seen[l(n)] = 1;
@@ -1075,7 +1085,7 @@ impl Sim {
                         comp.push(n);
                     }
                 }
-                if !open && comp.len() <= 120 {
+                if !open && comp.len() <= 120 && mine_e >= 3 && mine_e >= water_e {
                     for k in comp {
                         let c = self.ctrl_of(k);
                         if self.g.owner[self.w.reg[k] as usize - 1] == me || self.at_war(me, c) {

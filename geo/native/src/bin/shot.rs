@@ -371,6 +371,54 @@ fn main() {
                 let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
                 for r in 0..app.w.nreg() { if app.w.regions[r].nat == i { let zs: Vec<_> = app.s.g.zones.iter().filter(|z| z.r as usize == r).map(|z| (z.o, z.k, z.c)).collect(); eprintln!("r{} owner {} zones {:?}", r, app.s.g.owner[r], zs); } }
             }
+            "reload" => {
+                let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
+                let before = sum(&app);
+                let js = app.s.save_json();
+                app.s.load_json(&js);
+                eprintln!("occupied cells before reload {} after {}", before, sum(&app));
+            }
+            "islandocc" => {
+                // occupy small islands of a nation (land components bounded by water only)
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let me = app.s.g.player;
+                let gw = geopolit::world::GW;
+                let n = app.s.ctl.len();
+                let mut seen = vec![false; n];
+                let mut got = 0;
+                for k in gw..n - gw {
+                    let rg = app.w.reg[k];
+                    if seen[k] || rg == 0 || app.s.g.owner[rg as usize - 1] != i { continue; }
+                    let mut comp = vec![k]; let mut st = vec![k]; seen[k] = true;
+                    while let Some(c) = st.pop() {
+                        for q in [c - 1, c + 1, c - gw, c + gw] {
+                            if q < gw || q >= n - gw || seen[q] || app.w.reg[q] == 0 { continue; }
+                            seen[q] = true; st.push(q); comp.push(q);
+                        }
+                    }
+                    if comp.len() >= 3 && comp.len() <= 80 && got < 20 && comp.iter().all(|&c| app.s.g.owner[app.w.reg[c] as usize - 1] == i) {
+                        got += 1;
+                        for c in comp { let z = app.s.zone_for(app.w.reg[c] as u32 - 1, me); app.s.set_cell(c, z); }
+                    }
+                }
+                eprintln!("islands occupied {}", got);
+            }
+            "fakeanx" => {
+                // annex the western half of each region of a nation (as a partial treaty would)
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let me = app.s.g.player;
+                for r in 0..app.w.nreg() {
+                    if app.s.g.owner[r] != i { continue; }
+                    let cells: Vec<usize> = (0..app.s.ctl.len()).filter(|&k| app.w.reg[k] as usize == r + 1).collect();
+                    if cells.is_empty() { continue; }
+                    let mx = cells.iter().map(|&k| k % geopolit::world::GW).sum::<usize>() / cells.len();
+                    app.s.g.zones.push(geopolit::sim::Zone { r: r as u32, o: me, k: 'a', c: 0, n: "t".into(), m: -1, g: 0 });
+                    let z = app.s.g.zones.len() as u16;
+                    for k in cells { if k % geopolit::world::GW < mx { app.s.set_cell(k, z); } }
+                }
+                app.s.zone_full = true;
+                app.s.own_ver += 1;
+            }
             _ => eprintln!("? {}", cmd),
         }
     }
