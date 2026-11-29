@@ -16,7 +16,9 @@ Sources
   modelled (countries that publish no regional accounts).
 - Official 2020 regional GDP replaces the split where it could be obtained here: India — RBI Handbook of
   Statistics on Indian States (2025 edition), GSDP at current prices, FY 2020-21 (33 states and UTs), via
-  github.com/itihas-data/itihas (`gdp_official.py`).
+  github.com/itihas-data/itihas (`gdp_official.py`); China (NBS), USA (BEA), Russia (Rosstat GRP), Germany
+  (VGR der Länder), Brazil (IBGE), Canada (StatCan) — 2020, Australia (ABS) — 2019-20: official figures
+  entered from memory (not verifiable here; only the shares inside each country matter).
 - Regional population, 2020:
   1. Meta Data for Good High Resolution Settlement Layer, population by GADM ADM2 unit
      (s3://dataforgood-fb-data/gadm_hrsl_pop/gadm_pop_2022-02-05.tsv, census-calibrated, ~2020) — 146 countries;

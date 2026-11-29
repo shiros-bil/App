@@ -8,7 +8,7 @@ from official import TABLES, RENAME, OVERRIDE
 regs = pickle.load(open('reg.pkl', 'rb'))
 v = json.load(open('regvals.json')); h = json.load(open('hrslvals.json'))
 n = json.load(open('/home/user/App/geo/src/main/assets/nations.json'))
-names = [RENAME.get(i, p['n']) for i, (p, _) in enumerate(regs)]
+names = v.get('names') or [RENAME.get(i, p['n']) for i, (p, _) in enumerate(regs)]
 oldp = [max(p.get('p', 0), 0) for p, _ in regs]
 cof = v['c']
 src_ = open('build.py').read()
