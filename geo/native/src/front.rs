@@ -230,6 +230,23 @@ impl Sim {
             }
             i += 1;
         }
+        // two groups on the attack sector: a strike group that breaks through, and a holding group (every
+        // third division along the line) that stays on the front and follows the advance, covering the
+        // flanks of the breach as they grow
+        if out.len() >= 4 && line.len() >= 2 {
+            let c = pl_len(&line, 0.0);
+            let mut ord: Vec<(f32, u32)> = out
+                .iter()
+                .filter_map(|&id| {
+                    let d = self.div_index(id)?;
+                    let dv = &self.g.divs[d];
+                    let (x, y) = dv.cv.map(|c| (c[0], c[1])).unwrap_or((dv.x, dv.y));
+                    Some((pl_proj(&line, &c, x, y), id))
+                })
+                .collect();
+            ord.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            out = ord.iter().enumerate().filter(|(i, _)| i % 3 != 2).map(|(_, x)| x.1).collect();
+        }
         out
     }
     pub fn sel_divs(&self) -> Vec<usize> {
@@ -1414,15 +1431,17 @@ impl Sim {
             self.send_along(ds, &pl);
         }
         self.toast("Наступление завершено: область захвачена");
-        self.rebalance_from(fi);
+        self.rebalance_from(fi, false);
         self.dirty_ui = true;
     }
     // after an offensive: if another front against an enemy is much thinner, a couple of divisions from this
     // one (those closest to it) are sent there
-    fn rebalance_from(&mut self, fi: usize) {
+    // `idle_only`: only divisions already standing at their posts leave (the daily check: whoever is still
+    // marching keeps going; once reinforcements have arrived, the surplus moves on and the rest stay)
+    fn rebalance_from(&mut self, fi: usize, idle_only: bool) {
         let me = self.g.player;
         let n0 = self.g.fronts[fi].divs.len();
-        if n0 < 5 || self.g.fronts[fi].t.is_none() {
+        if n0 < 5 || self.g.fronts[fi].t.is_none() || self.g.fronts[fi].exec {
             return;
         }
         let flen = |l: &[[f32; 2]]| -> f32 {
@@ -1463,6 +1482,7 @@ impl Sim {
         let mut cand: Vec<(f32, u32)> = self
             .plan_divs(&self.g.fronts[fi])
             .into_iter()
+            .filter(|&d| !idle_only || self.g.divs[d].path.is_empty())
             .map(|d| {
                 let dv = &self.g.divs[d];
                 let bd = tl.iter().step_by(3).map(|q| (q[0] - dv.x).hypot(q[1] - dv.y)).fold(f32::MAX, f32::min);
@@ -1732,14 +1752,38 @@ impl Sim {
             }
             return;
         }
+        // 4b) divisions without a post (fresh reinforcements) are sorted in at the hole nearest to them, so they
+        //     head for the gaps instead of squeezing in wherever they happen to stand
+        if !holes.is_empty() && must > 0 {
+            let mut free: Vec<f32> = holes.clone();
+            let mut ord: Vec<usize> = (0..hs.len()).filter(|&i| hs[i].2).collect();
+            ord.sort_by(|&a, &b| hs[a].0.partial_cmp(&hs[b].0).unwrap());
+            for i in ord {
+                if free.is_empty() {
+                    break;
+                }
+                let t = hs[i].0;
+                let (bj, _) = free.iter().enumerate().fold((0usize, f32::MAX), |b, (j, &h)| if (h - t).abs() < b.1 { (j, (h - t).abs()) } else { b });
+                let th = free[bj];
+                hs[i].0 = th;
+                free.retain(|&h| (h - th).abs() > spacing * 0.9);
+            }
+            hs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(self.g.divs[a.1].id.cmp(&self.g.divs[b.1].id)));
+        }
         // 5) local repair: mark divisions without a valid post plus the neighbours of every hole, then spread
         //    each run of marked divisions evenly between the unmarked divisions around it. Everyone else stays.
+        //    Divisions already marching to a valid post keep going (they are never turned around halfway):
+        //    they count as fixed points, and the newcomers fill in around them.
+        let committed: Vec<bool> = hs.iter().map(|h| !h.2 && !self.g.divs[h.1].path.is_empty()).collect();
         let mut mark: Vec<bool> = hs.iter().map(|h| h.2).collect();
         let w = spacing * 1.5;
         for &th in &holes {
             let mut l: Option<usize> = None;
             let mut r: Option<usize> = None;
             for (i, h) in hs.iter().enumerate() {
+                if committed[i] {
+                    continue;
+                }
                 if h.0 <= th {
                     l = Some(i);
                 } else if r.is_none() {
@@ -1756,9 +1800,13 @@ impl Sim {
                 mark[i] = true;
             }
         }
-        if mark.iter().all(|&m| m) || n <= 2 {
+        if n <= 2 {
             for m in mark.iter_mut() {
                 *m = true;
+            }
+        } else if (0..n).all(|i| mark[i] || committed[i]) {
+            for i in 0..n {
+                mark[i] = !committed[i];
             }
         }
         let mut target: Vec<Option<f32>> = vec![None; n];
@@ -1962,6 +2010,30 @@ impl Sim {
         self.socc_clean();
         if self.g.hour % 12 == 0 && self.g.fronts.iter().any(|f| f.t.is_some()) {
             self.close_pockets();
+        }
+        // once a day the densest front gives its surplus to a much thinner one
+        if self.g.hour % 24 == 7 && self.g.fronts.len() > 1 {
+            let mut best: Option<(usize, f32)> = None;
+            for fi in 0..self.g.fronts.len() {
+                let f = &self.g.fronts[fi];
+                if f.exec || f.t.is_none() || f.divs.len() < 5 || f.line.len() < 2 {
+                    continue;
+                }
+                let mut l = 0.0;
+                for i in 1..f.line.len() {
+                    let d = (f.line[i][0] - f.line[i - 1][0]).hypot(f.line[i][1] - f.line[i - 1][1]);
+                    if d < 3.0 {
+                        l += d;
+                    }
+                }
+                let sp = l / f.divs.len() as f32;
+                if best.map(|b| sp < b.1).unwrap_or(true) {
+                    best = Some((fi, sp));
+                }
+            }
+            if let Some((fi, _)) = best {
+                self.rebalance_from(fi, true);
+            }
         }
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {

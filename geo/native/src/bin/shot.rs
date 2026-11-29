@@ -490,6 +490,44 @@ fn main() {
                 let n = (0..app.s.ctl.len()).filter(|&k| app.w.reg[k] != 0 && app.s.g.owner[app.w.reg[k] as usize - 1] == i && app.s.ctrl_of(k) == me).count();
                 eprintln!("held cells of {}: {} (pending pockets {})", p[1], n, app.s.anq.len());
             }
+            "addfront" => {
+                // add divisions [a, b) (by index) to an existing front, as freshly freed reinforcements
+                let fid: u32 = p[1].parse().unwrap();
+                let (a, b): (usize, usize) = (p[2].parse().unwrap(), p[3].parse().unwrap());
+                let ids: Vec<u32> = app.s.g.divs.iter().skip(a).take(b - a).map(|d| d.id).collect();
+                for f in app.s.g.fronts.iter_mut() { f.divs.retain(|id| !ids.contains(id)); }
+                if let Some(f) = app.s.g.fronts.iter_mut().find(|f| f.id == fid) { f.divs.extend_from_slice(&ids); }
+                for d in app.s.g.divs.iter_mut() { if ids.contains(&d.id) { d.cv = None; } }
+            }
+            "turns" => {
+                // run N hours; count divisions whose post moved (> 1 unit) while they were already marching to it
+                let nn: usize = p[1].parse().unwrap();
+                let mut turned: std::collections::HashSet<u32> = Default::default();
+                let mut jumps = 0;
+                for _ in 0..nn {
+                    let before: Vec<(u32, Option<[f32; 2]>, bool)> = app.s.g.divs.iter().map(|d| (d.id, d.cv, !d.path.is_empty())).collect();
+                    app.hour_tick();
+                    now += 1.0; app.s.now_ms = now; app.s.step_pockets();
+                    let me = app.s.g.player; app.s.occ_smooth(me);
+                    for (i, (id, cv, mv)) in before.into_iter().enumerate() {
+                        let d = &app.s.g.divs[i];
+                        if let (Some(a), Some(b), true) = (cv, d.cv, mv) { if (a[0] - b[0]).hypot(a[1] - b[1]) > 1.0 { turned.insert(id); jumps += 1; } }
+                    }
+                }
+                eprintln!("turns: {} divisions re-targeted while marching ({} times)", turned.len(), jumps);
+            }
+            "holdst" => {
+                for f in app.s.g.fronts.clone() {
+                    if f.t.is_none() { continue; }
+                    for d in app.s.hold_divs(&f) {
+                        let dv = &app.s.g.divs[d];
+                        let dist = dv.cv.map(|c| (dv.x - c[0]).hypot(dv.y - c[1]));
+                        let ld = f.line.iter().map(|q| (q[0] - dv.x).hypot(q[1] - dv.y)).fold(f32::MAX, f32::min);
+                        let cvl = dv.cv.map(|c| f.line.iter().map(|q| (q[0] - c[0]).hypot(q[1] - c[1])).fold(f32::MAX, f32::min));
+                        eprintln!("front {} hold div {} ({:.1},{:.1}) path {} to_post {:?} from_line {:.1} post_from_line {:?}", f.id, dv.id, dv.x, dv.y, dv.path.len(), dist, ld, cvl);
+                    }
+                }
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);
