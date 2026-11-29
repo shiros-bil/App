@@ -456,11 +456,13 @@ class MainActivity : Activity() {
         m.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { setMargins(u.dp(16), u.dp(16), u.dp(16), u.dp(16)) })
         root.addView(m, FrameLayout.LayoutParams(-1, -1))
         modal = m
+        fireAnim?.pause()
         Native.cmd("pause", 1, 0, "")
         return m
     }
     private fun closeModal() {
         modal?.let { root.removeView(it) }; modal = null
+        fireAnim?.resume()
         Native.cmd("pause", 0, 0, "")
         hideKeyboard()
     }
