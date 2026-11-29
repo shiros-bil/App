@@ -82,6 +82,8 @@ class MainActivity : Activity() {
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sizePanel() }
         showLoading()
         Thread { loadCore() }.start()
+        // the building-pack country list: read from the disk cache now, refreshed from the net in the background
+        content.loadLinks { }
         h.postDelayed(object : Runnable { override fun run() { if (started && !inMenu) { refreshHudOnly(); autoTick() }; h.postDelayed(this, 300) } }, 300)
     }
 
@@ -126,6 +128,9 @@ class MainActivity : Activity() {
             val stages = listOf("Загрузка стран…" to 18, "Загрузка карты (1/3)…" to 24, "Загрузка карты (2/3)…" to 38, "Загрузка карты (3/3)…" to 55,
                 "Загрузка озёр и рек…" to 72, "Загрузка морей…" to 82, "Загрузка городов…" to 90, "Подготовка графики…" to 96)
             val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            // the world background for the menu globe is decoded meanwhile, so the globe shows up at once
+            var bgImg: MapView.Img? = null
+            val bgThread = Thread { bgImg = MapView.decode(this, "bg.jpg") }.apply { start() }
             Thread {
                 while (!done.get()) {
                     val st = Native.stage()
@@ -144,21 +149,34 @@ class MainActivity : Activity() {
                 try { content.apply() } catch (_: Throwable) {}
                 Native.cmd("post", if (prefs.getInt("aa", 0) == 1) 1 else 0, prefs.getInt("cb", 0).toLong(), "")
             }
+            val autotest = intent?.getBooleanExtra("autotest", false) == true
+            if (ok) {
+                saves.migrate(File(filesDir, "save.json"))
+                // the latest save is loaded here, still under the loading screen: the menu globe shows its world
+                // from the very first frame, "Continue" enters it
+                if (!autotest) {
+                    setLoad("Загрузка сохранения…", 98)
+                    loadLatestForMenu()
+                    Native.cmd("globe", 1, 0, ""); Native.cmd("pause", 1, 0, "")
+                }
+            }
+            try { bgThread.join() } catch (_: Throwable) {}
             setLoad("Подготовка графики…", 100)
             runOnUiThread {
                 if (!ok) { fatal("Не удалось загрузить карту"); return@runOnUiThread }
                 loaded = true
-                map.start()
-                loading?.let { root.removeView(it) }; loading = null; loadText = null; loadBar = null
-                saves.migrate(File(filesDir, "save.json"))
-                if (intent?.getBooleanExtra("autotest", false) == true) {
+                if (autotest) {
                     // the UI test starts straight at the country choice
+                    map.start(bgImg); bgImg = null
+                    hideLoading()
                     pickScreen()
                     Thread { AutoTest(this, map).run() }.start()
                 } else {
-                    // the latest save is loaded right away: the menu globe shows its world, "Continue" enters it
-                    loadLatestForMenu()
                     showMainMenu()
+                    // the loading screen stays until the globe is drawn (at most a few seconds)
+                    map.onFirstFrames = { runOnUiThread { hideLoading() } }
+                    map.start(bgImg); bgImg = null
+                    h.postDelayed({ hideLoading() }, 5000)
                 }
             }
         } catch (t: Throwable) {
@@ -202,6 +220,11 @@ class MainActivity : Activity() {
         }
         loading = l
         root.addView(l, FrameLayout.LayoutParams(-1, -1))
+    }
+    private fun hideLoading() {
+        val l = loading ?: return
+        loading = null; loadText = null; loadBar = null
+        l.animate().alpha(0f).setDuration(220).withEndAction { root.removeView(l) }.start()
     }
     fun fatal(msg: String) {
         modal(u.col().apply { addView(u.text(msg, 16f, C.TXT, true)) }, dismissable = false)
@@ -980,10 +1003,20 @@ class MainActivity : Activity() {
     }
     // ---------------- settings: General / Graphics / Extra content ----------------
     private var setTab = 0
+    // settings tabs
+    private val TAB_GEN = 0; private val TAB_GFX = 1; private val TAB_AUDIO = 2; private val TAB_CONTENT = 3
     private var setTick: Runnable? = null
     // settings open as a separate full-screen window: fixed header (and tabs), scrolling body, optional footer
     private var setView: View? = null
-    private fun setScreen(title: String, onBack: () -> Unit, top: View?, body: View, footer: View? = null) {
+    private var setBack: (() -> Unit)? = null
+    private var setScroll: ScrollView? = null
+    private var setKey = ""
+    private fun setScreen(title: String, onBack: () -> Unit, top: View?, body: View, footer: View? = null, key: String = title) {
+        // the same page drawn again (a setting changed): stay where the user scrolled to
+        val keepY = if (key == setKey) setScroll?.scrollY ?: 0 else 0
+        setKey = key
+        setBack = onBack
+        openDrop = null
         setView?.let { root.removeView(it) }
         val scr = FrameLayout(this).apply {
             isClickable = true
@@ -999,6 +1032,8 @@ class MainActivity : Activity() {
             isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
             addView(body, FrameLayout.LayoutParams(-1, -2))
         }
+        setScroll = sc
+        if (keepY > 0) sc.post { sc.scrollTo(0, keepY) }
         col.addView(sc, LinearLayout.LayoutParams(-1, 0, 1f))
         footer?.let { col.addView(u.space(1, 10)); col.addView(it, LinearLayout.LayoutParams(-1, -2)) }
         val w = minOf(u.dp(720), resources.displayMetrics.widthPixels)
@@ -1011,59 +1046,79 @@ class MainActivity : Activity() {
         setTick?.let { h.removeCallbacks(it) }; setTick = null
         closeModal()
         val tabs = u.row(gap = 6)
-        listOf("Общее", "Графика", "Доп. контент").forEachIndexed { i, t ->
+        listOf("Общее", "Графика", "Аудио", "Доп. контент").forEachIndexed { i, t ->
             val on = i == tab
             tabs.addView(u.text(t, 15f, if (on) C.TXT else C.MUT, true).apply {
-                gravity = Gravity.CENTER; setPadding(u.dp(14), u.dp(11), u.dp(14), u.dp(11))
+                gravity = Gravity.CENTER; setPadding(u.dp(8), u.dp(11), u.dp(8), u.dp(11)); maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 background = u.bg(if (on) C.ACC else Color.argb(20, 255, 255, 255), 10f, Color.TRANSPARENT)
                 setOnClickListener { showSettings(i) }
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = u.dp(6) })
         }
         val body = u.col()
         when (tab) {
-            0 -> settingsGeneral(body)
-            1 -> settingsGraphics(body)
+            TAB_GEN -> settingsGeneral(body)
+            TAB_GFX -> settingsGraphics(body)
+            TAB_AUDIO -> settingsAudio(body)
             else -> settingsContent(body)
         }
         body.addView(u.space(1, 16))
-        setScreen("Настройки", { closeSettings() }, tabs, body)
+        setScreen("Настройки", { closeSettings() }, tabs, body, key = "set$tab")
     }
     private fun closeSettings() {
         setTick?.let { h.removeCallbacks(it) }; setTick = null
         closeModal()
         setView?.let { root.removeView(it) }; setView = null
+        setBack = null; setScroll = null; setKey = ""
     }
     private fun caption(t: String) = u.text(t.uppercase(), 10f, C.MUT, true).apply { letterSpacing = 0.08f; setPadding(0, u.dp(10), 0, u.dp(6)) }
 
-    // styled drop-down: the current choice (with an optional flag); a tap opens the list under it
+    // styled drop-down: the current choice (with an optional flag); a tap unfolds the list right under it, inside
+    // the page, and the page scrolls so that every option can be seen; another tap (or a choice) folds it
+    private var openDrop: (() -> Unit)? = null
     private fun dropdown(items: List<Pair<String, String?>>, cur: Int, onPick: (Int) -> Unit): View {
         fun line(i: Int, size: Float): LinearLayout {
-            val r = u.row(gap = 10)
-            items[i].second?.let { r.addView(u.flag(it, 26, 18)) }
+            val r = u.row(gap = 12)
+            items[i].second?.let { r.addView(u.flag(it, 26, 18)); r.addView(u.space(12, 1)) }
             r.addView(u.text(items[i].first, size, C.TXT, i == cur))
             return r
         }
+        val wrap = u.col()
+        val arrow = u.icon("chevrons-right", C.MUT, 16).apply { rotation = 90f }
         val box = line(cur, 15f).apply {
             addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(u.icon("chevrons-right", C.MUT, 16).apply { rotation = 90f })
+            addView(arrow)
             background = u.bg(Color.argb(60, 0, 0, 0), 12f, C.LINE)
             setPadding(u.dp(14), u.dp(11), u.dp(12), u.dp(11))
         }
-        box.setOnClickListener {
-            val list = u.col().apply { background = u.bg(C.PANEL2, 12f, C.LINE); setPadding(u.dp(4), u.dp(4), u.dp(4), u.dp(4)) }
-            val pw = PopupWindow(ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(list) }, box.width, -2, true)
-            items.indices.forEach { i ->
-                list.addView(line(i, 15f).apply {
-                    setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(10))
-                    if (i == cur) background = u.bg(Color.argb(70, 76, 141, 255), 9f, Color.TRANSPARENT)
-                    setOnClickListener { pw.dismiss(); onPick(i) }
-                }, LinearLayout.LayoutParams(-1, -2))
-            }
-            pw.elevation = u.dp(8).toFloat()
-            pw.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            pw.showAsDropDown(box, 0, u.dp(4))
+        val list = u.col().apply {
+            background = u.bg(C.PANEL2, 12f, C.LINE); setPadding(u.dp(4), u.dp(4), u.dp(4), u.dp(4)); visibility = View.GONE
         }
-        return box
+        items.indices.forEach { i ->
+            list.addView(line(i, 15f).apply {
+                setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(10))
+                if (i == cur) background = u.bg(Color.argb(70, 76, 141, 255), 9f, Color.TRANSPARENT)
+                setOnClickListener { openDrop = null; list.visibility = View.GONE; arrow.rotation = 90f; if (i != cur) onPick(i) }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        wrap.addView(box, LinearLayout.LayoutParams(-1, -2))
+        wrap.addView(list, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
+        val fold = { list.visibility = View.GONE; arrow.rotation = 90f }
+        box.setOnClickListener {
+            if (list.visibility == View.VISIBLE) { fold(); openDrop = null; return@setOnClickListener }
+            openDrop?.invoke()
+            openDrop = fold
+            list.visibility = View.VISIBLE; arrow.rotation = -90f
+            // scroll the page so the unfolded list is fully visible
+            list.post {
+                val sc = setScroll ?: return@post
+                val r = android.graphics.Rect(0, 0, list.width, list.height + u.dp(12))
+                sc.offsetDescendantRectToMyCoords(list, r)
+                val over = r.bottom - (sc.scrollY + sc.height)
+                if (over > 0) sc.smoothScrollBy(0, over)
+            }
+        }
+        return wrap
     }
     // a value that changes with every tap (‹ value ›, dots show the position)
     private fun cycler(opts: List<String>, cur: Int, onChange: (Int) -> Unit): View {
@@ -1086,11 +1141,24 @@ class MainActivity : Activity() {
         b.addView(caption("Язык"))
         b.addView(dropdown(listOf("Русский" to "ru"), 0) { }, LinearLayout.LayoutParams(-1, -2))
         b.addView(caption("Автосохранение"))
-        b.addView(dropdown(Saves.INTERVALS.map { it to null }, saves.interval) { saves.interval = it; autoPeriod = null; showSettings(0) }, LinearLayout.LayoutParams(-1, -2))
+        b.addView(dropdown(Saves.INTERVALS.map { it to null }, saves.interval) { saves.interval = it; autoPeriod = null; showSettings(TAB_GEN) }, LinearLayout.LayoutParams(-1, -2))
         if (saves.interval != 0) {
             b.addView(caption("Хранить автосохранений"))
-            b.addView(dropdown(Saves.KEEP.map { "$it" to null }, Saves.KEEP.indexOf(saves.keep).coerceAtLeast(0)) { saves.keep = Saves.KEEP[it]; showSettings(0) }, LinearLayout.LayoutParams(-1, -2))
+            b.addView(dropdown(Saves.KEEP.map { "$it" to null }, Saves.KEEP.indexOf(saves.keep).coerceAtLeast(0)) { saves.keep = Saves.KEEP[it]; saves.prune(); showSettings(TAB_GEN) }, LinearLayout.LayoutParams(-1, -2))
         }
+    }
+
+    private fun settingsAudio(b: LinearLayout) {
+        b.addView(u.col().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = u.bg(Color.argb(22, 255, 255, 255), 12f, C.LINE)
+            setPadding(u.dp(16), u.dp(28), u.dp(16), u.dp(28))
+            addView(u.icon("megaphone", C.MUT, 28))
+            addView(u.space(1, 10))
+            addView(u.text("Звука в игре пока нет", 15f, C.TXT, true).apply { gravity = Gravity.CENTER })
+            addView(u.space(1, 4))
+            addView(u.text("Здесь появятся громкость музыки и эффектов.", 12.5f, C.MUT).apply { gravity = Gravity.CENTER })
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
     }
 
     // settings read at start (MSAA, map type) and what they were when this run began
@@ -1103,7 +1171,7 @@ class MainActivity : Activity() {
         b.addView(cycler(listOf("Выключено", "FXAA", "MSAA 2×", "MSAA 4×", "MSAA 8×"), aa) { v ->
             prefs.edit().putInt("aa", v).apply()
             Native.cmd("post", if (v == 1) 1 else 0, prefs.getInt("cb", 0).toLong(), "")
-            showSettings(1)
+            showSettings(TAB_GFX)
         }, LinearLayout.LayoutParams(-1, -2))
         b.addView(u.text("FXAA — сразу, мягко сглаживает весь экран. MSAA — аппаратное, чётче, но тяжелее; включается после перезапуска.", 11.5f, C.MUT).apply { setPadding(0, u.dp(6), 0, 0) })
         b.addView(caption("Режим для дальтоников"))
@@ -1111,13 +1179,13 @@ class MainActivity : Activity() {
         b.addView(cycler(listOf("Выключен", "Протанопия", "Дейтеранопия", "Тританопия"), cb) { v ->
             prefs.edit().putInt("cb", v).apply()
             Native.cmd("post", if (prefs.getInt("aa", 0) == 1) 1 else 0, v.toLong(), "")
-            showSettings(1)
+            showSettings(TAB_GFX)
         }, LinearLayout.LayoutParams(-1, -2))
         b.addView(caption("Тип карты"))
         val mm = prefs.getInt("mapmode", 0)
         b.addView(u.buttonRows(listOf(
-            u.button("Детальная", sub = "точные границы 1:10м", cls = if (mm == 0) "on" else "") { prefs.edit().putInt("mapmode", 0).apply(); showSettings(1) },
-            u.button("Производительная", sub = "границы 1:50м, быстрее", cls = if (mm == 1) "on" else "") { prefs.edit().putInt("mapmode", 1).apply(); showSettings(1) }
+            u.button("Детальная", sub = "точные границы 1:10м", cls = if (mm == 0) "on" else "") { prefs.edit().putInt("mapmode", 0).apply(); showSettings(TAB_GFX) },
+            u.button("Производительная", sub = "границы 1:50м, быстрее", cls = if (mm == 1) "on" else "") { prefs.edit().putInt("mapmode", 1).apply(); showSettings(TAB_GFX) }
         )))
         val needAa = (aa >= 2 || startAa >= 2) && aa != startAa
         if (needAa || mm != startMap) {
@@ -1143,9 +1211,10 @@ class MainActivity : Activity() {
         "places" -> if (content.placesSize > 0) Content.fmt(content.placesSize) else "≈ 14 МБ"
         else -> content.links?.let { l -> "весь мир " + Content.fmt(l.sumOf { it.size }) } ?: "116.8 ГБ весь мир"
     }
+    private var placesAsked = false
     private fun settingsContent(b: LinearLayout) {
         b.addView(u.text("Загружается из официальных источников и обрабатывается на телефоне. После загрузки нужен перезапуск, затем пакет можно включить или удалить.", 12f, C.MUT))
-        if (content.placesSize == 0L) Thread { content.placesSize = content.headSize("https://download.geonames.org/export/dump/cities500.zip") }.start()
+        if (content.placesSize == 0L && !placesAsked) { placesAsked = true; Thread { content.placesSize = content.headSize("https://download.geonames.org/export/dump/cities500.zip") }.start() }
         val job = content.job
         var bar: ProgressBar? = null; var info: TextView? = null
         for ((id, title, desc) in packs) {
@@ -1180,8 +1249,8 @@ class MainActivity : Activity() {
                 inst -> {
                     val on = content.enabled(id)
                     val row = mutableListOf<View>(
-                        u.button(if (on) "Включено" else "Выключено", cls = if (on) "g" else "") { content.setEnabled(id, !on); content.apply(); showSettings(2) },
-                        u.button("Удалить", "x", cls = "r") { content.delete(id); showSettings(2) })
+                        u.button(if (on) "Включено" else "Выключено", cls = if (on) "g" else "") { content.setEnabled(id, !on); content.apply(); showSettings(TAB_CONTENT) },
+                        u.button("Удалить", "x", cls = "r") { content.delete(id); showSettings(TAB_CONTENT) })
                     card.addView(u.buttonRows(row))
                     if (id == "bld") { card.addView(u.space(1, 6)); card.addView(u.button("Другие страны…", "globe") { showCountries() }, LinearLayout.LayoutParams(-1, -2)) }
                 }
@@ -1193,7 +1262,7 @@ class MainActivity : Activity() {
                             "places" -> content.startPlaces()
                             else -> { showCountries(); return@button }
                         }
-                        showSettings(2)
+                        showSettings(TAB_CONTENT)
                     }, LinearLayout.LayoutParams(-1, -2))
                 }
             }
@@ -1206,7 +1275,7 @@ class MainActivity : Activity() {
                 override fun run() {
                     if (job.state != 0) {
                         setTick = null
-                        showSettings(2)
+                        showSettings(TAB_CONTENT)
                         if (job.state == 1) askRestart()
                         return
                     }
@@ -1230,7 +1299,7 @@ class MainActivity : Activity() {
         c.addView(u.space(1, 8))
         c.addView(u.text("Перезапустите игру — после этого пакет можно будет включить в «Доп. контенте».", 14f, C.MUT).apply { gravity = Gravity.CENTER })
         c.addView(u.space(1, 14))
-        c.addView(u.row(u.button("Позже") { closeModal(); showSettings(2) }, u.button("Перезапустить", "zap", cls = "p") { restartGame() }, gap = 8))
+        c.addView(u.row(u.button("Позже") { closeModal(); showSettings(TAB_CONTENT) }, u.button("Перезапустить", "zap", cls = "p") { restartGame() }, gap = 8))
         modal(c, dismissable = false)
     }
 
@@ -1250,46 +1319,68 @@ class MainActivity : Activity() {
         val sel = HashSet<String>()
         val total = u.text("", 13f, C.TXT, true)
         val go = u.col()
+        // rows are built once; a tap only repaints the check boxes and the total
+        val boxes = HashMap<String, View>()
+        var worldBox: View? = null
+        var by: List<Triple<String, String, Long>> = emptyList()
+        var dlBtn: View? = null
+        fun box(on: Boolean) = View(this).apply { background = u.bg(if (on) C.ACC else Color.TRANSPARENT, 4f, if (on) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(16), u.dp(16)) }
+        fun paint() {
+            val inst = content.bldCountries()
+            for ((k, v) in boxes) { val on = k in sel || k in inst; v.background = u.bg(if (on) C.ACC else Color.TRANSPARENT, 4f, if (on) C.ACC else C.MUT) }
+            val all = by.isNotEmpty() && by.all { it.first in sel || it.first in inst }
+            worldBox?.background = u.bg(if (all) C.ACC else Color.TRANSPARENT, 4f, if (all) C.ACC else C.MUT)
+            val sum = by.filter { it.first in sel }.sumOf { it.third }
+            total.text = if (sel.isEmpty()) "Ничего не выбрано" else "Выбрано: ${sel.size} · ${Content.fmt(sum)}"
+            val busy = content.job?.state == 0
+            dlBtn?.let { go.removeView(it) }
+            dlBtn = u.button("Скачать выбранное", "arrow-right", cls = "p", enabled = sel.isNotEmpty() && !busy) {
+                content.startBuildings(sel.toList()); showSettings(TAB_CONTENT)
+            }.also { go.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        }
         fun fill() {
-            list.removeAllViews(); go.removeAllViews()
+            list.removeAllViews(); go.removeAllViews(); boxes.clear(); dlBtn = null
             val l = content.links
             if (l == null) {
-                list.addView(u.text(if (content.linksErr.isNotEmpty()) "Не удалось загрузить список: ${content.linksErr}" else "Загрузка списка стран…", 13f, C.MUT))
+                if (content.linksErr.isNotEmpty()) {
+                    list.addView(u.text("Не удалось загрузить список: ${content.linksErr}", 13f, C.BAD))
+                    list.addView(u.space(1, 10))
+                    list.addView(u.button("Повторить", "arrow-right") { content.linksErr = ""; fillLater(); content.loadLinks { runOnUiThread { if (setKey == "bld") fillLater() } } }, LinearLayout.LayoutParams(-1, -2))
+                } else list.addView(u.row(ProgressBar(this).apply { layoutParams = LinearLayout.LayoutParams(u.dp(18), u.dp(18)) }, u.text("Загрузка списка стран…", 13f, C.MUT), gap = 10))
                 return
             }
-            val by = l.groupBy { it.country }.map { (k, v) -> Triple(k, bldName(k), v.sumOf { it.size }) }.sortedBy { it.second }
+            by = content.countries.map { (k, size) -> Triple(k, bldName(k), size) }.sortedBy { it.second }
             val inst = content.bldCountries()
-            val all = by.all { it.first in sel || it.first in inst }
-            val worldRow = u.row(View(this).apply { background = u.bg(if (all) C.ACC else Color.TRANSPARENT, 4f, if (all) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(16), u.dp(16)) },
-                u.text("Весь мир", 15f, C.TXT, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, u.text(Content.fmt(by.sumOf { it.third }), 12f, C.MUT), gap = 10).apply {
+            val wb = box(false); worldBox = wb
+            list.addView(u.row(wb, u.text("Весь мир", 15f, C.TXT, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, u.text(Content.fmt(by.sumOf { it.third }), 12f, C.MUT), gap = 10).apply {
                 setPadding(u.dp(6), u.dp(9), u.dp(6), u.dp(9))
-                setOnClickListener { if (all) sel.clear() else by.forEach { if (it.first !in inst) sel.add(it.first) }; fill() }
-            }
-            list.addView(worldRow)
+                setOnClickListener {
+                    val ins = content.bldCountries()
+                    if (by.all { it.first in sel || it.first in ins }) sel.clear() else by.forEach { if (it.first !in ins) sel.add(it.first) }
+                    paint()
+                }
+            })
             for ((k, name, size) in by) {
                 val isIn = k in inst
-                val on = k in sel
-                val r = u.row(View(this).apply { background = u.bg(if (on || isIn) C.ACC else Color.TRANSPARENT, 4f, if (on || isIn) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(16), u.dp(16)) },
-                    u.text(name, 14f, C.TXT).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+                val bx = box(false); boxes[k] = bx
+                val r = u.row(bx, u.text(name, 14f, C.TXT).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
                     u.text(if (isIn) "установлено" else Content.fmt(size), 12f, if (isIn) C.GOOD else C.MUT), gap = 10)
                 r.setPadding(u.dp(6), u.dp(8), u.dp(6), u.dp(8))
                 if (isIn) {
                     r.addView(u.space(8, 1)); r.addView(u.icon("x", C.MUT, 18).apply { setOnClickListener { content.deleteCountry(k); fill() } })
-                } else r.setOnClickListener { if (on) sel.remove(k) else sel.add(k); fill() }
+                } else r.setOnClickListener { if (k in sel) sel.remove(k) else sel.add(k); paint() }
                 list.addView(r)
             }
-            val sum = by.filter { it.first in sel }.sumOf { it.third }
-            total.text = if (sel.isEmpty()) "Ничего не выбрано" else "Выбрано: ${sel.size} · ${Content.fmt(sum)}"
             go.addView(total); go.addView(u.space(1, 8))
-            val busy = content.job?.state == 0
-            go.addView(u.button("Скачать выбранное", "arrow-right", cls = "p", enabled = sel.isNotEmpty() && !busy) {
-                content.startBuildings(sel.toList()); showSettings(2)
-            }, LinearLayout.LayoutParams(-1, -2))
+            paint()
         }
+        fillCountries = { fill() }
         fill()
-        content.loadLinks { runOnUiThread { fill() } }
-        setScreen("Здания по странам", { showSettings(2) }, null, list, go)
+        if (content.links == null) content.loadLinks { runOnUiThread { if (setKey == "bld") fill() } }
+        setScreen("Здания по странам", { fillCountries = null; showSettings(TAB_CONTENT) }, null, list, go, key = "bld")
     }
+    private var fillCountries: (() -> Unit)? = null
+    private fun fillLater() { fillCountries?.invoke() }
     // ---------------- peace conference ----------------
     private var pcSide: LinearLayout? = null
     private var pcName: EditText? = null
@@ -1512,7 +1603,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             modal != null -> { if (started || inMenu) closeModal() }
-            setView != null -> closeSettings()
+            setView != null -> (setBack ?: { closeSettings() })()
             inMenu -> {}
             pcView != null -> { Native.cmd("pcclose", 0, 0, ""); refreshUi() }
             panel.visibility == View.VISIBLE || seaCard.visibility == View.VISIBLE -> { Native.cmd("close", 0, 0, ""); refreshUi() }

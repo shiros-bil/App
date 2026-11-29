@@ -56,6 +56,8 @@ pub struct Renderer {
     pub th: usize,
     pub bg_t: Option<glow::Texture>,
     pub tiles: Vec<Option<glow::Texture>>,
+    // bumps when the world background image arrives (the menu globe redraws its map then)
+    pub bg_ver: u32,
     pub atlas_t: glow::Texture,
     pub ov_vao: glow::VertexArray,
     pub ov_vbo: glow::Buffer,
@@ -328,6 +330,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             th,
             bg_t: None,
             tiles: vec![None; 8],
+            bg_ver: 0,
             atlas_t,
             ov_vao,
             ov_vbo,
@@ -355,9 +358,18 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
         if slot < 0 {
+            if let Some(old) = self.bg_t.take() {
+                gl.delete_texture(old);
+            }
             self.bg_t = Some(t);
+            self.bg_ver = self.bg_ver.wrapping_add(1);
         } else if (slot as usize) < self.tiles.len() {
+            if let Some(old) = self.tiles[slot as usize].take() {
+                gl.delete_texture(old);
+            }
             self.tiles[slot as usize] = Some(t);
+        } else {
+            gl.delete_texture(t);
         }
     }
     pub unsafe fn upload_regions(&self, col: &[u8], own: &[u32]) {

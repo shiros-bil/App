@@ -207,23 +207,79 @@ class Content(private val dir: File, private val prefs: SharedPreferences) {
         if (!r.startsWith("ok")) throw Exception(r)
     }
 
+    // building-pack index (≈7 MB CSV, one line per tile): kept on disk, so the country list opens at once;
+    // refreshed from the net in the background (If-None-Match) at most once a day
+    private val linksFile get() = File(dir, "bld_links.csv")
+    private val linksWait = ArrayList<() -> Unit>()
+    private var linksBusy = false
+    @Volatile var countries: List<Pair<String, Long>> = emptyList()
+
+    private fun parseLinks(f: File): List<Link> {
+        val out = ArrayList<Link>(32000)
+        f.bufferedReader().useLines { ls ->
+            ls.drop(1).forEach { l ->
+                val c = l.split(',')
+                if (c.size >= 4 && c[2].startsWith("https://")) out.add(Link(c[0], c[1], c[2], parseSize(c[3])))
+            }
+        }
+        return out
+    }
+    private fun useLinks(l: List<Link>) {
+        val m = LinkedHashMap<String, Long>()
+        for (x in l) m[x.country] = (m[x.country] ?: 0L) + x.size
+        countries = m.toList()
+        links = l
+        linksErr = ""
+    }
+
     fun loadLinks(done: () -> Unit) {
-        if (links != null) { done(); return }
+        synchronized(linksWait) {
+            if (links != null && !linksBusy) { done(); return }
+            linksWait.add(done)
+            if (linksBusy) return
+            linksBusy = true
+        }
         Thread {
-            try {
-                val c = open("https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv")
-                val out = ArrayList<Link>()
-                c.inputStream.bufferedReader().useLines { ls ->
-                    ls.drop(1).forEach { l ->
-                        val f = l.split(',')
-                        if (f.size >= 4) out.add(Link(f[0], f[1], f[2], parseSize(f[3])))
+            val cache = linksFile
+            // 1) the copy on disk, if any: shown right away
+            if (links == null && cache.length() > 1000) {
+                try { useLinks(parseLinks(cache)) } catch (_: Throwable) {}
+                if (links != null) flushLinks()
+            }
+            // 2) the net: when there is no copy yet, or the copy is older than a day
+            val age = System.currentTimeMillis() - prefs.getLong("bld_links_ts", 0L)
+            if (links == null || age > 24 * 3600_000L) {
+                try {
+                    val c = URL(LINKS_URL).openConnection() as HttpURLConnection
+                    c.connectTimeout = 15000; c.readTimeout = 30000
+                    c.setRequestProperty("User-Agent", "GeoPolit")
+                    val tag = prefs.getString("bld_links_etag", "") ?: ""
+                    if (links != null && tag.isNotEmpty()) c.setRequestProperty("If-None-Match", tag)
+                    when (c.responseCode) {
+                        304 -> prefs.edit().putLong("bld_links_ts", System.currentTimeMillis()).apply()
+                        200 -> {
+                            val tmp = File(dir, "bld_links.part")
+                            c.inputStream.use { i -> tmp.outputStream().use { i.copyTo(it, 1 shl 16) } }
+                            val l = parseLinks(tmp)
+                            if (l.isEmpty()) throw Exception("пустой список")
+                            tmp.renameTo(cache)
+                            prefs.edit().putLong("bld_links_ts", System.currentTimeMillis()).putString("bld_links_etag", c.getHeaderField("ETag") ?: "").apply()
+                            useLinks(l)
+                        }
+                        else -> throw Exception("HTTP ${c.responseCode}")
                     }
+                    c.disconnect()
+                } catch (e: Throwable) {
+                    if (links == null) linksErr = e.message ?: "нет связи"
                 }
-                c.disconnect()
-                links = out; linksErr = ""
-            } catch (e: Throwable) { linksErr = e.message ?: "нет связи" }
-            done()
-        }.start()
+            }
+            synchronized(linksWait) { linksBusy = false }
+            flushLinks()
+        }.apply { isDaemon = true }.start()
+    }
+    private fun flushLinks() {
+        val l = synchronized(linksWait) { val c = ArrayList(linksWait); linksWait.clear(); c }
+        l.forEach { try { it() } catch (_: Throwable) {} }
     }
 
     fun startBuildings(countries: List<String>) = run("bld") { j ->
@@ -259,6 +315,7 @@ class Content(private val dir: File, private val prefs: SharedPreferences) {
     }
 
     companion object {
+        const val LINKS_URL = "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
         fun parseSize(s: String): Long {
             val t = s.trim()
             val (num, mul) = when {

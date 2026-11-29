@@ -18,6 +18,9 @@ import kotlin.math.hypot
 class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx) {
     @Volatile var ready = false
     private var lastUi = -1L
+    // called (on the GL thread) once the first frames after start() have been drawn
+    @Volatile var onFirstFrames: (() -> Unit)? = null
+    private var framesDrawn = 0
     var drawMode = false
     // a front is selected: a touch on one of its ends drags that end
     var frontSel = false
@@ -60,35 +63,58 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
                 if (!ready) return
                 val v = Native.frame(System.nanoTime() / 1e6)
                 if (v != lastUi) { lastUi = v; host.requestRefresh() }
+                // the second frame: the first one is on screen by now
+                if (++framesDrawn == 2) onFirstFrames?.let { onFirstFrames = null; it() }
             }
         })
         renderMode = RENDERMODE_CONTINUOUSLY
     }
 
-    // called once the core has loaded: create GL resources on the GL thread
-    fun start() {
+    // a decoded image ready for upload
+    class Img(val w: Int, val h: Int, val px: ByteArray)
+
+    // called once the core has loaded: create GL resources on the GL thread. The world background (bg.jpg,
+    // all the menu globe needs) comes already decoded while the core was loading; the close-zoom tiles are
+    // decoded in the background afterwards and uploaded one by one, so the first frame is not held back.
+    fun start(bg: Img?) {
         ready = true
+        framesDrawn = 0
         queueEvent {
             val err = Native.surfaceCreated()
             if (err.isNotEmpty()) host.runOnUiThread { host.fatal("Ошибка графики: $err") }
             Native.resize(width.toFloat(), height.toFloat(), resources.displayMetrics.density)
-            uploadImages()
+            val b = bg ?: decode(context, "bg.jpg")
+            if (b != null) Native.image(-1, b.w, b.h, b.px)
         }
+        Thread {
+            // at most two decoded tiles wait for the GL thread at a time (16 MB each)
+            val gate = java.util.concurrent.Semaphore(2)
+            for (ty in 0..1) for (tx in 0..3) {
+                val img = decode(context, "bg/${tx}_${ty}.jpg") ?: continue
+                gate.acquireUninterruptibly()
+                queueEvent { try { Native.image(ty * 4 + tx, img.w, img.h, img.px) } finally { gate.release() } }
+            }
+        }.apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
+    // GL context lost and recreated: everything again, on the GL thread
     private fun uploadImages() {
-        val list = mutableListOf(-1 to "bg.jpg")
-        for (ty in 0..1) for (tx in 0..3) list.add((ty * 4 + tx) to "bg/${tx}_${ty}.jpg")
-        for ((slot, name) in list) {
-            try {
-                val o = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-                val b = context.assets.open(name).use { BitmapFactory.decodeStream(it, null, o) } ?: continue
+        decode(context, "bg.jpg")?.let { Native.image(-1, it.w, it.h, it.px) }
+        for (ty in 0..1) for (tx in 0..3) decode(context, "bg/${tx}_${ty}.jpg")?.let { Native.image(ty * 4 + tx, it.w, it.h, it.px) }
+    }
+
+    companion object {
+        fun decode(ctx: Context, name: String): Img? = try {
+            val o = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            val b = ctx.assets.open(name).use { BitmapFactory.decodeStream(it, null, o) }
+            if (b == null) null else {
                 val buf = ByteBuffer.allocate(b.byteCount)
                 b.copyPixelsToBuffer(buf)
-                Native.image(slot, b.width, b.height, buf.array())
+                val img = Img(b.width, b.height, buf.array())
                 b.recycle()
-            } catch (_: Throwable) {}
-        }
+                img
+            }
+        } catch (_: Throwable) { null }
     }
 
     // ---------- touch ----------

@@ -76,6 +76,9 @@ class Saves(private val dir: File, private val prefs: SharedPreferences) {
         }
     }
 
+    // drop autosave slots above the current limit (right after the limit is lowered)
+    fun prune() { for (i in keep.coerceIn(1, 10) + 1..10) delete("auto$i") }
+
     // next autosave slot: a free one, else the oldest; slots above the limit are dropped
     fun autoSlot(): String {
         val n = keep.coerceIn(1, 10)

@@ -73,7 +73,7 @@ impl App {
     pub fn render_globe(&mut self, now: f64) {
         let started = self.started;
         let conq = started && (0..self.w.nreg()).any(|r| self.s.g.owner[r] != self.w.regions[r].nat);
-        let key = self.s.own_ver.wrapping_mul(31).wrapping_add(self.s.ctl_ver).wrapping_mul(31).wrapping_add(started as u64);
+        let key0 = self.s.own_ver.wrapping_mul(31).wrapping_add(self.s.ctl_ver).wrapping_mul(31).wrapping_add(started as u64);
         let (sw, sh) = (self.sw, self.sh);
         // spin: west to east on its own, by hand while touched; a flick keeps turning and slows down
         let dt = if self.g_last > 0.0 { ((now - self.g_last) / 1000.0).clamp(0.0, 0.1) } else { 0.0 };
@@ -101,12 +101,12 @@ impl App {
             }
         }
         let mut g = r.globe.take().unwrap();
+        // the map texture is redrawn when owners/zones change or the background image arrives
+        let key = key0.wrapping_mul(31).wrapping_add(r.bg_ver as u64);
         unsafe {
             let gl = &r.gl;
-            // the map texture: redrawn when owners/zones change, and now and then early on (background
-            // imagery arrives a little after start)
-            g.frames += 1;
-            if g.key != key || (g.frames < 400 && g.frames % 60 == 1) {
+            g.frames = g.frames.wrapping_add(1);
+            if g.key != key {
                 g.key = key;
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(g.fbo));
                 gl.viewport(0, 0, g.w, g.h);
