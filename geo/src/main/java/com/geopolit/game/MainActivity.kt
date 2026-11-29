@@ -603,7 +603,7 @@ class MainActivity : Activity() {
         }
         val sum = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         sum.addView(summary(rsd, false), LinearLayout.LayoutParams(0, -2, 1f))
-        val mid = u.col()
+        val mid = u.col().apply { setPadding(u.dp(14), 0, u.dp(14), 0) }
         val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         pr.addView(u.text("${Math.round(rs * 100)}%", 12f, red, true), LinearLayout.LayoutParams(0, -2, 1f))
         pr.addView(u.text("${Math.round((1 - rs) * 100)}%", 12f, blue, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
