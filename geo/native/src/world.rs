@@ -126,7 +126,9 @@ pub struct Lod {
 pub struct RegionInfo {
     pub name: String,
     pub nat: u16,
+    // 2020: population, GDP in millions of USD (0: unknown)
     pub pop: f64,
+    pub gdp: f64,
 }
 
 fn build_lod(t: &Topo, nat_of: &[u16]) -> Lod {
@@ -528,6 +530,7 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
             name: g.props.get("n").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             nat: g.props.get("k").and_then(|v| v.as_i64()).unwrap_or(0) as u16,
             pop: g.props.get("p").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            gdp: g.props.get("g").and_then(|v| v.as_f64()).unwrap_or(-1.0),
         })
         .collect();
     let nat_of: Vec<u16> = regions.iter().map(|r| r.nat).collect();

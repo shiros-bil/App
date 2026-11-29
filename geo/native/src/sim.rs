@@ -392,6 +392,17 @@ impl Sim {
             let k = w.regions[r].nat;
             g.gdp[r] = g.gdp[r] / ws[&k] * w.nations[k as usize].gdp.max(30.0);
         }
+        // real regional GDP (2020) where the map has it: a nation whose regions all carry a figure uses them
+        let mut known: HashMap<u16, bool> = HashMap::new();
+        for r in 0..n {
+            let e = known.entry(w.regions[r].nat).or_insert(true);
+            *e = *e && w.regions[r].gdp >= 0.0;
+        }
+        for r in 0..n {
+            if known[&w.regions[r].nat] {
+                g.gdp[r] = w.regions[r].gdp;
+            }
+        }
         g.pop = w.regions.iter().map(|r| r.pop).collect();
         for nd in &w.nations {
             let gdp = nd.gdp.max(30.0);
