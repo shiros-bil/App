@@ -149,6 +149,7 @@ impl Sim {
     // pick the attack group: divisions whose post is near the plan's start line (area cells touching
     // our territory). Divisions on other parts of the front stay where they are.
     fn pick_attackers(&mut self, fi: usize) -> Vec<u32> {
+        self.g.fronts[fi].fol.clear();
         let ds = self.plan_divs(&self.g.fronts[fi]);
         let id = self.g.fronts[fi].id;
         let a = match self.parea.get(&id) {
@@ -245,6 +246,7 @@ impl Sim {
                 })
                 .collect();
             ord.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            self.g.fronts[fi].fol = ord.iter().enumerate().filter(|(i, _)| i % 3 == 2).map(|(_, x)| x.1).collect();
             out = ord.iter().enumerate().filter(|(i, _)| i % 3 != 2).map(|(_, x)| x.1).collect();
         }
         out
@@ -790,6 +792,7 @@ impl Sim {
             self.g.fronts[fi].plan = Some(p);
             self.g.fronts[fi].exec = false;
             self.g.fronts[fi].atk.clear();
+            self.g.fronts[fi].fol.clear();
             let s = format!("План против {} готов · нажмите «Наступать»", self.nm(t));
             self.toast(s);
         }
@@ -1400,6 +1403,7 @@ impl Sim {
         // whatever the advance cut off surrenders now, not up to half a day later
         self.close_pockets();
         self.g.fronts[fi].atk.clear();
+        self.g.fronts[fi].fol.clear();
         let all = self.plan_divs(&self.g.fronts[fi]);
         let ds: &[usize] = if all.is_empty() { ds } else { &all };
         let pl = self.g.fronts[fi].plan.take().unwrap_or_default();
@@ -1590,6 +1594,44 @@ impl Sim {
         self.g.divs[di].hold = true;
         self.g.divs[di].pf = 0;
     }
+    // holders following an offensive: a second line a little behind the strike group, re-laid every few
+    // hours as it advances (and laid again when the next push starts)
+    fn follow_attackers(&mut self, fi: usize, hold: &[usize]) {
+        if hold.is_empty() {
+            return;
+        }
+        let atk = self.atk_divs(&self.g.fronts[fi]);
+        if atk.is_empty() {
+            return;
+        }
+        let mut ap: Vec<(usize, [f32; 2])> = atk.iter().map(|&d| (self.g.divs[d].ln.unwrap_or(0), [self.g.divs[d].x, self.g.divs[d].y])).collect();
+        ap.sort_by_key(|a| a.0);
+        let mut line: Vec<[f32; 2]> = Vec::new();
+        for (_, q) in ap {
+            if let Some(l) = line.last() {
+                // a straggler far from the rest does not stretch the second line across the map
+                if (l[0] - q[0]).hypot(l[1] - q[1]) > 12.0 {
+                    continue;
+                }
+            }
+            line.push(q);
+        }
+        let n = hold.len();
+        let c = pl_len(&line, 0.0);
+        let mut hs: Vec<(f32, usize)> = hold.iter().map(|&d| (if line.len() > 1 { pl_proj(&line, &c, self.g.divs[d].x, self.g.divs[d].y) } else { 0.0 }, d)).collect();
+        hs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for (i, &(_, d)) in hs.iter().enumerate() {
+            let q = if line.len() > 1 { pl_at(&line, &c, (i as f32 + 0.5) / n as f32) } else { line[0] };
+            let jit = 1.1 + 0.4 * (((self.g.divs[d].id.wrapping_mul(2654435761) >> 8) & 0xff) as f32 / 255.0);
+            if let Some(pp) = self.back_post(q, jit) {
+                let far = self.g.divs[d].cv.map(|cv| (cv[0] - pp[0]).hypot(cv[1] - pp[1]) > 0.8).unwrap_or(true);
+                if far {
+                    self.cover_order(d, pp);
+                }
+            }
+            self.g.divs[d].role = 2;
+        }
+    }
     pub fn cover_front(&mut self, fi: usize, _force: bool) {
         let f = &self.g.fronts[fi];
         let t = match f.t {
@@ -1597,7 +1639,14 @@ impl Sim {
             None => return,
         };
         let exec = f.exec;
-        let ds = self.hold_divs(f);
+        let mut ds = self.hold_divs(f);
+        if exec && !f.fol.is_empty() {
+            let fol: HashSet<u32> = f.fol.iter().copied().collect();
+            let (fw, rest): (Vec<usize>, Vec<usize>) = ds.iter().partition(|&&d| fol.contains(&self.g.divs[d].id));
+            ds = rest;
+            self.follow_attackers(fi, &fw);
+        }
+        let f = &self.g.fronts[fi];
         if ds.is_empty() {
             return;
         }
@@ -1608,6 +1657,11 @@ impl Sim {
             None => {
                 self.cover.remove(&id);
                 self.g.fronts[fi].v = self.ctl_ver;
+                // no border left with the enemy (all of it taken or being taken): the holders follow the
+                // strike group instead of standing on a line that no longer exists
+                if exec {
+                    self.follow_attackers(fi, &ds);
+                }
                 return;
             }
         };
@@ -1657,10 +1711,36 @@ impl Sim {
         }
         if pieces.is_empty() {
             self.cover.remove(&id);
+            if exec {
+                self.follow_attackers(fi, &ds);
+            }
             return;
         }
         let plen: Vec<f32> = pieces.iter().map(|p| (1..p.len()).map(|i| (p[i][0] - p[i - 1][0]).hypot(p[i][1] - p[i - 1][1])).sum::<f32>().max(0.5)).collect();
         let total: f32 = plen.iter().sum();
+        // during an offensive, holders the remaining line has no room for follow the strike group
+        let ds = if exec && ds.len() > 2 {
+            let room = ((total / CFG.min_spacing).ceil() as usize).max(2);
+            if room < ds.len() {
+                let mut by: Vec<(f32, usize)> = ds
+                    .iter()
+                    .map(|&d| {
+                        let dv = &self.g.divs[d];
+                        let bd = pieces.iter().flat_map(|p| p.iter().step_by(2)).map(|q| (q[0] - dv.x).hypot(q[1] - dv.y)).fold(f32::MAX, f32::min);
+                        (bd, d)
+                    })
+                    .collect();
+                by.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                let keep: Vec<usize> = by.iter().take(room).map(|x| x.1).collect();
+                let fol: Vec<usize> = by.iter().skip(room).map(|x| x.1).collect();
+                self.follow_attackers(fi, &fol);
+                keep
+            } else {
+                ds
+            }
+        } else {
+            ds
+        };
         // 2) line parameter = distance along the pieces laid end to end (no padding between pieces)
         let n = ds.len();
         let spacing = total / n as f32;

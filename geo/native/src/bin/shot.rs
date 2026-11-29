@@ -528,6 +528,20 @@ fn main() {
                     }
                 }
             }
+            "gap" => {
+                // average / max distance from holders to the nearest attacker (fronts executing a plan)
+                for f in app.s.g.fronts.clone() {
+                    if !f.exec { continue; }
+                    let at: Vec<[f32; 2]> = app.s.atk_divs(&f).iter().map(|&d| [app.s.g.divs[d].x, app.s.g.divs[d].y]).collect();
+                    let fol: Vec<f32> = app.s.hold_divs(&f).iter().filter(|&&d| f.fol.contains(&app.s.g.divs[d].id)).map(|&d| { let dv = &app.s.g.divs[d]; at.iter().map(|a| (a[0] - dv.x).hypot(a[1] - dv.y)).fold(f32::MAX, f32::min) }).collect();
+                    if !fol.is_empty() { eprintln!("gap front {}: followers {} avg {:.1} max {:.1}", f.id, fol.len(), fol.iter().sum::<f32>() / fol.len() as f32, fol.iter().cloned().fold(0f32, f32::max)); }
+                    let ds: Vec<f32> = app.s.hold_divs(&f).iter().map(|&d| { let dv = &app.s.g.divs[d]; at.iter().map(|a| (a[0] - dv.x).hypot(a[1] - dv.y)).fold(f32::MAX, f32::min) }).collect();
+                    if ds.is_empty() { continue; }
+                    let avg = ds.iter().sum::<f32>() / ds.len() as f32;
+                    let mx = ds.iter().cloned().fold(0f32, f32::max);
+                    eprintln!("gap front {}: holders {} attackers {} avg {:.1} max {:.1} geom {}", f.id, ds.len(), at.len(), avg, mx, app.s.front_geom(f.t.unwrap()).is_some());
+                }
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);

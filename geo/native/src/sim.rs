@@ -87,6 +87,9 @@ pub struct Front {
     // divisions executing the plan (the rest keep holding the front)
     #[serde(default)]
     pub atk: Vec<u32>,
+    // the holding group of the attack sector: follows the strike group as a second line
+    #[serde(default)]
+    pub fol: Vec<u32>,
     #[serde(skip)]
     pub v: u64,
     #[serde(skip)]
