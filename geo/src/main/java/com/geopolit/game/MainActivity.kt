@@ -232,6 +232,8 @@ class MainActivity : Activity() {
 
     // ---------------- HUD ----------------
     private lateinit var meChip: LinearLayout
+    private lateinit var meFlag: FrameLayout
+    private lateinit var statsRow: LinearLayout
     private lateinit var moneyT: TextView
     private lateinit var incT: TextView
     private lateinit var popT: TextView
@@ -253,7 +255,19 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(u.dp(24), u.dp(17))
         }
         moneyChip = u.chip(u.icon("coins", C.GOLD, 16), moneyT, incT).apply { contentDescription = "income"; setOnClickListener { showIncome() } }
-        hud = u.row(meChip, moneyChip, u.chip(u.icon("users", C.GOLD, 16), popT), u.chip(army, armyT), gap = 4)
+        // big framed flag in the corner (as in grand-strategy games), the stats bar beside it; a tap on the
+        // flag flies to the player's country
+        meFlag = FrameLayout(this).apply {
+            background = u.bg(Color.rgb(10, 14, 26), 8f, Color.argb(200, 242, 193, 78))
+            setPadding(u.dp(3), u.dp(3), u.dp(3), u.dp(3))
+            elevation = u.dp(4).toFloat()
+            contentDescription = "myflag"
+            setOnClickListener { Native.cmd("mynat", 0, 0, "") }
+        }
+        statsRow = u.row(meChip, moneyChip, u.chip(u.icon("users", C.GOLD, 16), popT), u.chip(army, armyT), gap = 4)
+        hud = u.row(gap = 0).apply { gravity = Gravity.TOP }
+        hud.addView(meFlag, LinearLayout.LayoutParams(u.dp(78), u.dp(54)))
+        hud.addView(statsRow, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = u.dp(6); topMargin = u.dp(2) })
         hud.visibility = View.GONE
         root.addView(hud, u.lp(-2, -2, Gravity.START or Gravity.TOP, 8, 8, 0, 0))
         // conflict indicator (under the income): a burning flame with a glow around its edges; opens the
@@ -344,13 +358,15 @@ class MainActivity : Activity() {
         val key = j.optString("flag") + j.optString("name")
         if (meChip.tag != key) {
             meChip.tag = key; meChip.removeAllViews()
-            meChip.addView(u.flag(j.optString("flag"), 22, 16)); meChip.addView(u.space(5, 1)); meChip.addView(u.text(j.optString("name"), 12.5f, C.TXT, true))
+            meChip.addView(u.text(j.optString("name"), 13f, C.TXT, true))
+            meFlag.removeAllViews()
+            meFlag.addView(u.flag(j.optString("flag"), 72, 48).apply { background = u.bg(Color.WHITE, 5f, Color.TRANSPARENT) }, FrameLayout.LayoutParams(-1, -1))
         }
         moneyT.text = j.optString("money"); incT.text = j.optString("inc"); popT.text = j.optString("pop"); armyT.text = j.optString("army")
         val wn = j.optInt("war")
         warBtn.visibility = if (wn > 0 && pcView == null) View.VISIBLE else View.GONE
         warN.text = wn.toString(); warN.visibility = if (wn > 1) View.VISIBLE else View.GONE
-        if (moneyChip.width > 0) warBtn.translationX = (u.dp(8) + moneyChip.left - u.dp(4)).toFloat()
+        if (moneyChip.width > 0) warBtn.translationX = (u.dp(8) + statsRow.left + moneyChip.left - u.dp(4)).toFloat()
         dateT.text = j.optString("date"); clockT.text = j.optString("clock")
         val sp = j.optInt("speed")
         for ((i, b) in spdBtns.withIndex()) b.background = if (i == minOf(sp, 3)) u.bg(C.ACC, 9f, Color.TRANSPARENT) else null
