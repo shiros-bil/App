@@ -522,11 +522,8 @@ impl Sim {
         }
     }
     // capitulation: an enemy left with only a small piece of its land gives up. All of its remaining land
-    // becomes our occupation zone and the peace conference opens, so we dictate the terms.
+    // becomes our occupation zone; the terms are set at the peace conference whenever we open it.
     pub fn capit_check(&mut self) {
-        if self.pc.is_some() {
-            return;
-        }
         let me = self.g.player;
         for x in self.g.war.clone() {
             if self.g.capit.contains(&x) || self.terr(x).is_empty() {
@@ -555,10 +552,9 @@ impl Sim {
             }
             self.g.capit.push(x);
             self.own_ver += 1;
-            let s = format!("{}: капитуляция! Вся оставшаяся территория под вашим контролем — диктуйте условия мира.", self.nm(x));
+            let s = format!("{}: капитуляция! Вся оставшаяся территория под вашим контролем — условия мира можно продиктовать на мирной конференции.", self.nm(x));
             self.add_log(s.clone());
             self.toast(s);
-            self.open_peace(x);
             return;
         }
     }

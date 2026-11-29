@@ -1180,7 +1180,12 @@ impl App {
                 let a = match pcx {
                     Some(x) => {
                         if o == me || o == x {
-                            255
+                            // an occupied sliver is still only occupied: hatched, not drawn as our land
+                            if socc.is_some() {
+                                200
+                            } else {
+                                255
+                            }
                         } else {
                             0
                         }
