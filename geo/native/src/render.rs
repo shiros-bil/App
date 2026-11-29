@@ -69,6 +69,10 @@ pub struct Renderer {
     pub det: Option<crate::detail_gl::DetGl>,
     // main-menu globe (created on first use)
     pub globe: Option<crate::globe::GlobeGl>,
+    // far-zoom map cache (created on first use)
+    pub mcache: Option<crate::mapcache::MapCache>,
+    // bumps whenever something the map pass reads changes (regions, zones, annexations, background)
+    pub ver: std::cell::Cell<u64>,
     // downloaded content + post-process (created on first use)
     pub content: Option<crate::content_gl::ContentGl>,
     pub pc_dim: [usize; 2],
@@ -342,11 +346,14 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             pc_px: [-1, -1],
             det: None,
             globe: None,
+            mcache: None,
+            ver: std::cell::Cell::new(0),
             content: None,
         })
     }
 
     pub unsafe fn image(&mut self, slot: i32, w: i32, h: i32, rgba: &[u8]) {
+        self.bump();
         let gl = &self.gl;
         let t = gl.create_texture().unwrap();
         gl.bind_texture(glow::TEXTURE_2D, Some(t));
@@ -372,7 +379,11 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             gl.delete_texture(t);
         }
     }
+    pub fn bump(&self) {
+        self.ver.set(self.ver.get().wrapping_add(1));
+    }
     pub unsafe fn upload_regions(&self, col: &[u8], own: &[u32]) {
+        self.bump();
         let gl = &self.gl;
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
         gl.bind_texture(glow::TEXTURE_2D, Some(self.col_t));
@@ -381,6 +392,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, TW as i32, self.th as i32, glow::RGBA_INTEGER, glow::UNSIGNED_INT, glow::PixelUnpackData::Slice(u32s(own)));
     }
     pub unsafe fn upload_zones(&mut self, zid: &[u16], ff: &[u8], dirty: Option<[usize; 4]>, full: bool, inf: &[u32], zh: usize) {
+        self.bump();
         let gl = &self.gl;
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
         if full || !self.z_alloc {
@@ -407,6 +419,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32UI as i32, TW as i32, zh as i32, 0, glow::RGBA_INTEGER, glow::UNSIGNED_INT, Some(u32s(inf)));
     }
     pub unsafe fn set_anx(&mut self, segs: &[Vec<f32>]) {
+        self.bump();
         let gl = &self.gl;
         self.anx.clear();
         for s in segs {

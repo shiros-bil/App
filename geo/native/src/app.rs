@@ -87,6 +87,11 @@ pub struct App {
     // shaded relief, already in the map's projection: (width, height, bytes)
     pub relief: Option<(usize, usize, Vec<u8>)>,
     pub relief_up: bool,
+    pub relief_ver: u32,
+    // far-zoom map cache: zoom of the last frame (a change means the zoom is moving), largest texture side
+    pub mc_last_kd: f32,
+    pub mc_max: i32,
+    pub mc_off: bool,
     // post-process: FXAA, colour-blind mode (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia)
     pub post_fx: bool,
     pub post_cb: u8,
@@ -125,6 +130,10 @@ impl App {
             bld: Default::default(),
             relief: None,
             relief_up: false,
+            relief_ver: 0,
+            mc_last_kd: 0.0,
+            mc_max: 4096,
+            mc_off: false,
             post_fx: false,
             post_cb: 0,
             sw: 1000.0,
@@ -1619,6 +1628,10 @@ impl App {
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
             }
+        }
+        let cached = self.map_cached(k, kd, li, conq);
+        if !cached {
+            let r = self.r.as_ref().unwrap();
             let mut c = 0;
             while self.cam.x + c as f32 * ww < self.sw {
                 let ox = self.cam.x + c as f32 * ww;
@@ -1641,7 +1654,9 @@ impl App {
                 continue;
             }
             let v = self.view(ox, self.cam.y, kd);
-            self.draw_relief(&v, k);
+            if !cached {
+                self.draw_relief(&v, k);
+            }
             self.draw_buildings(ox, kd);
             self.draw_detail(ox, kd);
         }

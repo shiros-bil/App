@@ -78,6 +78,49 @@ fn main() {
         let p: Vec<&str> = cmd.trim().split_whitespace().collect();
         match p[0] {
             "shot" => shoot(&mut app, &mut now),
+            "mcoff" => app.mc_off = p[1] == "1",
+            "stats" => {
+                let r = app.r.as_ref().unwrap();
+                for (i, l) in r.lods.iter().enumerate() {
+                    let f: u32 = l.fill.fr.iter().map(|x| x[1]).sum();
+                    let ln: u32 = l.line.rg.iter().map(|x| x[1]).sum();
+                    let l2: u32 = l.line2.rg.iter().map(|x| x[1]).sum();
+                    eprintln!("lod{} fill idx {} line segs {} line2 {}", i, f, ln, l2);
+                }
+                for (g, rv) in r.rivers.iter().enumerate() {
+                    let a: u32 = rv.rg.iter().map(|x| x[1]).sum();
+                    let b: u32 = r.lakes[g].fr.iter().map(|x| x[1]).sum();
+                    let c: u32 = r.lake_ol[g].rg.iter().map(|x| x[1]).sum();
+                    eprintln!("water g{} rank<={} rivers {} lakes idx {} lake_ol {}", g, r.water_rg[g], a, b, c);
+                }
+            }
+            // relief <path>: switch the relief pack on (or off with "-")
+            "relief" => {
+                let ok = app.set_relief(if p[1] == "-" { "" } else { p[1] });
+                eprintln!("relief {}", ok);
+            }
+            // cam <k>: world view at zoom k
+            "cam" => {
+                app.cam.k = p[1].parse().unwrap();
+                app.cam.x = p.get(2).map_or(0.0, |v| v.parse().unwrap());
+                app.cam.y = p.get(3).map_or(0.0, |v| v.parse().unwrap());
+                app.cam = app.constrain(app.cam);
+                eprintln!("cam {:?}", app.cam);
+            }
+            // time <n>: average time of n frames (GPU finished)
+            "time" => {
+                use glow::HasContext;
+                let nn: usize = p[1].parse().unwrap();
+                for _ in 0..3 { now += 16.0; app.frame(now); }
+                unsafe { app.r.as_ref().unwrap().gl.finish() };
+                let t = std::time::Instant::now();
+                for _ in 0..nn {
+                    now += 16.0;
+                    app.frame(now);
+                    unsafe { app.r.as_ref().unwrap().gl.finish() };
+                }
+                eprintln!("frame {:.2} ms", t.elapsed().as_secs_f64() * 1e3 / nn as f64);
+            }
             "new" => {
                 let iso = p[1];
                 let i = app.w.nations.iter().position(|n| n.iso == iso).unwrap();

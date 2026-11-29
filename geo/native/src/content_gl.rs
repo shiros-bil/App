@@ -149,6 +149,7 @@ impl App {
     pub fn set_relief(&mut self, path: &str) -> bool {
         self.relief = if path.is_empty() { None } else { content::load_relief(path).map(|(size, d)| content::relief_equirect(size, &d)) };
         self.relief_up = false;
+        self.relief_ver = self.relief_ver.wrapping_add(1);
         self.relief.is_some()
     }
 
