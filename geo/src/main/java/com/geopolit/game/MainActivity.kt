@@ -981,39 +981,57 @@ class MainActivity : Activity() {
     // ---------------- settings: General / Graphics / Extra content ----------------
     private var setTab = 0
     private var setTick: Runnable? = null
+    // settings open as a separate full-screen window: fixed header (and tabs), scrolling body, optional footer
+    private var setView: View? = null
+    private fun setScreen(title: String, onBack: () -> Unit, top: View?, body: View, footer: View? = null) {
+        setView?.let { root.removeView(it) }
+        val scr = FrameLayout(this).apply {
+            isClickable = true
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(10, 16, 32), Color.rgb(4, 7, 16)))
+        }
+        val col = u.col().apply { setPadding(u.dp(20), u.dp(14), u.dp(20), u.dp(14)) }
+        val head = u.row(u.icon("arrow-left", C.TXT, 24).apply { setPadding(u.dp(4), u.dp(4), u.dp(4), u.dp(4)); layoutParams = LinearLayout.LayoutParams(u.dp(36), u.dp(36)); setOnClickListener { onBack() } },
+            u.text(title, 22f, C.TXT, true), gap = 10)
+        col.addView(head, LinearLayout.LayoutParams(-1, -2))
+        col.addView(u.space(1, 12))
+        top?.let { col.addView(it, LinearLayout.LayoutParams(-1, -2)); col.addView(u.space(1, 12)) }
+        val sc = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
+            addView(body, FrameLayout.LayoutParams(-1, -2))
+        }
+        col.addView(sc, LinearLayout.LayoutParams(-1, 0, 1f))
+        footer?.let { col.addView(u.space(1, 10)); col.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        val w = minOf(u.dp(720), resources.displayMetrics.widthPixels)
+        scr.addView(col, FrameLayout.LayoutParams(w, -1, Gravity.CENTER_HORIZONTAL))
+        root.addView(scr, root.indexOfChild(toastV), FrameLayout.LayoutParams(-1, -1))
+        setView = scr
+    }
     private fun showSettings(tab: Int = setTab) {
         setTab = tab
         setTick?.let { h.removeCallbacks(it) }; setTick = null
-        val c = u.col()
-        val head = u.row(u.text("Настройки", 22f, C.TXT, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
-            u.icon("x", C.MUT, 22).apply { setOnClickListener { closeSettings() } }, gap = 8)
-        c.addView(head, LinearLayout.LayoutParams(-1, -2))
-        c.addView(u.space(1, 12))
+        closeModal()
         val tabs = u.row(gap = 6)
         listOf("Общее", "Графика", "Доп. контент").forEachIndexed { i, t ->
             val on = i == tab
-            tabs.addView(u.text(t, 14f, if (on) C.TXT else C.MUT, true).apply {
-                gravity = Gravity.CENTER; setPadding(u.dp(14), u.dp(9), u.dp(14), u.dp(9))
+            tabs.addView(u.text(t, 15f, if (on) C.TXT else C.MUT, true).apply {
+                gravity = Gravity.CENTER; setPadding(u.dp(14), u.dp(11), u.dp(14), u.dp(11))
                 background = u.bg(if (on) C.ACC else Color.argb(20, 255, 255, 255), 10f, Color.TRANSPARENT)
                 setOnClickListener { showSettings(i) }
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = u.dp(6) })
         }
-        c.addView(tabs, LinearLayout.LayoutParams(-1, -2))
-        c.addView(u.space(1, 14))
         val body = u.col()
         when (tab) {
             0 -> settingsGeneral(body)
             1 -> settingsGraphics(body)
             else -> settingsContent(body)
         }
-        c.addView(body, LinearLayout.LayoutParams(-1, -2))
-        val w = minOf(u.dp(520), (resources.displayMetrics.widthPixels * 0.9).toInt())
-        val sc = ScrollView(this).apply { addView(c, FrameLayout.LayoutParams(w, -2)) }
-        modal(sc).setOnClickListener { closeSettings() }
+        body.addView(u.space(1, 16))
+        setScreen("Настройки", { closeSettings() }, tabs, body)
     }
     private fun closeSettings() {
         setTick?.let { h.removeCallbacks(it) }; setTick = null
-        closeModal(); if (inMenu) showMainMenu()
+        closeModal()
+        setView?.let { root.removeView(it) }; setView = null
     }
     private fun caption(t: String) = u.text(t.uppercase(), 10f, C.MUT, true).apply { letterSpacing = 0.08f; setPadding(0, u.dp(10), 0, u.dp(6)) }
 
@@ -1033,7 +1051,7 @@ class MainActivity : Activity() {
         }
         box.setOnClickListener {
             val list = u.col().apply { background = u.bg(C.PANEL2, 12f, C.LINE); setPadding(u.dp(4), u.dp(4), u.dp(4), u.dp(4)) }
-            val pw = PopupWindow(ScrollView(this).apply { addView(list) }, box.width, -2, true)
+            val pw = PopupWindow(ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(list) }, box.width, -2, true)
             items.indices.forEach { i ->
                 list.addView(line(i, 15f).apply {
                     setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(10))
@@ -1212,7 +1230,7 @@ class MainActivity : Activity() {
         c.addView(u.space(1, 8))
         c.addView(u.text("Перезапустите игру — после этого пакет можно будет включить в «Доп. контенте».", 14f, C.MUT).apply { gravity = Gravity.CENTER })
         c.addView(u.space(1, 14))
-        c.addView(u.row(u.button("Позже") { showSettings(2) }, u.button("Перезапустить", "zap", cls = "p") { restartGame() }, gap = 8))
+        c.addView(u.row(u.button("Позже") { closeModal(); showSettings(2) }, u.button("Перезапустить", "zap", cls = "p") { restartGame() }, gap = 8))
         modal(c, dismissable = false)
     }
 
@@ -1227,9 +1245,7 @@ class MainActivity : Activity() {
     }
     private fun bldName(c: String) = natNames[c.lowercase().filter { it.isLetter() }] ?: c.replace(Regex("([a-z])([A-Z])"), "$1 $2")
     private fun showCountries() {
-        val c = u.col()
-        c.addView(u.row(u.icon("arrow-left", C.MUT, 22).apply { setOnClickListener { showSettings(2) } }, u.text("Здания по странам", 20f, C.TXT, true), gap = 10))
-        c.addView(u.space(1, 10))
+        setTick?.let { h.removeCallbacks(it) }; setTick = null
         val list = u.col()
         val sel = HashSet<String>()
         val total = u.text("", 13f, C.TXT, true)
@@ -1272,10 +1288,7 @@ class MainActivity : Activity() {
         }
         fill()
         content.loadLinks { runOnUiThread { fill() } }
-        c.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(minOf(u.dp(480), (resources.displayMetrics.widthPixels * 0.85).toInt()), (resources.displayMetrics.heightPixels * 0.5).toInt()))
-        c.addView(u.space(1, 10))
-        c.addView(go, LinearLayout.LayoutParams(-1, -2))
-        modal(c)
+        setScreen("Здания по странам", { showSettings(2) }, null, list, go)
     }
     // ---------------- peace conference ----------------
     private var pcSide: LinearLayout? = null
@@ -1499,6 +1512,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             modal != null -> { if (started || inMenu) closeModal() }
+            setView != null -> closeSettings()
             inMenu -> {}
             pcView != null -> { Native.cmd("pcclose", 0, 0, ""); refreshUi() }
             panel.visibility == View.VISIBLE || seaCard.visibility == View.VISIBLE -> { Native.cmd("close", 0, 0, ""); refreshUi() }
