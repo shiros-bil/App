@@ -43,7 +43,7 @@ pub const CFG: Cfg = Cfg {
     atk_radius: 14.0,
     min_spacing: 0.7,
     hold_slack: 0.6,
-    hold_back: 1.8,
+    hold_back: 0.6,
 };
 
 pub struct Area {
@@ -815,7 +815,37 @@ impl Sim {
             self.dirty_ui = true;
             return;
         }
-        let t = cands.iter().copied().find(|&t| self.g.fronts.iter().any(|f| f.t == Some(t)) || self.front_geom(t).is_some()).unwrap_or(cands[0]);
+        let mut t = cands.iter().copied().find(|&t| self.g.fronts.iter().any(|f| f.t == Some(t)) || self.front_geom(t).is_some()).unwrap_or(cands[0]);
+        // the arrow lies wholly in an enemy we don't border (e.g. South Korea behind North Korea): it goes to
+        // the front against another enemy at war that stands closest to the arrow, and the attack goes through
+        if !self.g.fronts.iter().any(|f| f.t == Some(t)) && self.front_geom(t).is_none() {
+            let me = self.g.player;
+            let s0 = p[0];
+            let mut best: Option<(u16, f32)> = None;
+            for f in &self.g.fronts {
+                let ft = match f.t {
+                    Some(ft) if self.at_war(me, ft) => ft,
+                    _ => continue,
+                };
+                let d = f.line.iter().map(|q| (q[0] - s0[0]).hypot(q[1] - s0[1])).fold(f32::MAX, f32::min);
+                if best.map(|b| d < b.1).unwrap_or(true) {
+                    best = Some((ft, d));
+                }
+            }
+            if best.is_none() {
+                for &w in &self.g.war {
+                    if let Some((pts, _)) = self.front_geom(w) {
+                        let d = pts.iter().map(|q| (q[0] - s0[0]).hypot(q[1] - s0[1])).fold(f32::MAX, f32::min);
+                        if best.map(|b| d < b.1).unwrap_or(true) {
+                            best = Some((w, d));
+                        }
+                    }
+                }
+            }
+            if let Some((ft, _)) = best {
+                t = ft;
+            }
+        }
         if let Some(fi) = self.front_vs(t, &p) {
             self.g.fronts[fi].plan = Some(p);
             self.g.fronts[fi].exec = false;

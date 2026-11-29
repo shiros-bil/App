@@ -572,6 +572,16 @@ fn main() {
                 let n = (cells.len() as f32 * f) as usize;
                 for &k in cells.iter().take(n) { let z = app.s.zone_for(app.w.reg[k] as u32 - 1, me); app.s.set_cell(k, z); }
             }
+            "lookfront" => {
+                // frame the box around a front's line (plus margin `m` map units)
+                let fid: u32 = p[1].parse().unwrap();
+                let m: f32 = p[2].parse().unwrap();
+                if let Some(f) = app.s.g.fronts.iter().find(|f| f.id == fid) {
+                    let (x0, y0, x1, y1) = f.line.iter().fold((1e9f32, 1e9f32, -1e9f32, -1e9f32), |b, q| (b.0.min(q[0]), b.1.min(q[1]), b.2.max(q[0]), b.3.max(q[1])));
+                    app.zoom_to_box(x0 - m, y0 - m, x1 + m, y1 + m);
+                    now += 2000.0; app.frame(now); now += 800.0; app.frame(now);
+                }
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);
