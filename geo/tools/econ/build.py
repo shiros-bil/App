@@ -105,8 +105,10 @@ for i, k in enumerate(keys):
     if ws:
         t = sum(w for _, w in ws)
         top = max(ws, key=lambda q: q[1])
-        if top[1] / t >= 0.7: ws = [top]; t = top[1]
-        wd = [(gi, ar * dens[gi]) for gi, ar in ws]
+        # mostly in one region: all there, unless another region lies (mostly) inside it (an enclaved city)
+        enclave = any(gi != top[0] and ar / max(rarea[gi], 1e-12) >= 0.5 for gi, ar in ws)
+        if top[1] / t >= 0.7 and not enclave: ws = [top]; t = top[1]
+        wd = [(gi, ar * (dens[gi] if ar / max(rarea[gi], 1e-12) >= 0.5 else min(dens[gi], dens[top[0]]))) for gi, ar in ws]  # inside regions: own density; fringes: not denser than the main region
         s_ = sum(w for _, w in wd)
         if s_ <= 0: wd = ws; s_ = t
         for gi, w in wd:

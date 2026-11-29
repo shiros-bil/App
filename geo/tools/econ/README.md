@@ -12,8 +12,18 @@ Sources
   1990–2022*, Scientific Data 12:567 (CC-BY-4.0), ADM2 totals on GADM 4.1 units (48,009 districts),
   read from the PMTiles of github.com/thatguy67/adm2-gdp-map. Each district's share of its country's GDP
   is applied to the country's 2020 nominal GDP.
-- Regional population split: the regions' existing shares within their country, scaled to the 2020
-  national total (the population implied by the gridded GDP — total / per capita — is not reliable).
+- Regional population, 2020:
+  1. Meta Data for Good High Resolution Settlement Layer, population by GADM ADM2 unit
+     (s3://dataforgood-fb-data/gadm_hrsl_pop/gadm_pop_2022-02-05.tsv, census-calibrated, ~2020) — 146 countries;
+  2. official 2020 statistics (official.py): Russia (Rosstat, 1 Jan 2020), China (census 2020), Ukraine
+     (State Statistics, 1 Jan 2020; DNR/LNR-held districts their own estimates), Canada (StatCan, 1 Jul 2020),
+     Australia (ABS, Jun 2020), Israel (CBS, end 2020), Palestine (PCBS, mid-2020), plus single big-city
+     regions where the HRSL district sums are off (Bangkok, Kinshasa, Tashkent, Mexico City, Seoul, …);
+  3. countries with neither (Iran, Myanmar, Afghanistan, Sudan, Morocco, Saudi Arabia, Venezuela, North
+     Korea, Syria, Cuba, …; 6.8 % of the world population): the regions' shares from the latest census,
+     which is how 2020 regional estimates are made where no 2020 count exists;
+  every country is then scaled to its World Bank 2020 total. (The population implied by the gridded GDP —
+  total / per capita — is not reliable: Japan 137 M, Tokyo 21.6 M — and is not used.)
 
 Steps
 1. `dec.py` — district centroids (adm2.json); `dec2.py` — district outlines from the z8 tiles.
@@ -22,7 +32,11 @@ Steps
    apart from China, disputed Kashmir zones with their administering country…), district -> regions by
    overlap (slivers dropped; a district mostly in one region goes there whole; a split district by area x
    population density; only regions of the district's own country), population scaling.
-4. `write.py` — writes the figures into the map files and nations.json.
+4. `hrsl.py` — HRSL district populations -> regions (one-to-one where a district matches a region,
+   otherwise by overlap; enclaved cities by density); `pop2020.py` — final populations (HRSL / official /
+   census shares, scaled to the World Bank 2020 totals).
+5. `write.py` — writes the figures into the map files and nations.json (also fixes two region names:
+   Altai Krai and Kyiv Oblast carried their neighbours' names).
 
 Nations that hold part of another country (DNR/LNR, Somaliland, SDF, RSF, M23…) get the figures of the
 regions they hold, so their parent country's total is lower than the World Bank figure by that much.

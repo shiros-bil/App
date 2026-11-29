@@ -11,6 +11,7 @@ for i, p in enumerate(v['p']):
 for f in ['world_lo.json', 'world_mid.json', 'world.json']:
     t = json.load(open(D + f))
     for i, g in enumerate(t['objects']['r']['geometries']):
+        if v.get('names') and v['names'][i] is not None: g['properties']['n'] = v['names'][i]
         g['properties']['p'] = pop[i]
         g['properties']['g'] = gdp[i]
     json.dump(t, open(D + f, 'w'), ensure_ascii=False, separators=(',', ':'))
