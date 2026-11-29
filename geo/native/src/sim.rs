@@ -816,7 +816,7 @@ impl Sim {
                 }
                 if broke {
                     self.g.nat[me as usize].stab -= 3.0;
-                    let s = format!("Буферная зона с {} нарушена.", self.nm(x));
+                    let s = format!("Буферная зона нарушена ({}).", self.nm(x));
                     self.add_log(s);
                     self.zone_full = true;
                 }
@@ -852,7 +852,7 @@ impl Sim {
                 self.g.nat[me as usize].money += gg;
                 self.g.nat[x as usize].money += gg * 0.5;
                 *self.g.rel.entry(x).or_insert(0.0) += 10.0;
-                let s = format!("Сделка с {}: +${}.", self.nm(x), fmt(gg));
+                let s = format!("Сделка · {}: +${}.", self.nm(x), fmt(gg));
                 self.add_log(s.clone());
                 self.toast(s);
             }
@@ -868,7 +868,7 @@ impl Sim {
                 self.g.allies.retain(|&y| y != x);
                 let inc = self.income(me);
                 self.g.nat[me as usize].money -= inc * 0.01;
-                let s = format!("Санкции против {}.", self.nm(x));
+                let s = format!("Санкции введены: {}.", self.nm(x));
                 self.add_log(s.clone());
                 self.toast(s);
             }
@@ -881,7 +881,7 @@ impl Sim {
                     let n = &mut self.g.nat[x as usize];
                     n.stab -= 25.0;
                     n.army *= 0.7;
-                    let s = format!("Переворот в {} удался!", self.nm(x));
+                    let s = format!("Переворот удался: {}!", self.nm(x));
                     self.add_log(s.clone());
                     self.toast(s);
                 } else {

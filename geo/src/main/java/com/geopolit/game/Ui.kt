@@ -30,6 +30,28 @@ object C {
     val FTB_GO = Color.rgb(47, 158, 68)
 }
 
+// a label that never breaks a word in the middle: if its longest word does not fit the width it gets, the
+// text shrinks (down to minSp) instead; words still wrap onto a second line between them
+class FitText(ctx: Context, private val maxSp: Float, private val minSp: Float = 9.5f) : TextView(ctx) {
+    override fun onMeasure(wSpec: Int, hSpec: Int) {
+        val mode = MeasureSpec.getMode(wSpec)
+        val avail = MeasureSpec.getSize(wSpec) - paddingLeft - paddingRight
+        if (mode != MeasureSpec.UNSPECIFIED && avail > 0) {
+            val dm = resources.displayMetrics
+            val words = text.toString().split(' ', '\n').filter { it.isNotEmpty() }
+            var sp = maxSp
+            val p = android.text.TextPaint(paint)
+            while (sp > minSp) {
+                p.textSize = sp * dm.scaledDensity
+                if (words.all { p.measureText(it) <= avail }) break
+                sp -= 0.5f
+            }
+            if (Math.abs(textSize - sp * dm.scaledDensity) > 0.5f) super.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        }
+        super.onMeasure(wSpec, hSpec)
+    }
+}
+
 class Ui(val ctx: Context) {
     val d = ctx.resources.displayMetrics.density
     fun dp(v: Float) = (v * d).toInt()
@@ -82,7 +104,11 @@ class Ui(val ctx: Context) {
         b.gravity = Gravity.CENTER
         val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         if (icon != null) { top.addView(icon(icon, C.TXT, 18)); top.addView(space(6, 1)) }
-        top.addView(text(label, 14f, C.TXT, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        top.addView(FitText(ctx, 14f).apply {
+            text = label; setTextColor(C.TXT); typeface = Typeface.DEFAULT_BOLD; includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); maxLines = 2; gravity = Gravity.CENTER
+            if (android.os.Build.VERSION.SDK_INT >= 23) { breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE; hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE }
+        }, LinearLayout.LayoutParams(-2, -2).apply { weight = 0f })
         b.addView(top)
         if (!sub.isNullOrEmpty()) b.addView(text(sub, 11f, Color.argb(190, 238, 243, 255)).apply { gravity = Gravity.CENTER })
         val color = when (cls) { "p", "on" -> C.ACC; "r" -> C.RED; "g" -> C.GREEN; "go" -> C.FTB_GO; else -> C.PANEL2 }
@@ -92,6 +118,23 @@ class Ui(val ctx: Context) {
         b.alpha = if (enabled) 1f else 0.38f
         b.setOnClickListener { if (enabled) onClick() }
         return b
+    }
+
+    // buttons two per row, every row as tall as its tallest button (no ragged grid)
+    fun buttonRows(views: List<View>, cols: Int = 2, gap: Int = 6): LinearLayout {
+        val c = col()
+        var i = 0
+        while (i < views.size) {
+            val r = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
+            for (k in 0 until cols) {
+                if (k > 0) r.addView(space(gap, 1))
+                val v = if (i + k < views.size) views[i + k] else View(ctx)
+                r.addView(v, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+            c.addView(r, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = dp(gap) })
+            i += cols
+        }
+        return c
     }
 
     fun lp(w: Int, h: Int, gravity: Int = Gravity.NO_GRAVITY, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =

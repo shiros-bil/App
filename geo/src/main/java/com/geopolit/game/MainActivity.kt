@@ -78,6 +78,7 @@ class MainActivity : Activity() {
         h.postDelayed(object : Runnable { override fun run() { if (started) refreshHudOnly(); h.postDelayed(this, 300) } }, 300)
     }
 
+    private fun sizeW(): Int = minOf(u.dp(340), (root.width * 0.46).toInt()).coerceAtLeast(u.dp(200))
     private fun sizePanel() {
         val w = root.width
         if (w <= 0) return
@@ -400,24 +401,23 @@ class MainActivity : Activity() {
             val r = rows.getJSONArray(i)
             val rv = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(6), 0, u.dp(6))
+                gravity = Gravity.CENTER_VERTICAL
                 addView(u.text(r.getString(0), 14f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
-                addView(u.text(r.getString(1), 14f, C.TXT, true))
+                addView(u.space(8, 1))
+                addView(u.text(r.getString(1), 14f, C.TXT, true).apply { gravity = Gravity.END; maxLines = 2; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { width = -2 }; maxWidth = (sizeW() * 0.58f).toInt() })
             }
             panelBox.addView(rv)
             panelBox.addView(View(this).apply { setBackgroundColor(C.LINE); layoutParams = LinearLayout.LayoutParams(-1, u.dp(1)) })
         }
         val bts = p.optJSONArray("buttons") ?: JSONArray()
-        val grid = GridLayout(this).apply { columnCount = 2 }
+        val bl = ArrayList<View>()
         for (i in 0 until bts.length()) {
             val b = bts.getJSONObject(i)
-            val v = u.button(b.optString("label"), b.optString("icon"), b.optString("sub"), b.optString("cls"), b.optBoolean("en", true)) {
+            bl.add(u.button(b.optString("label"), b.optString("icon"), b.optString("sub"), b.optString("cls"), b.optBoolean("en", true)) {
                 onPanelCmd(b.optString("cmd"), b.optLong("a"), b.optLong("b"))
-            }
-            val lp = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply {
-                width = 0; setMargins(u.dp(3), u.dp(3), u.dp(3), u.dp(3))
-            }
-            grid.addView(v, lp)
+            })
         }
+        val grid = u.buttonRows(bl)
         panelBox.addView(u.space(1, 8))
         panelBox.addView(grid)
         panel.visibility = View.VISIBLE
@@ -441,12 +441,15 @@ class MainActivity : Activity() {
                 background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(9), u.dp(6), u.dp(10), u.dp(6))
                 setOnClickListener { act() }
             }
-            fctx.addView(u.icon("shield", Color.rgb(232, 67, 58), 15))
-            fctx.addView(u.text(fr.optString("name") + " · " + fr.optInt("divs") + " див.", 12.5f, C.TXT, true))
-            if (!fr.optBoolean("exec")) fctx.addView(u.text("тяните концы", 11f, C.MUT))
-            if (fr.optBoolean("plan")) fctx.addView(pill("Отменить план", "x", C.TXT) { Native.cmd("fplan", 0, 0, ""); refreshUi() })
-            fctx.addView(pill("Распустить", "ban", C.BAD) { Native.cmd("fdel", 0, 0, ""); refreshUi() })
-            fctx.addView(FrameLayout(this).apply {
+            fun add(v: View) { if (fctx.childCount > 0) fctx.addView(u.space(8, 1)); fctx.addView(v) }
+            add(u.icon("shield", Color.rgb(232, 67, 58), 15))
+            add(u.col().apply {
+                addView(u.text(fr.optString("name") + " · " + fr.optInt("divs") + " див.", 12.5f, C.TXT, true))
+                if (!fr.optBoolean("exec")) addView(u.text("тяните концы линии, чтобы изменить", 10.5f, C.MUT))
+            })
+            if (fr.optBoolean("plan")) add(pill("Отменить план", "x", C.TXT) { Native.cmd("fplan", 0, 0, ""); refreshUi() })
+            add(pill("Распустить", "ban", C.BAD) { Native.cmd("fdel", 0, 0, ""); refreshUi() })
+            add(FrameLayout(this).apply {
                 addView(u.icon("x", C.MUT, 14), FrameLayout.LayoutParams(u.dp(14), u.dp(14), Gravity.CENTER))
                 setPadding(u.dp(7), u.dp(7), u.dp(7), u.dp(7)); contentDescription = "fsel"
                 setOnClickListener { Native.cmd("fsel", 0, 0, ""); refreshUi() }
@@ -684,7 +687,7 @@ class MainActivity : Activity() {
                 val m = ms.getJSONObject(k)
                 t.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, u.dp(1)).apply { setMargins(0, u.dp(6), 0, u.dp(8)) })
                 val mr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                mr.addView(u.row(u.flag(m.optString("flag"), 24, 16), u.text(m.optString("name"), 13f, C.TXT, true).apply { maxLines = 1 }, gap = 8), LinearLayout.LayoutParams(0, -2, weights[0]))
+                mr.addView(u.row(u.flag(m.optString("flag"), 24, 16), u.text(m.optString("name"), 13f, C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, gap = 8), LinearLayout.LayoutParams(0, -2, weights[0]))
                 for ((q, v) in listOf(m.optString("part"), m.optString("divs"), m.optString("army")).withIndex()) mr.addView(cell(v, 12.5f, Color.argb(225, 238, 243, 255), false), LinearLayout.LayoutParams(0, -2, weights[q + 1]))
                 t.addView(mr, LinearLayout.LayoutParams(-1, -2))
                 // progress toward capitulation
@@ -867,12 +870,13 @@ class MainActivity : Activity() {
         pcInfo = u.text("", 12f, Color.argb(220, 238, 243, 255)).apply { setLineSpacing(u.dp(2).toFloat(), 1f) }
         section("обстановка").addView(pcInfo)
         val ts = section("инструменты")
-        val tools = GridLayout(this).apply { columnCount = 2 }
+        val tl = ArrayList<View>()
         for ((t, l, ic) in listOf(Triple("brush", "Кисть", "brush"), Triple("erase", "Ластик", "eraser"), Triple("zone", "Зона", "mouse-pointer-click"), Triple("pan", "Двигать", "move"))) {
             val b = u.button(l, ic) { Native.cmd("pctool", 0, 0, t); refreshUi() }
             pcTools[t] = b
-            tools.addView(b, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0; setMargins(u.dp(2), u.dp(2), u.dp(2), u.dp(2)) })
+            tl.add(b)
         }
+        val tools = u.buttonRows(tl, gap = 4)
         ts.addView(tools)
         val sb = SeekBar(this).apply { max = 13; progress = 3; setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { Native.cmd("pcbr", (p + 1).toLong(), 0, "") }
@@ -880,8 +884,8 @@ class MainActivity : Activity() {
             override fun onStopTrackingTouch(s: SeekBar?) {}
         }) }
         ts.addView(u.row(u.text("Размер кисти", 12f, C.MUT), sb.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 6).apply { setPadding(u.dp(2), u.dp(6), 0, u.dp(4)) })
-        ts.addView(u.row(u.button("Выбрать всё", "check-check") { Native.cmd("pcall", 1, 0, ""); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
-            u.button("Снять", "x") { Native.cmd("pcall", 0, 0, ""); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4))
+        ts.addView(u.buttonRows(listOf(u.button("Выбрать всё", "check-check") { Native.cmd("pcall", 1, 0, ""); refreshUi() },
+            u.button("Снять", "x") { Native.cmd("pcall", 0, 0, ""); refreshUi() }), gap = 4))
         val ss = section("выделенное")
         pcName = EditText(this).apply {
             hint = "Название нового региона"; setHintTextColor(C.MUT); setTextColor(C.TXT); textSize = 13.5f

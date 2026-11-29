@@ -694,7 +694,7 @@ impl Sim {
             self.speed = 1;
         }
         let s = match tn {
-            Some(t) => format!("Фронт против {}: {} див.", self.nm(t), ids.len()),
+            Some(t) => format!("Фронт · {}: {} див.", self.nm(t), ids.len()),
             None => format!("Фронт: {} див.", ids.len()),
         };
         self.toast(s);
@@ -715,7 +715,7 @@ impl Sim {
         let g = match self.front_geom(t) {
             Some(g) => g,
             None => {
-                let s = format!("Нет общей границы с {}", self.nm(t));
+                let s = format!("Нет общей границы: {}", self.nm(t));
                 self.toast(s);
                 return;
             }
@@ -808,7 +808,7 @@ impl Sim {
         let g = match self.front_geom(t) {
             Some(g) => g,
             None => {
-                let s = format!("Нет общей границы с {}", self.nm(t));
+                let s = format!("Нет общей границы: {}", self.nm(t));
                 self.toast(s);
                 return None;
             }
@@ -903,7 +903,7 @@ impl Sim {
             self.g.fronts[fi].exec = false;
             self.g.fronts[fi].atk.clear();
             self.g.fronts[fi].fol.clear();
-            let s = format!("План против {} готов · нажмите «Наступать»", self.nm(t));
+            let s = format!("План готов ({}) · нажмите «Наступать»", self.nm(t));
             self.toast(s);
         }
         self.dirty_ui = true;
@@ -1667,7 +1667,7 @@ impl Sim {
         self.cover_front(fi, true);
         self.cover_front(fj, true);
         let t = self.g.fronts[fj].t.unwrap();
-        let s = format!("{} див. переброшены на фронт против {}", mv.len(), self.nm(t));
+        let s = format!("{} див. переброшены на фронт · {}", mv.len(), self.nm(t));
         self.add_log(s.clone());
         self.toast(s);
     }

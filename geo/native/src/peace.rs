@@ -220,9 +220,9 @@ impl Sim {
         let all_sel = self.pc_stats(&|v| v >= 1);
         let taken = self.pc_stats(&|_| true);
         let info = if !pc.av.is_empty() {
-            format!("Занято вами: {} чел.\nВыделено: {} чел. · ${}\nМожно забрать только оккупированные земли. Неразмеченное вернётся {}.", fmt_n(taken.1), fmt_n(sel.1), fmt(sel.2), self.nm(pc.x))
+            format!("Занято вами: {} чел.\nВыделено: {} чел. · ${}\nМожно забрать только оккупированные земли. Неразмеченное вернётся стране: {}.", fmt_n(taken.1), fmt_n(sel.1), fmt(sel.2), self.nm(pc.x))
         } else {
-            format!("У вас нет оккупированных земель {}. Можно подписать белый мир.", self.nm(pc.x))
+            format!("Нет оккупированных земель ({}). Можно подписать белый мир.", self.nm(pc.x))
         };
         let mut cand: Vec<u32> = Vec::new();
         for &r in all_sel.3.keys() {
@@ -524,7 +524,7 @@ impl Sim {
         } else {
             "территорий"
         };
-        let mut s = if got > 0 { format!("Мирный договор с {}: присоединено {} {}", self.nm(x), got, word) } else if extra.is_empty() { format!("Мирный договор с {} (белый мир)", self.nm(x)) } else { format!("Мирный договор с {}", self.nm(x)) };
+        let mut s = if got > 0 { format!("Мирный договор — {}: присоединено {} {}", self.nm(x), got, word) } else if extra.is_empty() { format!("Мирный договор — {} (белый мир)", self.nm(x)) } else { format!("Мирный договор — {}", self.nm(x)) };
         if !extra.is_empty() {
             s = format!("{}; {}", s, extra.join(", "));
         }

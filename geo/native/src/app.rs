@@ -728,7 +728,7 @@ impl App {
                     Some(z) if z.k == 'o' => format!("Оккупационная зона: {} в «{}»", s.nm(z.o), s.rn[iu]),
                     Some(z) if z.k == 'b' => format!("Буферная зона: демилитаризована, проход войск запрещён («{}»)", s.rn[iu]),
                     Some(z) => format!("{} · {}", z.n, s.nm(z.o)),
-                    None => format!("Под контролем {}: {}", s.nm(own), s.rn[iu]),
+                    None => format!("Под контролем: {} · {}", s.nm(own), s.rn[iu]),
                 };
                 let mut bt = if ctl == me { self.own_buttons(i, z, "divz") } else { vec![] };
                 let foe = if own != me { Some(own) } else if ctl != me { Some(ctl) } else { None };
@@ -769,7 +769,8 @@ impl App {
             if s.is_pup_of(o, me) {
                 // our puppet: no war, sanctions or coups; it can be annexed or released
                 let c = s.pup_annex_cost(o);
-                rows.push(json!(["Статус", format!("Марионетка {}", s.nm(me))]));
+                rows.push(json!(["Статус", "Марионетка"]));
+                rows.push(json!(["Сюзерен", s.nm(me)]));
                 rows.push(json!(["Дань в месяц", format!("${}", fmt(s.gross_daily(o) * 30.0 * crate::sim::PUP_TRIBUTE))]));
                 bt.push(App::btn("Аннексировать", &format!("${}", fmt(c)), "r", m.money >= c, "pupannex", o as i64, 0, "crown"));
                 bt.push(App::btn("Освободить", "", "", true, "pupfree", o as i64, 0, "handshake"));
@@ -868,7 +869,7 @@ impl App {
         let ready = self.s.g.fronts.iter().any(|f| f.plan.is_some() && !f.exec);
         let moving = self.s.sel_divs().iter().filter(|&&d| !self.s.g.divs[d].path.is_empty() || self.s.g.fronts.iter().any(|f| f.divs.contains(&self.s.g.divs[d].id))).count();
         let front = self.sel_front.and_then(|id| self.s.g.fronts.iter().find(|f| f.id == id)).map(|f| {
-            let name = match f.t { Some(t) => format!("Фронт против {}", self.s.nm(t)), None => "Фронт".to_string() };
+            let name = match f.t { Some(t) => format!("Фронт · {}", self.s.nm(t)), None => "Фронт".to_string() };
             json!({"name":name,"divs":f.divs.len(),"plan":f.plan.is_some(),"exec":f.exec})
         });
         json!({"n":n,"sel":!self.s.sels.is_empty(),"draw":self.draw.clone().unwrap_or_default(),"ready":ready,"debug":self.debug,"front":front,"stop":moving})

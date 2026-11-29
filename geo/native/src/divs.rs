@@ -495,7 +495,7 @@ impl Sim {
         }
         if !self.can_enter(tr) {
             if !quiet {
-                let s = format!("Нельзя: нет войны с {}", self.nm(self.g.owner[tr as usize]));
+                let s = format!("Нельзя: нет войны ({})", self.nm(self.g.owner[tr as usize]));
                 self.toast(s);
             }
             return false;
