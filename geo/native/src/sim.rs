@@ -324,6 +324,28 @@ impl Sim {
     pub fn nm(&self, n: u16) -> &str {
         &self.w.nations[n as usize].n
     }
+    // (year, month 0-11, day 1-31) of a day number
+    pub fn ymd(&self, day: i64) -> (i64, usize, i64) {
+        let mut d = day.max(0);
+        let mut y = 2026i64;
+        loop {
+            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+            let yl = if leap { 366 } else { 365 };
+            if d < yl {
+                break;
+            }
+            d -= yl;
+            y += 1;
+        }
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let ml = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut m = 0;
+        while m < 11 && d >= ml[m] {
+            d -= ml[m];
+            m += 1;
+        }
+        (y, m, d + 1)
+    }
     pub fn date_str(&self) -> String {
         self.day_str(self.g.day)
     }

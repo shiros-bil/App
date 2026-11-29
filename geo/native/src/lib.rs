@@ -6,6 +6,7 @@ pub mod detail;
 pub mod detail_gl;
 pub mod divs;
 pub mod front;
+pub mod globe;
 pub mod labels;
 pub mod peace;
 pub mod render;

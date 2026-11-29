@@ -74,6 +74,8 @@ pub struct App {
     pub det: crate::detail::Detail,
     pub det_busy: bool,
     pub city_boxes: Vec<[f32; 4]>,
+    // main menu is open: the turning globe is drawn instead of the map
+    pub globe_on: bool,
 }
 
 // strongest zoom: about 15 km across a phone screen (OSM roads are simplified to ~50 m)
@@ -100,6 +102,7 @@ impl App {
             det: crate::detail::Detail::empty(),
             det_busy: false,
             city_boxes: Vec::new(),
+            globe_on: false,
             sw: 1000.0,
             sh: 500.0,
             dpr: 2.0,
@@ -929,6 +932,17 @@ impl App {
                 return "fail".into();
             }
             "save" => return self.s.save_json(),
+            "globe" => self.globe_on = a != 0,
+            // save-file label: player's country, flag, game date and y,m,d (autosave periods)
+            "meta" => {
+                if !self.started {
+                    return "{}".into();
+                }
+                let p = self.s.g.player as usize;
+                let (y, m, d) = self.s.ymd(self.s.g.day);
+                let nd = &self.w.nations[p];
+                return json!({"n": nd.n, "f": nd.f, "date": self.s.date_str(), "y": y, "m": m, "d": d, "day": self.s.g.day}).to_string();
+            }
             "restart" => {
                 self.started = false;
                 self.s.g = Default::default();
@@ -1525,7 +1539,9 @@ impl App {
         }
         self.upload();
         let t0 = clock();
-        if self.s.pc.is_some() {
+        if self.globe_on {
+            self.render_globe(now);
+        } else if self.s.pc.is_some() {
             self.render_pc();
         } else {
             self.render_main();

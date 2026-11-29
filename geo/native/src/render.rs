@@ -65,6 +65,8 @@ pub struct Renderer {
     pub pc_t: Option<glow::Texture>,
     // close-zoom roads/houses (created on first use)
     pub det: Option<crate::detail_gl::DetGl>,
+    // main-menu globe (created on first use)
+    pub globe: Option<crate::globe::GlobeGl>,
     pub pc_dim: [usize; 2],
     pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
 }
@@ -334,6 +336,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             pc_dim: [0, 0],
             pc_px: [-1, -1],
             det: None,
+            globe: None,
         })
     }
 

@@ -44,7 +44,12 @@ class MainActivity : Activity() {
     private var lastFtb = ""
     private var lastHud = ""
     private var lastPc = ""
-    private val saveFile by lazy { File(filesDir, "save.json") }
+    private val saves by lazy { Saves(File(filesDir, "saves"), getSharedPreferences("settings", MODE_PRIVATE)) }
+    // main menu (globe behind it) is open
+    private var inMenu = false
+    private var menuView: View? = null
+    // autosave period seen last (null: not known yet, the first check only records it)
+    private var autoPeriod: Long? = null
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -75,7 +80,7 @@ class MainActivity : Activity() {
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sizePanel() }
         showLoading()
         Thread { loadCore() }.start()
-        h.postDelayed(object : Runnable { override fun run() { if (started) refreshHudOnly(); h.postDelayed(this, 300) } }, 300)
+        h.postDelayed(object : Runnable { override fun run() { if (started && !inMenu) { refreshHudOnly(); autoTick() }; h.postDelayed(this, 300) } }, 300)
     }
 
     private fun sizeW(): Int = minOf(u.dp(340), (root.width * 0.46).toInt()).coerceAtLeast(u.dp(200))
@@ -139,9 +144,16 @@ class MainActivity : Activity() {
                 loaded = true
                 map.start()
                 loading?.let { root.removeView(it) }; loading = null; loadText = null; loadBar = null
-                val sv = if (saveFile.exists()) saveFile.readText() else ""
-                if (sv.isNotEmpty() && Native.cmd("load", 0, 0, sv) == "ok") { started = true; refreshUi(); map.queueEvent { Native.cmd("mynat", 0, 0, "") } } else pickScreen()
-                if (intent?.getBooleanExtra("autotest", false) == true) Thread { AutoTest(this, map).run() }.start()
+                saves.migrate(File(filesDir, "save.json"))
+                if (intent?.getBooleanExtra("autotest", false) == true) {
+                    // the UI test starts straight at the country choice
+                    pickScreen()
+                    Thread { AutoTest(this, map).run() }.start()
+                } else {
+                    // the latest save is loaded right away: the menu globe shows its world, "Continue" enters it
+                    loadLatestForMenu()
+                    showMainMenu()
+                }
             }
         } catch (t: Throwable) {
             runOnUiThread { fatal("Ошибка загрузки: ${t.message}") }
@@ -336,7 +348,7 @@ class MainActivity : Activity() {
         }
     }
     fun refreshUi() {
-        if (!loaded) return
+        if (!loaded || inMenu) return
         val j = try { JSONObject(Native.ui()) } catch (_: Throwable) { return }
         started = j.optBoolean("started")
         applyHud(j.optJSONObject("hud"))
@@ -506,7 +518,7 @@ class MainActivity : Activity() {
         val m = FrameLayout(this).apply {
             setBackgroundColor(Color.argb(184, 3, 6, 14))
             isClickable = true
-            setOnClickListener { if (dismissable && started) closeModal() }
+            setOnClickListener { if (dismissable && (started || inMenu)) closeModal() }
         }
         val card = u.col().apply {
             background = u.bg(C.PANEL2, 18f); setPadding(u.dp(20), u.dp(20), u.dp(20), u.dp(20)); gravity = Gravity.CENTER_HORIZONTAL
@@ -524,7 +536,7 @@ class MainActivity : Activity() {
     private fun closeModal() {
         modal?.let { root.removeView(it) }; modal = null
         fireAnim?.resume()
-        Native.cmd("pause", 0, 0, "")
+        Native.cmd("pause", if (inMenu) 1 else 0, 0, "")
         hideKeyboard()
     }
     private fun hideKeyboard() {
@@ -572,7 +584,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) { fill(s.toString().lowercase().trim()) }
         })
         c.addView(u.space(1, 10))
-        c.addView(u.button("Выбрать на карте") { closeModal() })
+        c.addView(u.row(u.button("Главное меню", "arrow-left") { loadLatestForMenu(); showMainMenu() }, u.button("Выбрать на карте") { closeModal() }, gap = 8))
         modal(c, dismissable = false)
     }
     private fun confirmPick(i: Int) {
@@ -599,8 +611,8 @@ class MainActivity : Activity() {
         val bl = LinearLayout.LayoutParams(u.dp(240), -2).apply { setMargins(0, u.dp(4), 0, u.dp(4)) }
         c.addView(u.button("Продолжить", cls = "p") { closeModal() }, bl)
         c.addView(u.button("К моей стране") { closeModal(); Native.cmd("mynat", 0, 0, "") }, LinearLayout.LayoutParams(bl))
-        c.addView(u.button("Сохранить", "save") { save(); closeModal(); toast("Сохранено") }, LinearLayout.LayoutParams(bl))
-        c.addView(u.button("Новая игра", cls = "r") { restart() }, LinearLayout.LayoutParams(bl))
+        c.addView(u.button("Сохранить", "save") { saveAs("s" + System.currentTimeMillis(), "manual"); save(); closeModal(); toast("Игра сохранена") }, LinearLayout.LayoutParams(bl))
+        c.addView(u.button("Главное меню", "menu") { save(); showMainMenu() }, LinearLayout.LayoutParams(bl))
         modal(c)
     }
     // conflict window (grand-strategy layout, own style): title with close button; the two sides' summaries
@@ -777,7 +789,7 @@ class MainActivity : Activity() {
         modal(ScrollView(this).apply { addView(c) })
     }
     private fun gameOver(win: Boolean) {
-        saveFile.delete()
+        saves.delete("quick")
         Native.cmd("speed", 0, 0, "")
         val c = u.col().apply { gravity = Gravity.CENTER_HORIZONTAL }
         c.addView(u.row(u.icon(if (win) "globe" else "skull", C.TXT, 22), u.text(if (win) "Мировое господство!" else "Поражение", 22f, C.TXT, true), gap = 8))
@@ -788,16 +800,193 @@ class MainActivity : Activity() {
         modal(c, dismissable = false)
     }
     private fun restart() {
-        saveFile.delete()
         closeModal()
         Native.cmd("restart", 0, 0, "")
         started = false; lastPanel = "?"; lastFtb = "?"
         refreshUi()
         pickScreen()
     }
-    private fun save() {
+    // session save (on exit/pause, on leaving to the menu): what "Continue" loads
+    private fun save() = saveAs("quick", "quick")
+    private fun saveAs(id: String, kind: String) {
         if (!loaded || !started) return
-        try { val s = Native.cmd("save", 0, 0, ""); if (s.length > 10) saveFile.writeText(s) } catch (_: Throwable) {}
+        try {
+            val s = Native.cmd("save", 0, 0, "")
+            val m = JSONObject(Native.cmd("meta", 0, 0, ""))
+            if (s.length > 10) saves.write(id, kind, s, m)
+        } catch (_: Throwable) {}
+    }
+    // autosave when the game date enters a new period (week / month / … as set in the settings)
+    private fun autoTick() {
+        if (saves.interval == 0 || modal != null) return
+        val m = try { JSONObject(Native.cmd("meta", 0, 0, "")) } catch (_: Throwable) { return }
+        if (!m.has("y")) return
+        val p = saves.period(m)
+        val last = autoPeriod
+        autoPeriod = p
+        if (last == null || last == p) return
+        val data = try { Native.cmd("save", 0, 0, "") } catch (_: Throwable) { return }
+        val slot = saves.autoSlot()
+        Thread { try { saves.write(slot, "auto", data, m) } catch (_: Throwable) {} }.start()
+        toast("Автосохранение")
+    }
+
+    // ---------------- main menu ----------------
+    private var contSave: Saves.Entry? = null
+    private fun loadLatestForMenu() {
+        contSave = null
+        for (e in saves.list()) {
+            val ok = try { Native.cmd("load", 0, 0, e.file.readText()) == "ok" } catch (_: Throwable) { false }
+            if (ok) {
+                contSave = e
+                // older saves have no label yet
+                if (!e.meta.has("n")) try { saves.relabel(e, JSONObject(Native.cmd("meta", 0, 0, ""))) } catch (_: Throwable) {}
+                return
+            }
+        }
+        Native.cmd("restart", 0, 0, "")
+    }
+    private fun hideGameUi() {
+        if (pcView != null) closePcView()
+        Native.cmd("close", 0, 0, "")
+        panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; fctx.visibility = View.GONE
+        hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE
+        lastPanel = "?"; lastFtb = "?"; lastHud = ""
+    }
+    private fun showMainMenu() {
+        closeModal()
+        inMenu = true
+        hideGameUi()
+        Native.cmd("globe", 1, 0, "")
+        Native.cmd("pause", 1, 0, "")
+        menuView?.let { root.removeView(it) }
+        val m = FrameLayout(this).apply { isClickable = true }
+        val w = minOf(u.dp(340), (root.width * 0.42).toInt()).coerceAtLeast(u.dp(240))
+        val side = u.col().apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.argb(235, 4, 8, 20), Color.argb(170, 4, 8, 20), Color.argb(0, 4, 8, 20)))
+            setPadding(u.dp(28), u.dp(26), u.dp(40), u.dp(20))
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        side.addView(u.text("МИРОВАЯ", 30f, C.TXT, true).apply { letterSpacing = 0.12f })
+        side.addView(u.text("ДЕРЖАВА", 30f, C.GOLD, true).apply { letterSpacing = 0.12f })
+        side.addView(u.space(1, 6))
+        val e = contSave
+        if (e != null && e.meta.has("n")) {
+            side.addView(u.row(u.flag(e.meta.optString("f"), 22, 15), u.text("${e.meta.optString("n")} · ${e.meta.optString("date")}", 12f, C.MUT), gap = 7))
+        }
+        side.addView(u.space(1, 18))
+        fun item(label: String, icon: String, enabled: Boolean = true, act: () -> Unit) {
+            val r = u.row(u.icon(icon, if (enabled) C.TXT else C.MUT, 20), u.text(label, 18f, if (enabled) C.TXT else C.MUT, true), gap = 14).apply {
+                setPadding(u.dp(14), u.dp(11), u.dp(14), u.dp(11))
+                background = android.graphics.drawable.StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), u.bg(Color.argb(90, 76, 141, 255), 12f, Color.TRANSPARENT))
+                    addState(intArrayOf(), u.bg(Color.TRANSPARENT, 12f, Color.TRANSPARENT))
+                }
+                isClickable = enabled
+                alpha = if (enabled) 1f else 0.5f
+                setOnClickListener { if (enabled) act() }
+            }
+            side.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(2) })
+        }
+        item("Продолжить", "play", contSave != null) { enterGame() }
+        item("Новая игра", "plus") { newGame() }
+        item("Загрузить", "save", saves.list().isNotEmpty()) { showLoad() }
+        item("Настройки", "menu") { showSettings() }
+        item("Выйти", "x") { finishAffinity() }
+        m.addView(side, FrameLayout.LayoutParams(w + u.dp(60), -1, Gravity.START))
+        root.addView(m, root.indexOfChild(toastV), FrameLayout.LayoutParams(-1, -1))
+        menuView = m
+    }
+    private fun leaveMenu() {
+        menuView?.let { root.removeView(it) }; menuView = null
+        inMenu = false
+        Native.cmd("globe", 0, 0, "")
+        Native.cmd("pause", 0, 0, "")
+    }
+    private fun enterGame() {
+        leaveMenu()
+        autoPeriod = null
+        started = true; lastPanel = "?"; lastFtb = "?"
+        Native.cmd("mynat", 0, 0, "")
+        refreshUi()
+    }
+    private fun newGame() {
+        leaveMenu()
+        Native.cmd("restart", 0, 0, "")
+        started = false; lastPanel = "?"; lastFtb = "?"
+        autoPeriod = null
+        refreshUi()
+        pickScreen()
+    }
+    private fun showLoad() {
+        val c = u.col()
+        c.addView(u.text("Загрузить", 22f, C.TXT, true))
+        c.addView(u.space(1, 10))
+        val list = u.col()
+        val fmt = java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale("ru"))
+        fun fill() {
+            list.removeAllViews()
+            val all = saves.list()
+            if (all.isEmpty()) list.addView(u.text("Сохранений нет", 14f, C.MUT))
+            for (e in all) {
+                val info = u.col().apply {
+                    addView(u.text(if (e.meta.has("n")) e.meta.optString("n") else "Игра", 15f, C.TXT, true))
+                    addView(u.space(1, 3))
+                    addView(u.text("${e.meta.optString("date")}  ·  ${Saves.kindName(e.kind)}  ·  ${fmt.format(java.util.Date(e.time))}", 11.5f, C.MUT))
+                }
+                val del = u.icon("x", C.MUT, 18).apply {
+                    setPadding(u.dp(6), u.dp(6), u.dp(6), u.dp(6)); layoutParams = LinearLayout.LayoutParams(u.dp(32), u.dp(32))
+                    setOnClickListener { saves.delete(e.id); fill() }
+                }
+                val r = u.row(u.flag(e.meta.optString("f")), info.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, del, gap = 12)
+                r.setPadding(u.dp(8), u.dp(9), u.dp(4), u.dp(9))
+                r.background = u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
+                r.setOnClickListener {
+                    val ok = try { Native.cmd("load", 0, 0, e.file.readText()) == "ok" } catch (_: Throwable) { false }
+                    if (ok) { contSave = e; closeModal(); enterGame() } else toast("Не удалось загрузить")
+                }
+                list.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(6) })
+            }
+        }
+        fill()
+        c.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(u.dp(420), (resources.displayMetrics.heightPixels * 0.55).toInt()))
+        c.addView(u.space(1, 10))
+        c.addView(u.button("Назад", "arrow-left") { closeModal(); showMainMenu() })
+        modal(c)
+    }
+    private fun showSettings() {
+        val c = u.col()
+        c.addView(u.text("Настройки", 22f, C.TXT, true))
+        c.addView(u.space(1, 14))
+        c.addView(u.text("АВТОСОХРАНЕНИЕ", 10f, C.MUT, true).apply { letterSpacing = 0.08f })
+        c.addView(u.space(1, 6))
+        val opts = u.col()
+        val keepBox = u.col()
+        fun fill() {
+            opts.removeAllViews()
+            Saves.INTERVALS.forEachIndexed { i, t ->
+                val on = saves.interval == i
+                val dot = View(this).apply { background = u.bg(if (on) C.ACC else Color.TRANSPARENT, 8f, if (on) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(14), u.dp(14)) }
+                val r = u.row(dot, u.text(t, 15f, if (on) C.TXT else C.MUT, on), gap = 10).apply {
+                    setPadding(u.dp(6), u.dp(8), u.dp(6), u.dp(8))
+                    setOnClickListener { saves.interval = i; autoPeriod = null; fill() }
+                }
+                opts.addView(r)
+            }
+            keepBox.removeAllViews()
+            if (saves.interval != 0) {
+                keepBox.addView(u.space(1, 12))
+                keepBox.addView(u.text("ХРАНИТЬ ПОСЛЕДНИХ", 10f, C.MUT, true).apply { letterSpacing = 0.08f })
+                keepBox.addView(u.space(1, 6))
+                keepBox.addView(u.buttonRows(Saves.KEEP.map { n -> u.button("$n", cls = if (saves.keep == n) "on" else "") { saves.keep = n; fill() } }, cols = Saves.KEEP.size))
+            }
+        }
+        fill()
+        c.addView(opts)
+        c.addView(keepBox)
+        c.addView(u.space(1, 14))
+        c.addView(u.button("Готово", cls = "p") { closeModal(); if (inMenu) showMainMenu() })
+        modal(ScrollView(this).apply { addView(c) })
     }
 
     // ---------------- peace conference ----------------
@@ -1021,7 +1210,8 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            modal != null -> { if (started) closeModal() }
+            modal != null -> { if (started || inMenu) closeModal() }
+            inMenu -> {}
             pcView != null -> { Native.cmd("pcclose", 0, 0, ""); refreshUi() }
             panel.visibility == View.VISIBLE || seaCard.visibility == View.VISIBLE -> { Native.cmd("close", 0, 0, ""); refreshUi() }
             started -> menu()

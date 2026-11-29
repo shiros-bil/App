@@ -267,6 +267,17 @@ fn main() {
                 }
                 eprintln!("decode all {:.0} ms, worst tile {} {:.1} ms ({} segs)", tot, worst.1, worst.0, worst.2);
             }
+            "give" => {
+                // give <from iso> <to iso>: every region of one country to another, then save + reload
+                let a = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let b = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
+                for r in 0..app.w.nreg() { if app.s.g.owner[r] == a { app.s.g.owner[r] = b; } }
+                let js = app.s.save_json();
+                app.cmd("restart", 0, 0, "");
+                eprintln!("reload {}", app.cmd("load", 0, 0, &js));
+            }
+            "globe" => { app.cmd("globe", p[1].parse().unwrap(), 0, ""); }
+            "wait" => { let n: usize = p[1].parse().unwrap(); for _ in 0..n { now += 16.0; app.frame(now); } }
             "look" => {
                 // look <lon> <lat> <k>: centre the camera there (and load the close-zoom tiles)
                 let (lon, lat, k): (f32, f32, f32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
