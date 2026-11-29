@@ -11,7 +11,12 @@ Sources
 - Regional GDP split: Kummu et al. (2025), *Downscaled gridded global dataset for GDP per capita (PPP)
   1990–2022*, Scientific Data 12:567 (CC-BY-4.0), ADM2 totals on GADM 4.1 units (48,009 districts),
   read from the PMTiles of github.com/thatguy67/adm2-gdp-map. Each district's share of its country's GDP
-  is applied to the country's 2020 nominal GDP.
+  is applied to the country's 2020 nominal GDP. 89.4 % of the world GDP in that dataset rests on compiled
+  official subnational statistics (DOSE v2, OECD TL2/TL3, Eurostat NUTS2, national offices), 10.6 % is
+  modelled (countries that publish no regional accounts).
+- Official 2020 regional GDP replaces the split where it could be obtained here: India — RBI Handbook of
+  Statistics on Indian States (2025 edition), GSDP at current prices, FY 2020-21 (33 states and UTs), via
+  github.com/itihas-data/itihas (`gdp_official.py`).
 - Regional population, 2020:
   1. Meta Data for Good High Resolution Settlement Layer, population by GADM ADM2 unit
      (s3://dataforgood-fb-data/gadm_hrsl_pop/gadm_pop_2022-02-05.tsv, census-calibrated, ~2020) — 146 countries;
@@ -35,6 +40,7 @@ Steps
 4. `hrsl.py` — HRSL district populations -> regions (one-to-one where a district matches a region,
    otherwise by overlap; enclaved cities by density); `pop2020.py` — final populations (HRSL / official /
    census shares, scaled to the World Bank 2020 totals).
+   Order: build.py -> gdp_official.py -> hrsl.py -> pop2020.py -> write.py.
 5. `write.py` — writes the figures into the map files and nations.json (also fixes two region names:
    Altai Krai and Kyiv Oblast carried their neighbours' names).
 
