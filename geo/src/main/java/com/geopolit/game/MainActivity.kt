@@ -566,7 +566,7 @@ class MainActivity : Activity() {
         val red = Color.rgb(226, 72, 64)
         val line = Color.argb(30, 255, 255, 255)
         fun tint(col: Int, a: Int) = Color.argb(a, Color.red(col), Color.green(col), Color.blue(col))
-        fun caps(t: String, col: Int = C.MUT) = u.text(t, 10f, col, true).apply { letterSpacing = 0.08f }
+        fun caps(t: String, col: Int = C.MUT) = u.text(t.uppercase(), 10f, col, true).apply { letterSpacing = 0.08f }
         val wdt = minOf(u.dp(800), resources.displayMetrics.widthPixels - u.dp(72))
         val c = u.col()
         // tabs (one per conflict)
@@ -779,7 +779,7 @@ class MainActivity : Activity() {
         val sc = ScrollView(this).apply { addView(side); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(13, 20, 36), Color.rgb(16, 25, 44))) }
         v.addView(sc, FrameLayout.LayoutParams(sideW, -1, Gravity.END).apply { topMargin = u.dp(44) })
         v.addView(View(this).apply { setBackgroundColor(Color.argb(40, 140, 170, 220)) }, FrameLayout.LayoutParams(u.dp(1), -1, Gravity.END).apply { topMargin = u.dp(44); rightMargin = sideW })
-        fun caps(t: String) = u.text(t, 10f, C.MUT, true).apply { letterSpacing = 0.08f }
+        fun caps(t: String) = u.text(t.uppercase(), 10f, C.MUT, true).apply { letterSpacing = 0.08f }
         fun section(title: String): LinearLayout {
             val box = u.col().apply { background = u.bg(Color.argb(16, 255, 255, 255), 12f, Color.argb(26, 255, 255, 255)); setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10)) }
             box.addView(caps(title))
