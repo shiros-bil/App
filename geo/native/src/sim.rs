@@ -137,6 +137,9 @@ pub struct Game {
     // nations that capitulated to us (all their land occupied, waiting for the peace treaty)
     #[serde(default)]
     pub capit: Vec<u16>,
+    // wars the player declared (the player is the aggressor in those)
+    #[serde(default)]
+    pub war_me: Vec<u16>,
     #[serde(default)]
     pub ctl: Vec<u32>,
 }
@@ -523,6 +526,27 @@ impl Sim {
     }
     // capitulation: an enemy left with only a small piece of its land gives up. All of its remaining land
     // becomes our occupation zone; the terms are set at the peace conference whenever we open it.
+    // share of the player's land occupied by nation x
+    pub fn lost_share(&self, x: u16) -> f64 {
+        let me = self.g.player;
+        let mut occ: HashMap<u32, u64> = HashMap::new();
+        for z in &self.g.zones {
+            if z.k == 'o' && z.o == x {
+                *occ.entry(z.r).or_insert(0) += z.c as u64;
+            }
+        }
+        let (mut tot, mut lost) = (0u64, 0u64);
+        for &r in self.terr(me) {
+            let rc = self.w.rc[r as usize] as u64;
+            tot += rc;
+            lost += occ.get(&r).copied().unwrap_or(0).min(rc);
+        }
+        if tot == 0 {
+            0.0
+        } else {
+            lost as f64 / tot as f64
+        }
+    }
     pub fn capit_check(&mut self) {
         let me = self.g.player;
         for x in self.g.war.clone() {
@@ -700,6 +724,9 @@ impl Sim {
             "war" => {
                 let x = x as u16;
                 self.g.war.push(x);
+                if !self.g.war_me.contains(&x) {
+                    self.g.war_me.push(x);
+                }
                 self.g.rel.insert(x, -100.0);
                 self.g.nat[me as usize].stab -= 4.0;
                 let s = format!("Вы объявили войну: {}!", self.nm(x));

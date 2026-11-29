@@ -969,9 +969,60 @@ impl Sim {
                 bs
             }
         };
+        // the plan only covers land near its arrow: up to how far our own land lies from the arrow (plus a
+        // margin), never the whole front (a short arrow at one end of a long front stays a local operation)
+        let dist2 = |x: f32, y: f32| -> f32 {
+            let mut bd = f32::MAX;
+            for i in 1..p.len() {
+                let (ax, ay) = (p[i - 1][0], p[i - 1][1]);
+                let (dx, dy) = (p[i][0] - ax, p[i][1] - ay);
+                let l2 = (dx * dx + dy * dy).max(1e-9);
+                let u = (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0);
+                bd = bd.min((ax + u * dx - x).powi(2) + (ay + u * dy - y).powi(2));
+            }
+            bd
+        };
+        let alen = pl_len(&p, 0.0).last().copied().unwrap_or(0.0);
+        let mut dfar = 0f32;
+        {
+            let c = pl_len(&p, 0.0);
+            for i in 0..=24 {
+                let q = pl_at(&p, &c, i as f32 / 24.0);
+                let d = self.snap_mine(q[0], q[1], 180).map(|m| (m[0] - q[0]).hypot(m[1] - q[1])).unwrap_or(90.0);
+                dfar = dfar.max(d);
+            }
+        }
+        let dmax = (dfar + 6.0).max(alen * 0.3).clamp(8.0, 90.0);
+        let dmax2 = dmax * dmax;
         let mut s: i32 = 0;
-        for &di in &ds {
-            s += side(self.g.divs[di].x, self.g.divs[di].y);
+        {
+            // which side of the arrow our land is on, judged by our land next to the arrow
+            let (mut bx0, mut by0, mut bx1, mut by1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for q in &p {
+                bx0 = bx0.min(q[0]);
+                by0 = by0.min(q[1]);
+                bx1 = bx1.max(q[0]);
+                by1 = by1.max(q[1]);
+            }
+            let (i0, i1) = (((bx0 - dmax) * sx) as i32, ((bx1 + dmax) * sx) as i32);
+            let (j0, j1) = ((((by0 - dmax) * sy) as i32).max(1), (((by1 + dmax) * sy) as i32).min(GH as i32 - 2));
+            for j in (j0..=j1).step_by(3) {
+                for ii in (i0..=i1).step_by(3) {
+                    let k = j as usize * GW + ii.rem_euclid(GW as i32) as usize;
+                    if self.w.reg[k] == 0 || self.ctrl_of(k) != me {
+                        continue;
+                    }
+                    let (x, y) = ((ii as f32 + 0.5) / sx, (j as f32 + 0.5) / sy);
+                    if dist2(x, y) <= dmax2 {
+                        s += side(x, y);
+                    }
+                }
+            }
+        }
+        if s == 0 {
+            for &di in &ds {
+                s += side(self.g.divs[di].x, self.g.divs[di].y);
+            }
         }
         if s == 0 {
             if let Some(l0) = &f.line0 {
@@ -1023,29 +1074,23 @@ impl Sim {
                 bar.insert(k + GW);
             }
         }
-        let ok = |k: usize| !bar.contains(&k) && en(k);
+        let ok = |k: usize| !bar.contains(&k) && en(k) && dist2(((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy) <= dmax2;
         let mut sd: HashMap<usize, i32> = HashMap::new();
         let mut side_k = |k: usize| -> i32 {
             *sd.entry(k).or_insert_with(|| side(((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy))
         };
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        let mut pts: Vec<[f32; 2]> = p.clone();
-        if let Some(l0) = &f.line0 {
-            pts.extend_from_slice(l0);
-        }
-        for &di in &ds {
-            pts.push([self.g.divs[di].x, self.g.divs[di].y]);
-        }
-        for q in &pts {
+        for q in &p {
             x0 = x0.min(q[0]);
             x1 = x1.max(q[0]);
             y0 = y0.min(q[1]);
             y1 = y1.max(q[1]);
         }
-        let gx0 = (x0 * sx).floor() as i32 - 40;
-        let gx1 = (x1 * sx).ceil() as i32 + 40;
-        let gy0 = ((y0 * sy).floor() as i32 - 40).max(1);
-        let gy1 = ((y1 * sy).ceil() as i32 + 40).min(GH as i32 - 2);
+        let mg = (dmax * sx).ceil() as i32 + 2;
+        let gx0 = (x0 * sx).floor() as i32 - mg;
+        let gx1 = (x1 * sx).ceil() as i32 + mg;
+        let gy0 = ((y0 * sy).floor() as i32 - mg).max(1);
+        let gy1 = ((y1 * sy).ceil() as i32 + mg).min(GH as i32 - 2);
         let mut seeds = Vec::new();
         for j in gy0..=gy1 {
             for ii in gx0..=gx1 {

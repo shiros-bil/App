@@ -735,7 +735,29 @@ impl App {
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
         json!({"name":s.nm(p),"flag":self.flag(p),"money":format!("${}",fmt(n.money)),"inc":format!(" +{}/мес",fmt(s.daily_inc(p)*30.0)),
-          "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed})
+          "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed,"war":s.g.war.len()})
+    }
+    // the player's wars: sides (aggressor = red team, defenders = blue), who is winning, peace button
+    pub fn wars_json(&self) -> String {
+        let s = &self.s;
+        let me = s.g.player;
+        let mut v: Vec<Value> = Vec::new();
+        for &x in &s.g.war {
+            let occ_foe = 1.0 - s.held_share(x);
+            let occ_me = s.lost_share(x);
+            let (am, ax) = (s.g.nat[me as usize].army.max(1.0), s.g.nat[x as usize].army.max(1.0));
+            // my side's share of the war: mostly land taken, a little army strength
+            let mine = (0.5 + 0.5 * (occ_foe - occ_me) + 0.1 * (am - ax) / (am + ax)).clamp(0.02, 0.98);
+            let agg_me = s.g.war_me.contains(&x);
+            let side = |n: u16| json!({"name":s.nm(n),"flag":self.flag(n)});
+            let (red, blue) = if agg_me { (side(me), side(x)) } else { (side(x), side(me)) };
+            let red_share = if agg_me { mine } else { 1.0 - mine };
+            let lead = if mine >= 0.5 { format!("Перевес на вашей стороне: {:.0}%", mine * 100.0) } else { format!("Перевес у противника: {:.0}%", (1.0 - mine) * 100.0) };
+            v.push(json!({"x":x,"red":[red],"blue":[blue],"red_share":red_share,"me_red":agg_me,"lead":lead,
+              "occ_foe":format!("{:.0}%", occ_foe * 100.0),"occ_me":format!("{:.0}%", occ_me * 100.0),
+              "capit":s.g.capit.contains(&x),"foe":s.nm(x)}));
+        }
+        json!({"wars":v}).to_string()
     }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);
@@ -884,6 +906,7 @@ impl App {
                 self.own_seen = 0;
             }
             "pcclose" => self.s.pc_close(),
+            "wars" => return self.wars_json(),
             _ => {}
         }
         "{}".into()

@@ -582,6 +582,29 @@ fn main() {
                     now += 2000.0; app.frame(now); now += 800.0; app.frame(now);
                 }
             }
+            "regpos" => {
+                for r in 0..app.w.nreg() { if app.s.rn[r].contains(p[1]) { let lp = app.w.lp(r); eprintln!("reg {} '{}' lp ({:.1},{:.1}) owner {}", r, app.s.rn[r], lp[0], lp[1], app.s.g.owner[r]); } }
+            }
+            "planpts" => {
+                // plan through explicit map points "x,y x,y ..." and execute it; report the area
+                let pl: Vec<[f32; 2]> = p[1..].iter().map(|t| { let v: Vec<f32> = t.split(',').map(|x| x.parse().unwrap()).collect(); [v[0], v[1]] }).collect();
+                app.s.make_plan(pl);
+                app.s.exec_plans();
+                for f in app.s.g.fronts.clone() {
+                    if let Some(a) = app.s.parea.get(&f.id) {
+                        let gw = geopolit::world::GW;
+                        let (x0, y0, x1, y1) = a.cells.iter().fold((usize::MAX, usize::MAX, 0, 0), |b, &k| { let (x, y) = (k as usize % gw, k as usize / gw); (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y)) });
+                        let sc = 2000.0 / gw as f32;
+                        eprintln!("area front {}: {} cells, map box ({:.0},{:.0})-({:.0},{:.0}), attackers {}", f.id, a.cells.len(), x0 as f32 * sc, y0 as f32 * sc, x1 as f32 * sc, y1 as f32 * sc, f.atk.len());
+                    }
+                }
+            }
+            "lookbox" => {
+                let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
+                app.zoom_to_box(v[0], v[1], v[2], v[3]);
+                now += 2000.0; app.frame(now); now += 800.0; app.frame(now);
+            }
+            "wars" => eprintln!("{}", app.cmd("wars", 0, 0, "")),
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);
