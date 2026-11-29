@@ -779,15 +779,43 @@ impl Sim {
         self.g.fronts[fi].v = self.ctl_ver;
         Some(fi)
     }
-    pub fn make_plan(&mut self, p: Vec<[f32; 2]>) {
-        let t = match self.line_enemy(&p) {
-            Some(t) => t,
-            None => {
-                self.toast("План должен идти по территории врага, с которым идёт война");
-                self.dirty_ui = true;
-                return;
+    // enemies (at war) under a drawn line, in the order the line reaches them
+    fn line_enemies(&self, p: &[[f32; 2]]) -> Vec<u16> {
+        let me = self.g.player;
+        let c = pl_len(p, 0.0);
+        let mut out: Vec<u16> = Vec::new();
+        for i in 0..=120 {
+            let q = pl_at(p, &c, i as f32 / 120.0);
+            let k = self.cell_at(q[0], q[1]);
+            if self.w.reg[k] == 0 {
+                continue;
             }
-        };
+            let mut o = self.ctrl_of(k);
+            if o == me {
+                // our occupation zone inside an enemy province: the line still runs through that enemy
+                o = self.g.owner[self.w.reg[k] as usize - 1];
+            }
+            if o != me && self.at_war(me, o) && !out.contains(&o) {
+                out.push(o);
+            }
+        }
+        out
+    }
+    pub fn make_plan(&mut self, p: Vec<[f32; 2]>) {
+        // a plan may run through several enemies (e.g. through one country into the next one behind it):
+        // it goes to the front against the first enemy on the line we can actually reach
+        let mut cands = self.line_enemies(&p);
+        if let Some(t) = self.line_enemy(&p) {
+            if !cands.contains(&t) {
+                cands.push(t);
+            }
+        }
+        if cands.is_empty() {
+            self.toast("План должен идти по территории врага, с которым идёт война");
+            self.dirty_ui = true;
+            return;
+        }
+        let t = cands.iter().copied().find(|&t| self.g.fronts.iter().any(|f| f.t == Some(t)) || self.front_geom(t).is_some()).unwrap_or(cands[0]);
         if let Some(fi) = self.front_vs(t, &p) {
             self.g.fronts[fi].plan = Some(p);
             self.g.fronts[fi].exec = false;
@@ -1950,6 +1978,17 @@ impl Sim {
             return;
         }
         for &fi in dead.iter().rev() {
+            // a front still at war with someone else it borders (e.g. a plan that runs on into the next enemy)
+            // is kept and turned against that enemy
+            let me = self.g.player;
+            let next = self.g.war.iter().copied().filter(|&w| w != x && self.at_war(me, w)).find(|&w| self.front_geom(w).is_some());
+            if let Some(w) = next {
+                if self.g.fronts[fi].exec || self.g.fronts[fi].plan.is_some() {
+                    self.g.fronts[fi].t = Some(w);
+                    self.g.fronts[fi].cv_s = 0;
+                    continue;
+                }
+            }
             let f = self.g.fronts.remove(fi);
             self.cover.remove(&f.id);
             self.fseg.remove(&f.id);

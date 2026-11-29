@@ -542,6 +542,36 @@ fn main() {
                     eprintln!("gap front {}: holders {} attackers {} avg {:.1} max {:.1} geom {}", f.id, ds.len(), at.len(), avg, mx, app.s.front_geom(f.t.unwrap()).is_some());
                 }
             }
+            "planthru" => {
+                // arrow from our border with nation a to the centroid of nation b (through whatever lies between)
+                let ia = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let ib = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
+                let (pts, _) = app.s.front_geom(ia).unwrap();
+                let (sx, sy) = (pts.iter().map(|q| q[0]).sum::<f32>() / pts.len() as f32, pts.iter().map(|q| q[1]).sum::<f32>() / pts.len() as f32);
+                let rs = app.s.terr(ib).clone();
+                let (mut ex, mut ey) = (0f32, 0f32);
+                for &r in &rs { let lp = app.w.lp(r as usize); ex += lp[0]; ey += lp[1]; }
+                ex /= rs.len() as f32; ey /= rs.len() as f32;
+                let pl: Vec<[f32; 2]> = (0..=20).map(|i| { let f = i as f32 / 20.0; [sx + (ex - sx) * f, sy + (ey - sy) * f] }).collect();
+                app.s.make_plan(pl);
+                for f in &app.s.g.fronts { eprintln!("front {} t {:?} plan {}", f.id, f.t, f.plan.is_some()); }
+                app.s.exec_plans();
+            }
+            "share" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                eprintln!("{} holds {:.1}% of its land, capit {:?}, peace open {}", p[1], app.s.held_share(i) * 100.0, app.s.g.capit, app.s.pc.is_some());
+            }
+            "occpct" => {
+                // occupy the western `f` share of a nation's cells
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let f: f32 = p[2].parse().unwrap();
+                let me = app.s.g.player;
+                let gw = geopolit::world::GW;
+                let mut cells: Vec<usize> = (0..app.s.ctl.len()).filter(|&k| app.w.reg[k] != 0 && app.s.g.owner[app.w.reg[k] as usize - 1] == i).collect();
+                cells.sort_by_key(|&k| k % gw);
+                let n = (cells.len() as f32 * f) as usize;
+                for &k in cells.iter().take(n) { let z = app.s.zone_for(app.w.reg[k] as u32 - 1, me); app.s.set_cell(k, z); }
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);

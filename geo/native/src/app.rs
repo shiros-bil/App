@@ -1016,6 +1016,9 @@ impl App {
             self.s.cover_tick();
             self.pf("бреши", clock() - t2);
         }
+        if self.s.g.hour % 6 == 3 && !self.s.g.war.is_empty() {
+            self.s.capit_check();
+        }
         if self.s.g.hour % 24 == 0 {
             let t3 = clock();
             self.s.day_tick();

@@ -134,9 +134,15 @@ pub struct Game {
     pub fronts: Vec<Front>,
     #[serde(default)]
     pub fr_n: u32,
+    // nations that capitulated to us (all their land occupied, waiting for the peace treaty)
+    #[serde(default)]
+    pub capit: Vec<u16>,
     #[serde(default)]
     pub ctl: Vec<u32>,
 }
+
+// a nation capitulates once it holds less than this share of its land
+pub const CAPIT_SHARE: f64 = 0.08;
 
 pub struct Pocket {
     pub me: u16,
@@ -489,6 +495,71 @@ impl Sim {
         });
         if self.g.socc.len() != before {
             self.own_ver += 1;
+        }
+    }
+    // share of a nation's land it still controls (the rest occupied by us)
+    pub fn held_share(&self, x: u16) -> f64 {
+        let me = self.g.player;
+        let mut occ: HashMap<u32, u64> = HashMap::new();
+        for z in &self.g.zones {
+            if z.k == 'o' && z.o == me {
+                *occ.entry(z.r).or_insert(0) += z.c as u64;
+            }
+        }
+        let (mut tot, mut held) = (0u64, 0u64);
+        for &r in self.terr(x) {
+            let rc = self.w.rc[r as usize] as u64;
+            tot += rc;
+            if self.g.socc.get(&r) == Some(&me) {
+                continue;
+            }
+            held += rc.saturating_sub(occ.get(&r).copied().unwrap_or(0));
+        }
+        if tot == 0 {
+            0.0
+        } else {
+            held as f64 / tot as f64
+        }
+    }
+    // capitulation: an enemy left with only a small piece of its land gives up. All of its remaining land
+    // becomes our occupation zone and the peace conference opens, so we dictate the terms.
+    pub fn capit_check(&mut self) {
+        if self.pc.is_some() {
+            return;
+        }
+        let me = self.g.player;
+        for x in self.g.war.clone() {
+            if self.g.capit.contains(&x) || self.terr(x).is_empty() {
+                continue;
+            }
+            let sh = self.held_share(x);
+            if sh >= CAPIT_SHARE {
+                continue;
+            }
+            let regs: Vec<u32> = self.terr(x).clone();
+            for r in regs {
+                if self.w.rc[r as usize] < 4 {
+                    self.occupy_sliver(me, r);
+                    continue;
+                }
+                let [x0, y0, x1, y1] = self.cell_box(r as usize);
+                for j in y0..=y1 {
+                    for i in x0..=x1 {
+                        let k = j * GW + i;
+                        if self.w.reg[k] as u32 == r + 1 && self.ctrl_of(k) != me {
+                            let z = self.zone_for(r, me);
+                            self.set_cell(k, z);
+                        }
+                    }
+                }
+            }
+            self.g.capit.push(x);
+            self.own_ver += 1;
+            let s = format!("{}: капитуляция! Вся оставшаяся территория под вашим контролем — диктуйте условия мира.", self.nm(x));
+            self.add_log(s.clone());
+            self.toast(s);
+            self.open_peace(x);
+            return;
         }
     }
     pub fn conquer(&mut self, a: u16, t: u32) {
