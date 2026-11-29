@@ -29,6 +29,9 @@ Sources
   3. countries with neither (Iran, Myanmar, Afghanistan, Sudan, Morocco, Saudi Arabia, Venezuela, North
      Korea, Syria, Cuba, …; 6.8 % of the world population): the regions' shares from the latest census,
      which is how 2020 regional estimates are made where no 2020 count exists;
+  plus, before HRSL, Wikidata population with point in time 2020 (else 2019 / 2021) — figures from the
+  national statistics offices — for 1,657 regions (regions matched to Wikidata through the Natural Earth
+  admin-1 `wikidataid`, one item per region: `ne_match.py`, `wd.py`, `wd_apply.py`);
   every country is then scaled to its World Bank 2020 total. (The population implied by the gridded GDP —
   total / per capita — is not reliable: Japan 137 M, Tokyo 21.6 M — and is not used.)
 
@@ -42,7 +45,9 @@ Steps
 4. `hrsl.py` — HRSL district populations -> regions (one-to-one where a district matches a region,
    otherwise by overlap; enclaved cities by density); `pop2020.py` — final populations (HRSL / official /
    census shares, scaled to the World Bank 2020 totals).
-   Order: build.py -> gdp_official.py -> hrsl.py -> pop2020.py -> write.py.
+   Wikidata nominal GDP 2020 (else 2019 / 2021) replaces memory figures where present (China matched them
+   to the unit, Canada within ~4 %).
+   Order: build.py -> ne_match.py -> wd.py -> wd_apply.py -> gdp_official.py -> hrsl.py -> pop2020.py -> write.py.
 5. `write.py` — writes the figures into the map files and nations.json (also fixes two region names:
    Altai Krai and Kyiv Oblast carried their neighbours' names).
 

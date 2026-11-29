@@ -27,6 +27,14 @@ for i, (p, _) in enumerate(regs):
 # DNR/LNR-held districts: their own 2020 estimates (the map's figures)
 for i, (p, _) in enumerate(regs):
     if n[p['k']]['e'] in ('ДНР', 'ЛНР'): raw[i] = oldp[i]; how[i] = 'official'
+# Wikidata: population with point in time 2020 (else 2019 / 2021), from national statistics offices
+try:
+    _w = json.load(open('wd2020.json'))['pop']
+except Exception:
+    _w = {}
+for i in range(len(regs)):
+    if raw[i] is None and str(i) in _w:
+        raw[i] = _w[str(i)][0]; how[i] = 'wikidata-%d' % _w[str(i)][1]
 # 1. HRSL
 for i in range(len(regs)):
     if raw[i] is None and h['cov'][i] >= 0.5:

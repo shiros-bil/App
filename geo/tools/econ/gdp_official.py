@@ -19,6 +19,7 @@ for r in csv.DictReader(open('../itihas/database/rbi_handbook/vintages_long_rbi.
     if r['fiscal_year'] == '2020-21' and r['prices'] == 'current' and r['series'] == 'gsdp' and r['base_year'] == '2011-12' and r['value_rs_crore']:
         k = r['state_code']
         if k not in best or r['release_date'] > best[k]['release_date']: best[k] = r
+OFF_WD = set()
 OFF = {('India', IN_MAP[k]): float(r['value_rs_crore']) for k, r in best.items() if k in IN_MAP}
 
 # From memory (official 2020 figures as published by the national offices; not verifiable from this
@@ -108,6 +109,23 @@ MEM.update({
 })
 for nat, t in MEM.items():
     for r, x in t.items(): OFF[(nat, r)] = x
+
+# Wikidata: nominal GDP with point in time 2020 (else 2019 / 2021) where it carries one; it replaces the
+# figure from memory (a check against it: China matches to the unit, Canada within ~4 %). Only values in
+# the country's usual currency and of a plausible size (Wikidata has a few misplaced decimals).
+try:
+    _wg = json.load(open('wd2020.json'))['gdp']
+except Exception:
+    _wg = {}
+_units = collections.defaultdict(collections.Counter)
+for k, (amt, unit, y) in _wg.items(): _units[n[regs[int(k)][0]['k']]['e']][unit] += 1
+for k, (amt, unit, y) in _wg.items():
+    i = int(k); nat = n[regs[i][0]['k']]['e']
+    if unit != _units[nat].most_common(1)[0][0] or amt < 1e8: continue
+    mem = MEM.get(nat, {}).get(v['names'][i])
+    if mem and not (0.5 < amt / 1e9 / mem < 2): continue
+    OFF[(nat, v['names'][i])] = amt / 1e9
+    if not mem and nat not in MEM: OFF_WD.add(nat)
 
 # the two regions called 'Вашингтон': the smaller one is the District of Columbia
 _wa = [i for i, (p, _) in enumerate(regs) if n[p['k']]['e'] == 'United States of America' and v['names'][i] == 'Вашингтон']
