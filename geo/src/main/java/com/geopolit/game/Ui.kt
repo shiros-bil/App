@@ -127,9 +127,9 @@ class Ui(val ctx: Context) {
         while (i < views.size) {
             val r = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
             for (k in 0 until cols) {
-                if (k > 0) r.addView(space(gap, 1))
+                // every child MATCH_PARENT (a fixed-height spacer would make the row only that tall)
                 val v = if (i + k < views.size) views[i + k] else View(ctx)
-                r.addView(v, LinearLayout.LayoutParams(0, -1, 1f))
+                r.addView(v, LinearLayout.LayoutParams(0, -1, 1f).apply { if (k > 0) leftMargin = dp(gap) })
             }
             c.addView(r, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) topMargin = dp(gap) })
             i += cols
