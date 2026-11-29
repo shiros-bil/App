@@ -670,6 +670,7 @@ impl App {
                 let sh = if rc > 0 { cells as f64 / rc as f64 } else { 0.0 };
                 let tag = match zz {
                     Some(z) if z.k == 'o' => format!("Оккупационная зона: {} в «{}»", s.nm(z.o), s.rn[iu]),
+                    Some(z) if z.k == 'b' => format!("Буферная зона: демилитаризована, проход войск запрещён («{}»)", s.rn[iu]),
                     Some(z) => format!("{} · {}", z.n, s.nm(z.o)),
                     None => format!("Под контролем {}: {}", s.nm(own), s.rn[iu]),
                 };
@@ -709,6 +710,19 @@ impl App {
             let war = s.g.war.contains(&o);
             let ally = s.g.allies.contains(&o);
             let m = &s.g.nat[me as usize];
+            if s.is_pup_of(o, me) {
+                // our puppet: no war, sanctions or coups; it can be annexed or released
+                let c = s.pup_annex_cost(o);
+                rows.push(json!(["Статус", format!("Марионетка {}", s.nm(me))]));
+                rows.push(json!(["Дань в месяц", format!("${}", fmt(s.gross_daily(o) * 30.0 * crate::sim::PUP_TRIBUTE))]));
+                bt.push(App::btn("Аннексировать", &format!("${}", fmt(c)), "r", m.money >= c, "pupannex", o as i64, 0, "crown"));
+                bt.push(App::btn("Освободить", "", "", true, "pupfree", o as i64, 0, "handshake"));
+                bt.push(App::btn("Страна", "", "", true, "zoomnat", o as i64, 0, "map"));
+                return json!({"type":"region","title":s.nm(o),"flag":self.flag(o),"tag":format!("{} · марионетка", s.rn[iu]),"rows":rows,"buttons":bt});
+            }
+            if let Some(&ov) = s.g.pup.get(&o) {
+                rows.push(json!(["Сюзерен", s.nm(ov)]));
+            }
             if war {
                 bt.push(App::btn("Мирная конференция", "", "", true, "peace", o as i64, 0, "bird"));
             } else {
@@ -769,6 +783,20 @@ impl App {
             v.push(json!({"x":x,"title":title,"since":since,"red":side(ra),"blue":side(ba),"red_share":red_share,"me_red":agg_me}));
         }
         json!({"wars":v}).to_string()
+    }
+    // income breakdown for the player: own economy, army upkeep, payments to / from others
+    pub fn inc_json(&self) -> String {
+        let s = &self.s;
+        let p = s.g.player;
+        let n = &s.g.nat[p as usize];
+        let gross = s.gross_daily(p) * 30.0;
+        let upkeep = n.army * 0.000015 * 30.0;
+        let mut rows = vec![json!(["Экономика", format!("+${}", fmt(gross)), 1]), json!(["Содержание армии", format!("−${}", fmt(upkeep)), -1])];
+        for (l, v) in s.transfers(p) {
+            rows.push(json!([l, if v >= 0.0 { format!("+${}", fmt(v)) } else { format!("−${}", fmt(-v)) }, if v >= 0.0 { 1 } else { -1 }]));
+        }
+        let tot = s.daily_inc(p) * 30.0;
+        json!({"rows":rows,"total":if tot >= 0.0 { format!("+${}/мес", fmt(tot)) } else { format!("−${}/мес", fmt(-tot)) },"neg":tot < 0.0}).to_string()
     }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);
@@ -851,9 +879,9 @@ impl App {
             "speed" => self.s.speed = a.clamp(0, 4) as usize,
             "pause" => self.paused = a != 0,
             "act" => self.s.act("rec", 0),
-            "inv" | "tech" | "war" | "ally" | "trade" | "sanc" | "spy" => {
+            "inv" | "tech" | "war" | "ally" | "trade" | "sanc" | "spy" | "pupannex" | "pupfree" => {
                 self.s.act(c, a);
-                if c == "war" {
+                if c == "war" || c == "pupannex" {
                     self.own_seen = 0;
                 }
             }
@@ -910,8 +938,19 @@ impl App {
                 }
             }
             "pcall" => self.s.pc_all(a != 0),
-            "pcitem" => self.s.pc_item(if a == 0 { "new" } else { "add" }, sarg, b),
-            "pcdel" => self.s.pc_del(a as usize),
+            "pcitem" => self.s.pc_item(match a { 0 => "new", 2 => "buf", _ => "add" }, sarg, b),
+            "pcdel" => {
+                if a == -1 {
+                    self.s.pc_puppet(false);
+                } else if a == -2 {
+                    self.s.pc_rep(0, 6);
+                } else if a >= 0 {
+                    self.s.pc_del(a as usize);
+                }
+            }
+            "pcpup" => self.s.pc_puppet(a != 0),
+            "pcrep" => self.s.pc_rep(a, b),
+            "incinfo" => return self.inc_json(),
             "pcsign" => {
                 self.s.pc_sign();
                 self.own_seen = 0;
@@ -1245,12 +1284,12 @@ impl App {
             let mut inf = vec![0u32; TW * zh * 4];
             for (i, z) in self.s.g.zones.iter().enumerate() {
                 let nd = &self.w.nations[z.o as usize];
-                let c = nat_color(z.o as usize, &nd.iso, &nd.e);
+                let c = if z.k == 'b' { [196u8, 202, 214] } else { nat_color(z.o as usize, &nd.iso, &nd.e) };
                 let q = 4 * (i + 1);
                 inf[q] = z.r;
                 inf[q + 1] = (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
                 inf[q + 2] = z.o as u32;
-                inf[q + 3] = z.g | if z.k == 'o' { 0x80000000 } else { 0 };
+                inf[q + 3] = z.g | if z.k == 'o' || z.k == 'b' { 0x80000000 } else { 0 };
             }
             unsafe { r.upload_zones(&self.zt.zid, &self.zt.ff, self.zt.dirty, self.zt.full, &inf, zh) };
             r.zon = self.s.g.zones.iter().any(|z| z.c > 0);

@@ -187,7 +187,7 @@ class MainActivity : Activity() {
             try { setImageBitmap(assets.open("army.png").use { BitmapFactory.decodeStream(it) }) } catch (_: Throwable) {}
             layoutParams = LinearLayout.LayoutParams(u.dp(24), u.dp(17))
         }
-        moneyChip = u.chip(u.icon("coins", C.GOLD, 16), moneyT, incT)
+        moneyChip = u.chip(u.icon("coins", C.GOLD, 16), moneyT, incT).apply { contentDescription = "income"; setOnClickListener { showIncome() } }
         hud = u.row(meChip, moneyChip, u.chip(u.icon("users", C.GOLD, 16), popT), u.chip(army, armyT), gap = 4)
         hud.visibility = View.GONE
         root.addView(hud, u.lp(-2, -2, Gravity.START or Gravity.TOP, 8, 8, 0, 0))
@@ -226,7 +226,6 @@ class MainActivity : Activity() {
             visibility = View.GONE
             setOnClickListener { showWars() }
         }
-        root.clipChildren = false
         flame.pivotY = u.dp(18).toFloat()
         flame.pivotX = u.dp(10).toFloat()
         fireAnim = ValueAnimator.ofFloat(0f, 1000f).apply {
@@ -246,7 +245,7 @@ class MainActivity : Activity() {
                 flame.setColorFilter(Color.rgb(255, (140 + 90 * heat).toInt(), (40 + 50 * heat).toInt()))
                 val pulse = 0.5f + 0.5f * g
                 glow.alpha = 0.55f + 0.35f * pulse
-                glow.scaleX = 0.95f + 0.1f * pulse; glow.scaleY = glow.scaleX
+                glow.scaleX = 0.9f + 0.1f * pulse; glow.scaleY = glow.scaleX
                 coreBg.setStroke(u.dp(1), Color.argb((120 + 110 * pulse).toInt(), 255, (120 + 80 * heat).toInt(), 50))
             }
             start()
@@ -692,6 +691,39 @@ class MainActivity : Activity() {
         val sc = ScrollView(this).apply { addView(c) }
         modal(sc)
     }
+    // income breakdown: own economy, army upkeep, reparations and tribute paid / received
+    private fun showIncome() {
+        val j = try { JSONObject(Native.cmd("incinfo", 0, 0, "")) } catch (_: Throwable) { return }
+        val wdt = minOf(u.dp(420), resources.displayMetrics.widthPixels - u.dp(72))
+        val c = u.col()
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(u.icon("coins", C.GOLD, 20))
+        head.addView(u.space(8, 1))
+        head.addView(u.text("Доход в месяц", 16.5f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(FrameLayout(this).apply {
+            addView(u.icon("x", C.MUT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
+            background = u.bg(Color.argb(22, 255, 255, 255), 18f, Color.TRANSPARENT)
+            contentDescription = "close"
+            setOnClickListener { closeModal() }
+        }, LinearLayout.LayoutParams(u.dp(34), u.dp(34)))
+        c.addView(head, LinearLayout.LayoutParams(wdt, -2))
+        c.addView(u.space(1, 12))
+        val rows = j.optJSONArray("rows") ?: JSONArray()
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8)) }
+            if (i % 2 == 0) line.background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
+            line.addView(u.text(r.optString(0), 13f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
+            line.addView(u.text(r.optString(1), 13f, if (r.optInt(2) >= 0) C.GOOD else C.BAD, true))
+            c.addView(line, LinearLayout.LayoutParams(wdt, -2))
+        }
+        c.addView(View(this).apply { setBackgroundColor(Color.argb(30, 255, 255, 255)) }, LinearLayout.LayoutParams(wdt, u.dp(1)).apply { setMargins(0, u.dp(8), 0, u.dp(8)) })
+        val tot = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(u.dp(10), 0, u.dp(10), 0) }
+        tot.addView(u.text("Итого", 14f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+        tot.addView(u.text(j.optString("total"), 14f, if (j.optBoolean("neg")) C.BAD else C.GOOD, true))
+        c.addView(tot, LinearLayout.LayoutParams(wdt, -2))
+        modal(ScrollView(this).apply { addView(c) })
+    }
     private fun gameOver(win: Boolean) {
         saveFile.delete()
         Native.cmd("speed", 0, 0, "")
@@ -723,6 +755,12 @@ class MainActivity : Activity() {
     private var pcRegs = JSONArray()
     private var pcInfo: TextView? = null
     private var pcItems: LinearLayout? = null
+    private var pcPupBtn: LinearLayout? = null
+    private var pcPupT: TextView? = null
+    private var pcRepAmt: SeekBar? = null
+    private var pcRepMon: SeekBar? = null
+    private var pcRepT: TextView? = null
+    private var pcRepTouch = false
     private var pcTools = HashMap<String, View>()
 
     private fun showPc(pc: JSONObject) {
@@ -742,6 +780,15 @@ class MainActivity : Activity() {
             pcSpinner?.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, names) {
                 override fun getView(p: Int, cv: View?, parent: ViewGroup): View = (super.getView(p, cv, parent) as TextView).apply { setTextColor(C.TXT) }
             }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
+        val pup = pc.optBoolean("puppet")
+        pcPupBtn?.tag = pup
+        pcPupT?.text = if (pup) "Марионетка: да" else "Сделать марионеткой"
+        pcPupBtn?.background = if (pup) u.bg(Color.argb(60, 242, 193, 78), 10f, Color.argb(160, 242, 193, 78)) else u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
+        pcRepT?.text = pc.optString("rep_text")
+        if (!pcRepTouch) {
+            pcRepAmt?.progress = pc.optInt("rep_step")
+            pcRepMon?.progress = (pc.optInt("rep_n", 6) - 1).coerceIn(0, 23)
         }
         val items = pc.optJSONArray("items") ?: JSONArray()
         pcItems?.removeAllViews()
@@ -820,6 +867,33 @@ class MainActivity : Activity() {
             val r = if (pos >= 0 && pos < pcRegs.length()) pcRegs.getJSONArray(pos).getLong(0) else -1L
             Native.cmd("pcitem", 1, r, ""); refreshUi()
         }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(6), 0, 0) })
+        ss.addView(u.button("Буферная зона", "shield") { Native.cmd("pcitem", 2, -1, ""); refreshUi() }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(6), 0, 0) })
+        ss.addView(u.text("Буферная зона остаётся за противником, но войска туда входить не могут. Новая война с ним её отменяет.", 10.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(5), u.dp(2), 0) })
+        // puppet
+        val ps = section("марионетка")
+        pcPupT = u.text("Сделать марионеткой", 13.5f, C.TXT, true)
+        pcPupBtn = u.row(u.icon("crown", C.GOLD, 16), pcPupT!!, gap = 8).apply {
+            gravity = Gravity.CENTER; setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(9))
+            background = u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
+            setOnClickListener { Native.cmd("pcpup", if (tag == true) 0 else 1, 0, ""); refreshUi() }
+        }
+        ps.addView(pcPupBtn, LinearLayout.LayoutParams(-1, -2))
+        ps.addView(u.text("Остаток страны станет вашей марионеткой: союзник, платит дань 20% дохода, войну ей объявить нельзя.", 10.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(5), u.dp(2), 0) })
+        // reparations
+        val rp = section("репарации")
+        pcRepT = u.text("", 12.5f, C.TXT, true)
+        rp.addView(pcRepT)
+        fun repBar(max: Int): SeekBar = SeekBar(this).apply {
+            this.max = max
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) { if (f) Native.cmd("pcrep", (pcRepAmt?.progress ?: 0).toLong(), ((pcRepMon?.progress ?: 5) + 1).toLong(), ""); if (f) requestRefresh() }
+                override fun onStartTrackingTouch(sb: SeekBar?) { pcRepTouch = true }
+                override fun onStopTrackingTouch(sb: SeekBar?) { pcRepTouch = false; refreshUi() }
+            })
+        }
+        pcRepAmt = repBar(10); pcRepMon = repBar(23)
+        rp.addView(u.row(u.text("Сумма", 12f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(u.dp(52), -2) }, pcRepAmt!!.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4).apply { setPadding(0, u.dp(6), 0, 0) })
+        rp.addView(u.row(u.text("Срок", 12f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(u.dp(52), -2) }, pcRepMon!!.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4))
         pcItems = u.col()
         section("условия договора").addView(pcItems)
         side.addView(u.row(u.icon("pen-line", C.TXT, 18), u.text("Подписать мир", 14.5f, C.TXT, true), gap = 8).apply {

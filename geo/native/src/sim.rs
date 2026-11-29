@@ -100,6 +100,18 @@ pub struct Front {
     pub cv_s: i64,
 }
 
+// reparations: `from` pays `to` the sum `m` every month for `n` more months
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Rep {
+    pub from: u16,
+    pub to: u16,
+    pub m: f64,
+    pub n: i64,
+}
+
+// a puppet pays its overlord this share of its own income
+pub const PUP_TRIBUTE: f64 = 0.2;
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Game {
     pub player: u16,
@@ -143,6 +155,12 @@ pub struct Game {
     // day each of the player's wars began
     #[serde(default)]
     pub war_t: HashMap<u16, i64>,
+    // puppets: puppet -> overlord
+    #[serde(default)]
+    pub pup: HashMap<u16, u16>,
+    // reparations being paid
+    #[serde(default)]
+    pub reps: Vec<Rep>,
     #[serde(default)]
     pub ctl: Vec<u32>,
 }
@@ -436,9 +454,41 @@ impl Sim {
     pub fn nations(&self) -> Vec<u16> {
         (0..self.ter.len()).filter(|&o| !self.ter[o].is_empty()).map(|o| o as u16).collect()
     }
-    pub fn daily_inc(&self, o: u16) -> f64 {
+    // own earnings per day (economy minus army upkeep), before payments to / from other nations
+    pub fn base_daily(&self, o: u16) -> f64 {
         let n = &self.g.nat[o as usize];
         self.income(o) * 0.0009 * (n.stab / 100.0 + 0.3) - n.army * 0.000015
+    }
+    // economy part only (what tribute and reparation limits are based on)
+    pub fn gross_daily(&self, o: u16) -> f64 {
+        let n = &self.g.nat[o as usize];
+        (self.income(o) * 0.0009 * (n.stab / 100.0 + 0.3)).max(0.0)
+    }
+    // monthly payments of a nation: (label, +received / -paid)
+    pub fn transfers(&self, o: u16) -> Vec<(String, f64)> {
+        let mut v = Vec::new();
+        for r in &self.g.reps {
+            if r.from == o {
+                v.push((format!("Репарации → {} ({} мес.)", self.nm(r.to), r.n), -r.m));
+            } else if r.to == o {
+                v.push((format!("Репарации ← {} ({} мес.)", self.nm(r.from), r.n), r.m));
+            }
+        }
+        if let Some(&ov) = self.g.pup.get(&o) {
+            v.push((format!("Дань сюзерену: {}", self.nm(ov)), -self.gross_daily(o) * 30.0 * PUP_TRIBUTE));
+        }
+        for (&p, &ov) in &self.g.pup {
+            if ov == o && !self.terr(p).is_empty() {
+                v.push((format!("Дань марионетки: {}", self.nm(p)), self.gross_daily(p) * 30.0 * PUP_TRIBUTE));
+            }
+        }
+        v
+    }
+    pub fn daily_inc(&self, o: u16) -> f64 {
+        self.base_daily(o) + self.transfers(o).iter().map(|t| t.1).sum::<f64>() / 30.0
+    }
+    pub fn is_pup_of(&self, p: u16, ov: u16) -> bool {
+        self.g.pup.get(&p) == Some(&ov)
     }
     pub fn at_war(&self, a: u16, b: u16) -> bool {
         let p = self.g.player;
@@ -631,6 +681,25 @@ impl Sim {
                 n.army *= 1.0004;
             }
         }
+        if self.g.day % 30 == 0 && !self.g.reps.is_empty() {
+            for r in self.g.reps.iter_mut() {
+                r.n -= 1;
+            }
+            let done: Vec<Rep> = self.g.reps.iter().filter(|r| r.n <= 0).cloned().collect();
+            self.g.reps.retain(|r| r.n > 0);
+            for r in done {
+                if r.from == me || r.to == me {
+                    let s = format!("Репарации {} → {} выплачены полностью.", self.nm(r.from), self.nm(r.to));
+                    self.add_log(s.clone());
+                    self.toast(s);
+                }
+            }
+        }
+        // puppets that lost all their land are no longer puppets
+        let gone: Vec<u16> = self.g.pup.keys().copied().filter(|&p| self.terr(p).is_empty()).collect();
+        for p in gone {
+            self.g.pup.remove(&p);
+        }
         if self.g.day % 30 == 0 {
             for r in 0..self.w.nreg() {
                 let gr = self.w.nations[self.w.regions[r].nat as usize].g;
@@ -729,7 +798,25 @@ impl Sim {
             }
             "war" => {
                 let x = x as u16;
+                if self.is_pup_of(x, me) || self.g.war.contains(&x) {
+                    return;
+                }
                 self.g.war.push(x);
+                // demilitarised buffer zones with this nation stop existing: the war breaks the treaty
+                let mut broke = false;
+                for i in 0..self.ctl.len() {
+                    let z = self.ctl[i];
+                    if z != 0 && self.g.zones[z as usize - 1].k == 'b' && self.g.zones[z as usize - 1].o == x {
+                        self.set_cell(i, 0);
+                        broke = true;
+                    }
+                }
+                if broke {
+                    self.g.nat[me as usize].stab -= 3.0;
+                    let s = format!("Буферная зона с {} нарушена.", self.nm(x));
+                    self.add_log(s);
+                    self.zone_full = true;
+                }
                 if !self.g.war_me.contains(&x) {
                     self.g.war_me.push(x);
                 }
@@ -768,6 +855,9 @@ impl Sim {
             }
             "sanc" => {
                 let x = x as u16;
+                if self.is_pup_of(x, me) {
+                    return;
+                }
                 let n = &mut self.g.nat[x as usize];
                 n.money *= 0.85;
                 n.stab -= 5.0;
@@ -798,14 +888,54 @@ impl Sim {
                     self.toast(s);
                 }
             }
+            // release a puppet: it stays an ally but is independent again
+            "pupfree" => {
+                let x = x as u16;
+                if self.is_pup_of(x, me) {
+                    self.g.pup.remove(&x);
+                    let s = format!("{} получает независимость.", self.nm(x));
+                    self.add_log(s.clone());
+                    self.toast(s);
+                }
+            }
+            // annex a puppet outright (costs money)
+            "pupannex" => {
+                let x = x as u16;
+                if self.is_pup_of(x, me) {
+                    let c = self.pup_annex_cost(x);
+                    if self.g.nat[me as usize].money < c {
+                        self.toast("Недостаточно средств");
+                        return;
+                    }
+                    self.g.nat[me as usize].money -= c;
+                    for r in self.terr(x).clone() {
+                        self.occ_clear_region(r);
+                        self.g.owner[r as usize] = me;
+                    }
+                    self.g.pup.remove(&x);
+                    self.g.allies.retain(|&a| a != x);
+                    self.g.reps.retain(|r| r.from != x && r.to != x);
+                    self.recalc();
+                    self.zone_full = true;
+                    self.own_ver += 1;
+                    let s = format!("{} аннексирована.", self.nm(x));
+                    self.add_log(s.clone());
+                    self.toast(s);
+                }
+            }
             _ => {}
         }
         self.dirty_ui = true;
     }
+    pub fn pup_annex_cost(&self, x: u16) -> f64 {
+        self.gross_daily(x) * 30.0 * 6.0 + 10.0
+    }
 
     pub fn rel_str(&self, o: u16) -> &'static str {
         let r = self.g.rel.get(&o).copied().unwrap_or(0.0);
-        if self.g.allies.contains(&o) {
+        if self.is_pup_of(o, self.g.player) {
+            "Марионетка"
+        } else if self.g.allies.contains(&o) {
             "Союзник"
         } else if self.g.war.contains(&o) {
             "Война"
@@ -856,6 +986,12 @@ impl Sim {
             e[3] = e[3].max(cj);
         }
     }
+    // cell inside a demilitarised buffer zone (no troops may enter, nobody captures it)
+    #[inline]
+    pub fn is_buf(&self, i: usize) -> bool {
+        let z = self.ctl[i];
+        z != 0 && self.g.zones[z as usize - 1].k == 'b'
+    }
     pub fn zone_for(&mut self, r: u32, o: u16) -> u16 {
         if let Some(&id) = self.zk.get(&(r, o)) {
             return id;
@@ -876,7 +1012,7 @@ impl Sim {
         let r = rg as u32 - 1;
         let own = self.g.owner[r as usize];
         let c = self.ctrl_of(i);
-        if c == me {
+        if c == me || self.is_buf(i) {
             return false;
         }
         if own == me {

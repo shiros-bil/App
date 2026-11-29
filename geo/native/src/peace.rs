@@ -30,6 +30,10 @@ pub struct Peace {
     pub hi_ver: u64,
     pub cam: [f32; 3], // x, y, k (screen = map*k + xy)
     pub cam_init: bool,
+    // treaty terms besides land: make the enemy a puppet; reparations (monthly share step 0..10 of the cap, months)
+    pub puppet: bool,
+    pub rep_step: i64,
+    pub rep_n: i64,
 }
 
 pub const ADJ: &[(&str, &str)] = &[
@@ -101,8 +105,24 @@ impl Sim {
         for &i in &av {
             avs[i as usize] = true;
         }
-        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false });
+        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6 });
         self.dirty_ui = true;
+    }
+    // the most a defeated nation can be made to pay per month: half of its own monthly earnings
+    pub fn rep_cap(&self, x: u16) -> f64 {
+        (self.gross_daily(x) * 30.0 * 0.5).max(1.0)
+    }
+    pub fn pc_rep(&mut self, step: i64, months: i64) {
+        if let Some(pc) = self.pc.as_mut() {
+            pc.rep_step = step.clamp(0, 10);
+            pc.rep_n = months.clamp(1, 24);
+            pc.ver += 0;
+        }
+    }
+    pub fn pc_puppet(&mut self, on: bool) {
+        if let Some(pc) = self.pc.as_mut() {
+            pc.puppet = on;
+        }
     }
     fn pc_set(pc: &mut Peace, i: usize, v: u8) {
         if pc.ps[i] != v {
@@ -224,11 +244,22 @@ impl Sim {
                 let v = (k + 2) as u8;
                 let st = self.pc_stats(&|x| x == v);
                 let c = PCOL[k % PCOL.len()];
-                serde_json::json!({"k":k,"label":format!("{} «{}»", if it.k=="new" {"Новый регион"} else {"К региону"}, it.n),"pop":fmt_n(st.1),"color":format!("#{:02x}{:02x}{:02x}",c[0],c[1],c[2])})
+                serde_json::json!({"k":k,"label":if it.k=="buf" {"Буферная зона (демилитаризована)".to_string()} else {format!("{} «{}»", if it.k=="new" {"Новый регион"} else {"К региону"}, it.n)},"pop":fmt_n(st.1),"color":if it.k=="buf" {"#c8cdd8".to_string()} else {format!("#{:02x}{:02x}{:02x}",c[0],c[1],c[2])}})
             })
             .collect();
+        let mut items = items;
+        let cap = self.rep_cap(pc.x);
+        let rep_m = cap * pc.rep_step as f64 / 10.0;
+        if pc.puppet {
+            items.push(serde_json::json!({"k":-1,"label":format!("{} становится марионеткой", self.nm(pc.x)),"pop":format!("дань {}%", (crate::sim::PUP_TRIBUTE * 100.0) as i64),"color":"#f2c14e"}));
+        }
+        if rep_m > 0.0 {
+            items.push(serde_json::json!({"k":-2,"label":format!("Репарации: ${} за {} мес.", fmt(rep_m * pc.rep_n as f64), pc.rep_n),"pop":format!("${}/мес", fmt(rep_m)),"color":"#3fd07a"}));
+        }
         serde_json::json!({
             "x": pc.x, "me": me, "meName": self.nm(me), "xName": self.nm(pc.x),
+            "puppet": pc.puppet, "rep_step": pc.rep_step, "rep_n": pc.rep_n,
+            "rep_text": if rep_m > 0.0 { format!("${} всего · ${}/мес · {} мес.", fmt(rep_m * pc.rep_n as f64), fmt(rep_m), pc.rep_n) } else { format!("Без репараций (максимум ${}/мес)", fmt(cap)) },
             "meFlag": self.w.nations[me as usize].f, "xFlag": self.w.nations[pc.x as usize].f,
             "info": info, "tool": pc.tool, "br": pc.br,
             "regs": list.iter().map(|&r| serde_json::json!([r, self.rn[r as usize]])).collect::<Vec<_>>(),
@@ -241,7 +272,9 @@ impl Sim {
             self.toast("Сначала выделите территорию кистью");
             return;
         }
-        let n = if kind == "new" {
+        let n = if kind == "buf" {
+            "Буферная зона".to_string()
+        } else if kind == "new" {
             let n = name.trim().to_string();
             if n.is_empty() {
                 self.toast("Введите название региона");
@@ -348,6 +381,7 @@ impl Sim {
         let me = self.g.player;
         let x = pc.x;
         let (mut got, mut _whole) = (0, 0);
+        let mut bufs = 0;
         let mut sel1: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for &i in &pc.av {
             if pc.ps[i as usize] == 1 {
@@ -382,6 +416,18 @@ impl Sim {
                 if pc.ps[i as usize] == v {
                     per.entry(self.w.reg[i as usize] as u32 - 1).or_default().push(i);
                 }
+            }
+            if it.k == "buf" {
+                // demilitarised buffer zone: the land stays the enemy's, but no troops may enter it
+                for (r, cells) in per {
+                    self.g.zones.push(Zone { r, o: x, k: 'b', c: 0, n: it.n.clone(), m: -1, g: 0 });
+                    let zid = self.g.zones.len() as u16;
+                    for i in cells {
+                        self.set_cell(i as usize, zid);
+                    }
+                    bufs += 1;
+                }
+                continue;
             }
             for (r, cells) in per {
                 got += 1;
@@ -422,12 +468,29 @@ impl Sim {
             self.g.socc.remove(&r);
         }
         self.g.war.retain(|&w| w != x);
+        let mut extra: Vec<String> = Vec::new();
+        if pc.puppet && !self.terr(x).is_empty() {
+            self.g.pup.insert(x, me);
+            if !self.g.allies.contains(&x) {
+                self.g.allies.push(x);
+            }
+            self.g.ai_war.retain(|w| w[0] != x && w[1] != x);
+            extra.push("марионетка".into());
+        }
+        let rep_m = self.rep_cap(x) * pc.rep_step as f64 / 10.0;
+        if rep_m > 0.0 && pc.rep_n > 0 {
+            self.g.reps.push(crate::sim::Rep { from: x, to: me, m: rep_m, n: pc.rep_n });
+            extra.push(format!("репарации ${}/мес на {} мес.", fmt(rep_m), pc.rep_n));
+        }
+        if bufs > 0 {
+            extra.push("буферная зона".into());
+        }
         self.g.capit.retain(|&w| w != x);
         self.g.war_me.retain(|&w| w != x);
         self.g.war_t.remove(&x);
         self.socc_clean();
         self.drop_dead_fronts(x);
-        self.g.rel.insert(x, -20.0);
+        self.g.rel.insert(x, if self.is_pup_of(x, me) { 100.0 } else { -20.0 });
         let terr_me: Vec<u32> = self.terr(me).clone();
         for di in 0..self.g.divs.len() {
             let r = self.g.divs[di].r;
@@ -461,7 +524,11 @@ impl Sim {
         } else {
             "территорий"
         };
-        let s = if got > 0 { format!("Мирный договор с {}: присоединено {} {}.", self.nm(x), got, word) } else { format!("Мирный договор с {} (белый мир).", self.nm(x)) };
+        let mut s = if got > 0 { format!("Мирный договор с {}: присоединено {} {}", self.nm(x), got, word) } else if extra.is_empty() { format!("Мирный договор с {} (белый мир)", self.nm(x)) } else { format!("Мирный договор с {}", self.nm(x)) };
+        if !extra.is_empty() {
+            s = format!("{}; {}", s, extra.join(", "));
+        }
+        s.push('.');
         self.add_log(s.clone());
         self.toast(s);
         self.recalc();

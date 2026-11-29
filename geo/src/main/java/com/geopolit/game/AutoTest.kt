@@ -2,6 +2,7 @@ package com.geopolit.game
 
 import android.util.Log
 import android.view.View
+import android.widget.ScrollView
 import android.view.ViewGroup
 import android.widget.TextView
 import org.json.JSONArray
@@ -136,7 +137,12 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             if (!click("Мирная конференция")) { closePanel(); tapNat(mn, 0, "Mongolia (peace)"); click("Мирная конференция") }
             sleep(2500); shot("12_peace")
             click("Выбрать всё"); sleep(1500); shot("13_selected")
+            // treaty terms: puppet and reparations (scroll the side panel to them)
+            click("Сделать марионеткой"); sleep(1500)
+            ui { var v = find(a.window.decorView, "репарации".uppercase()); while (v != null && v !is ScrollView) v = v.parent as? View; (v as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+            sleep(3000); shot("13b_terms")
             click("Подписать мир"); sleep(3000); shot("14_signed")
+            click("income"); sleep(15000); shot("14b_income"); click("close")
             click("menu"); click("Сохранить"); sleep(1000)
             log("DONE fails=$fails")
         } catch (t: Throwable) {

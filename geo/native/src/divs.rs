@@ -71,13 +71,18 @@ impl Sim {
         if self.route_own && self.ctrl_of(k) != self.g.player {
             return false;
         }
+        // demilitarised buffer zones: no troops
+        if self.is_buf(k) {
+            return false;
+        }
         self.ce_ok(a, r as u32 - 1)
     }
     // coarse cell has water (or impassable land) among its fine cells
     fn coarse_wet(&self, a: &mut AStar, ci: usize, cj: usize) -> bool {
         for fj in 0..CGS {
             for fi in 0..CGS {
-                if self.w.reg[(cj * CGS + fj) * GW + ci * CGS + fi] == 0 {
+                let k = (cj * CGS + fj) * GW + ci * CGS + fi;
+                if self.w.reg[k] == 0 || self.is_buf(k) {
                     return true;
                 }
             }
@@ -692,6 +697,16 @@ impl Sim {
                     }
                 }
                 let (nx, ny) = (self.g.divs[di].x, self.g.divs[di].y);
+                // a demilitarised buffer zone stops any march (also routes found over the region graph)
+                if self.is_buf(self.cell_at(nx, ny)) {
+                    let d = &mut self.g.divs[di];
+                    d.x = sx;
+                    d.y = sy;
+                    d.path.clear();
+                    let s = format!("{}: буферная зона, проход запрещён", self.g.divs[di].n);
+                    self.toast(s);
+                    break;
+                }
                 let mut nr = self.region_at(nx, ny);
                 if nr < 0 && q[2] >= 0.0 && self.g.divs[di].path.is_empty() {
                     nr = q[2] as i64;

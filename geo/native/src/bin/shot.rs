@@ -605,6 +605,22 @@ fn main() {
                 now += 2000.0; app.frame(now); now += 800.0; app.frame(now);
             }
             "wars" => eprintln!("{}", app.cmd("wars", 0, 0, "")),
+            "pccmd" => {
+                // any conference command: pccmd <cmd> <a> <b> [s]
+                let r = app.cmd(p[1], p[2].parse().unwrap(), p[3].parse().unwrap(), p.get(4).copied().unwrap_or(""));
+                if r != "{}" { eprintln!("{}", r); }
+            }
+            "pcstate" => {
+                let v: serde_json::Value = serde_json::from_str(&app.s.pc_state_json()).unwrap();
+                eprintln!("items {} | rep {} | puppet {}", v["items"], v["rep_text"], v["puppet"]);
+            }
+            "treaty" => {
+                let me = app.s.g.player;
+                let bufc: usize = (0..app.s.ctl.len()).filter(|&k| app.s.is_buf(k)).count();
+                eprintln!("pup {:?} allies {:?} reps {:?} buffer cells {} war {:?}", app.s.g.pup, app.s.g.allies, app.s.g.reps.iter().map(|r| (r.from, r.to, r.m as i64, r.n)).collect::<Vec<_>>(), bufc, app.s.g.war);
+                eprintln!("transfers me {:?}", app.s.transfers(me));
+                eprintln!("inc {}", app.cmd("incinfo", 0, 0, ""));
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);
