@@ -626,7 +626,7 @@ class MainActivity : Activity() {
             }
             right.addView(u.space(1, 10))
             val x = w.optLong("x")
-            right.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(-1, u.dp(54)))
+            right.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(-1, u.dp(46)))
             body.addView(left, LinearLayout.LayoutParams(0, -2, 1.15f))
             body.addView(u.space(12, 1))
             body.addView(right, LinearLayout.LayoutParams(0, -2, 1f))

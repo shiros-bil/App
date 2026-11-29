@@ -767,7 +767,7 @@ impl App {
             let occ_r = if agg_me { occ_foe } else { occ_me };
             let occ_b = if agg_me { occ_me } else { occ_foe };
             let rows = json!([
-                [format!("{:.0}%", occ_r * 100.0), "Занято земли противника", format!("{:.0}%", occ_b * 100.0)],
+                [format!("{:.0}%", occ_r * 100.0), "Занято земли", format!("{:.0}%", occ_b * 100.0)],
                 [r.0, "Армия", b.0],
                 [r.1, "Дивизии", b.1],
                 [r.2, "Доход в месяц", b.2],
