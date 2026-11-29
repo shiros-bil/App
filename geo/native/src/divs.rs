@@ -7,6 +7,10 @@ pub const CGS: usize = 4;
 pub const CGW: usize = GW / CGS;
 pub const CGH: usize = GH / CGS;
 pub const BASE_KMH: f32 = 4.0;
+// march speed on roads (index = World::road class): none, secondary, primary/trunk, motorway, railway
+pub const ROAD_MULT: [f32; 5] = [1.0, 1.1, 1.2, 1.3, 1.45];
+// extra cost of a road cell per other division already routed over it (so columns spread over parallel roads)
+const CROWD_COST: f32 = 0.05;
 
 pub fn km_dist(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let c = ((90.0 - (ay + by) / 2.0 / MH * 180.0) * std::f32::consts::PI / 180.0).cos();
@@ -26,9 +30,80 @@ pub struct AStar {
     ce_c: Vec<u8>,
     ce_st: Vec<u32>,
     ce_gen: u32,
+    crowd: Vec<u16>,
+    crowd_k: Vec<u32>,
 }
 
 impl Sim {
+    #[inline]
+    pub fn road_c(&self, k: usize) -> u8 {
+        self.w.road.get(k).copied().unwrap_or(0).min(4)
+    }
+    pub fn road_at(&self, x: f32, y: f32) -> u8 {
+        let x = ((x % MW) + MW) % MW;
+        let i = ((x * CGW as f32 / MW) as i32).clamp(0, CGW as i32 - 1) as usize;
+        let j = ((y * CGH as f32 / MH) as i32).clamp(0, CGH as i32 - 1) as usize;
+        self.road_c(j * CGW + i)
+    }
+    // time cost of crossing one coarse cell (1 = open country)
+    #[inline]
+    fn cell_cost(&self, a: &AStar, k: usize) -> f32 {
+        let c = self.road_c(k);
+        let mut v = 1.0 / ROAD_MULT[c as usize];
+        if c > 0 && !a.crowd.is_empty() {
+            v += CROWD_COST * a.crowd[k].min(6) as f32;
+        }
+        v
+    }
+    fn coarse_k(x: f32, y: f32) -> usize {
+        let x = ((x % MW) + MW) % MW;
+        let i = ((x * CGW as f32 / MW) as i32).clamp(0, CGW as i32 - 1) as usize;
+        let j = ((y * CGH as f32 / MH) as i32).clamp(0, CGH as i32 - 1) as usize;
+        j * CGW + i
+    }
+    // travel cost of a straight line (sampled every half coarse cell)
+    fn line_cost(&self, a: &AStar, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+        let (dx, dy) = ((x1 - x0) * CGW as f32 / MW, (y1 - y0) * CGH as f32 / MH);
+        let l = dx.hypot(dy);
+        let n = (l * 2.0).ceil().max(1.0) as i32;
+        let mut c = 0.0;
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32;
+            c += self.cell_cost(a, Sim::coarse_k(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+        }
+        c * l / n as f32
+    }
+    // other divisions' routes load the road cells they use (see CROWD_COST)
+    fn crowd_fill(&self, a: &mut AStar, skip: usize) {
+        if self.w.road.is_empty() {
+            return;
+        }
+        if a.crowd.len() != CGW * CGH {
+            a.crowd = vec![0; CGW * CGH];
+        }
+        for (j, d) in self.g.divs.iter().enumerate() {
+            if j == skip {
+                continue;
+            }
+            let mut last = usize::MAX;
+            for q in &d.path {
+                let k = Sim::coarse_k(q[0], q[1]);
+                if k != last && self.road_c(k) > 0 {
+                    if a.crowd[k] == 0 {
+                        a.crowd_k.push(k as u32);
+                    }
+                    a.crowd[k] = a.crowd[k].saturating_add(1);
+                }
+                last = k;
+            }
+        }
+    }
+    fn crowd_clear(a: &mut AStar) {
+        for &k in &a.crowd_k {
+            a.crowd[k as usize] = 0;
+        }
+        a.crowd_k.clear();
+    }
     pub fn reg_spd(&self, r: u32) -> f32 {
         let a = self.w.rkm[r as usize].max(1.0) / 1000.0;
         (1.25 - 0.12 * a.log10()).clamp(0.55, 1.25)
@@ -39,7 +114,7 @@ impl Sim {
         // crossing a major river: much slower while on the river cell (and next to it)
         let c = self.cell_at(d.x, d.y);
         let ford = if self.w.riv[c] != 0 || self.w.riv[c.saturating_sub(1)] != 0 || self.w.riv[(c + 1).min(GW * GH - 1)] != 0 { 0.3 } else { 1.0 };
-        base * self.reg_spd(d.r) * plan * ford
+        base * self.reg_spd(d.r) * plan * ford * ROAD_MULT[self.road_at(d.x, d.y) as usize]
     }
     pub fn path_km(d: &Div) -> f32 {
         let (mut x, mut y, mut l) = (d.x, d.y, 0.0);
@@ -146,11 +221,30 @@ impl Sim {
         self.astar = a;
         r
     }
+    // route for division `di`: roads of other divisions' routes count as busier
+    pub fn grid_route_div(&mut self, di: usize, sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Vec<[f32; 2]>> {
+        let mut a = std::mem::take(&mut self.astar);
+        self.crowd_fill(&mut a, di);
+        let r = self.grid_route_in(&mut a, sx, sy, tx, ty);
+        Sim::crowd_clear(&mut a);
+        self.astar = a;
+        r
+    }
     fn grid_route_in(&self, a: &mut AStar, sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Vec<[f32; 2]>> {
         self.prep_ce(a);
-        if self.los_ok(a, sx, sy, tx, ty) {
+        let direct = self.los_ok(a, sx, sy, tx, ty);
+        // without road data, or for short hops, a free straight line is the route
+        let short = ((tx - sx) * CGW as f32 / MW).hypot((ty - sy) * CGH as f32 / MH) < 1.5;
+        if direct && (self.w.road.is_empty() || short) {
             return Some(vec![[tx, ty]]);
         }
+        let r = self.grid_astar(a, sx, sy, tx, ty);
+        if r.is_none() && direct {
+            return Some(vec![[tx, ty]]);
+        }
+        r
+    }
+    fn grid_astar(&self, a: &mut AStar, sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Vec<[f32; 2]>> {
         let n = CGW * CGH;
         if a.g.len() != n {
             a.g = vec![0.0; n];
@@ -212,7 +306,9 @@ impl Sim {
         a.g[s0] = 0.0;
         a.pr[s0] = -1;
         a.pi[s0] = si;
-        push!(((ti - si) as f64).hypot((tj - sj) as f64), s0);
+        // cheapest possible cell (railway) keeps the heuristic admissible
+        let hmin = (1.0 / ROAD_MULT[4]) as f64;
+        push!(((ti - si) as f64).hypot((tj - sj) as f64) * hmin, s0);
         let mut it = 0;
         let mut found = false;
         while hn > 0 && it < 400000 {
@@ -307,14 +403,15 @@ impl Sim {
                     }
                     // fording a major river costs extra, so routes prefer fewer crossings
                     let ford = if self.w.riv[(vj as usize * CGS + 2) * GW + x * CGS + 2] != 0 { 2.5 } else { 0.0 };
-                    let ng = g + if di != 0 && dj != 0 { 1.4142 } else { 1.0 } + ford;
+                    let step = if di != 0 && dj != 0 { 1.4142 } else { 1.0 };
+                    let ng = g + step * 0.5 * (self.cell_cost(a, k) + self.cell_cost(a, v)) + ford;
                     let gv = if a.st[v] == gen { a.g[v] } else { 1e30 };
                     if ng < gv {
                         a.st[v] = gen;
                         a.g[v] = ng;
                         a.pr[v] = k as i32;
                         a.pi[v] = vi;
-                        push!(ng as f64 + ((ti - vi) as f64).hypot((tj - vj) as f64), v);
+                        push!(ng as f64 + ((ti - vi) as f64).hypot((tj - vj) as f64) * hmin, v);
                     }
                 }
             }
@@ -342,6 +439,17 @@ impl Sim {
                     }
                 }
             }
+            // on a road cell the waypoint is the road itself (if that spot may be entered)
+            let ck = cj * CGW + ci;
+            if self.road_c(ck) > 0 {
+                let rp = self.w.road_pt[ck];
+                let q = [(a.pi[ku] as f32 + (rp[0] as f32 + 0.5) / 256.0) * MW / CGW as f32, (cj as f32 + (rp[1] as f32 + 0.5) / 256.0) * MH / CGH as f32];
+                let fx = ((q[0] * GW as f32 / MW).floor() as i32).rem_euclid(GW as i32) as usize;
+                let fy = ((q[1] * GH as f32 / MH) as usize).min(GH - 1);
+                if self.pass_k(a, fy * GW + fx) {
+                    best = q;
+                }
+            }
             cells.push(best);
             k = a.pr[ku];
         }
@@ -351,14 +459,32 @@ impl Sim {
         } else {
             cells.push([tx, ty]);
         }
+        // straighten: skip waypoints only where the straight line is free and not slower (roads stay roads)
+        let mut cum = vec![0f32; cells.len() + 1];
+        let (mut px, mut py) = (sx, sy);
+        for (m, c) in cells.iter().enumerate() {
+            cum[m + 1] = cum[m] + self.line_cost(a, px, py, c[0], c[1]);
+            px = c[0];
+            py = c[1];
+        }
         let mut out = Vec::new();
         let (mut cx, mut cy) = (sx, sy);
+        let mut ci0 = 0usize;
         let mut i = 0;
         while i < cells.len() {
-            let mut j = cells.len() - 1;
-            while j > i && !self.los_ok(a, cx, cy, cells[j][0], cells[j][1]) {
+            // waypoints on major roads (primary and up, railways) are never cut: the column follows the road
+            let mut lim = cells.len() - 1;
+            for m in i..cells.len() - 1 {
+                if self.road_at(cells[m][0], cells[m][1]) >= 2 {
+                    lim = m;
+                    break;
+                }
+            }
+            let mut j = lim;
+            while j > i && !(self.los_ok(a, cx, cy, cells[j][0], cells[j][1]) && self.line_cost(a, cx, cy, cells[j][0], cells[j][1]) <= (cum[j + 1] - cum[ci0]) * 1.001 + 1e-4) {
                 j -= 1;
             }
+            ci0 = j + 1;
             out.push(cells[j]);
             cx = cells[j][0];
             cy = cells[j][1];
@@ -447,7 +573,8 @@ impl Sim {
         let src = p.clone();
         for i in 1..p.len() - 1 {
             let f = (cum[i].min(tot - cum[i]) / ramp).min(1.0);
-            if f <= 0.0 {
+            // on roads the column keeps to the road (parallel roads spread them instead, see CROWD_COST)
+            if f <= 0.0 || self.road_at(src[i][0], src[i][1]) > 0 {
                 continue;
             }
             let (a, b) = (src[i - 1], src[i + 1]);
@@ -500,7 +627,7 @@ impl Sim {
             }
             return false;
         }
-        let mut gp = self.grid_route(dx, dy, tx, ty);
+        let mut gp = self.grid_route_div(di, dx, dy, tx, ty);
         if let Some(g) = &gp {
             if g.is_empty() {
                 gp = Some(vec![[tx, ty]]);

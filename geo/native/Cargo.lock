@@ -170,6 +170,7 @@ dependencies = [
  "jni",
  "khronos-egl",
  "libloading",
+ "miniz_oxide 0.8.9",
  "png",
  "serde",
  "serde_json",

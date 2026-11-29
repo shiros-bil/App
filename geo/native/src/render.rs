@@ -63,11 +63,13 @@ pub struct Renderer {
     pub z_alloc: bool,
     pub anx: Vec<Option<GLine>>,
     pub pc_t: Option<glow::Texture>,
+    // close-zoom roads/houses (created on first use)
+    pub det: Option<crate::detail_gl::DetGl>,
     pub pc_dim: [usize; 2],
     pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
 }
 
-const HDR: &str = "#version 300 es\nprecision highp float;precision highp int;\nuniform vec2 uRes;uniform float uK;uniform vec2 uOff;\nvec4 toClip(vec2 s){vec2 c=s/uRes*2.0-1.0;return vec4(c.x,-c.y,0.,1.);}\nivec2 rid(int i){return ivec2(i%4096,i/4096);}\n";
+const HDR: &str = "#version 300 es\nprecision highp float;precision highp int;\nuniform vec2 uRes;uniform float uK;uniform vec2 uOff;uniform vec2 uCen;\nvec4 toClip(vec2 s){vec2 c=s/uRes*2.0-1.0;return vec4(c.x,-c.y,0.,1.);}\nivec2 rid(int i){return ivec2(i%4096,i/4096);}\n";
 
 fn zlk() -> String {
     let (sx, sy) = (GW as f32 / 2000.0, GH as f32 / 1000.0);
@@ -92,7 +94,7 @@ unsafe fn shader(gl: &glow::Context, t: u32, src: &str) -> Result<glow::Shader, 
     }
     Ok(s)
 }
-unsafe fn prog(gl: &glow::Context, vs: &str, fs: &str) -> Result<Prog, String> {
+pub(crate) unsafe fn prog(gl: &glow::Context, vs: &str, fs: &str) -> Result<Prog, String> {
     let p = gl.create_program()?;
     let a = shader(gl, glow::VERTEX_SHADER, vs)?;
     let b = shader(gl, glow::FRAGMENT_SHADER, fs)?;
@@ -125,7 +127,7 @@ unsafe fn tex(gl: &glow::Context, filter: i32) -> glow::Texture {
     t
 }
 
-fn f32s(v: &[f32]) -> &[u8] {
+pub(crate) fn f32s(v: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) }
 }
 fn u32s(v: &[u32]) -> &[u8] {
@@ -191,17 +193,17 @@ impl Renderer {
         let (sx, sy) = (GW as f32 / 2000.0, GH as f32 / 1000.0);
         let fill = prog(
             &gl,
-            &format!("{HDR}layout(location=0) in vec2 aP;layout(location=1) in float aR;\nuniform sampler2D uCol;out vec4 vC;out vec2 vM;flat out int vR;\nvoid main(){{gl_Position=toClip(aP*uK+uOff);vR=int(aR+.5);vC=texelFetch(uCol,rid(vR),0);vM=aP;}}"),
+            &format!("{HDR}layout(location=0) in vec2 aP;layout(location=1) in float aR;\nuniform sampler2D uCol;out vec4 vC;out vec2 vM;flat out int vR;\nvoid main(){{gl_Position=toClip((aP-uCen)*uK+uOff);vR=int(aR+.5);vC=texelFetch(uCol,rid(vR),0);vM=aP;}}"),
             &format!(
-                "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform int uZon;uniform vec4 uGray;uniform ivec2 uPx;\n\
+                "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform vec2 uCen;uniform float uPh;uniform int uZon;uniform vec4 uGray;uniform ivec2 uPx;\n\
 uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;out vec4 o;\n\
 void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
   if(uZon==1){{ivec2 ci=ivec2(clamp(vM*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));uvec4 inf=uvec4(0u);bool ok=false;\n\
     for(int k=0;k<9;k++){{ivec2 o=ivec2(k%3-1,k/3-1);if(k==0)o=ivec2(0);else if(k==4)o=ivec2(-1);\n\
       uint z=texelFetch(uZid,clamp(ci+o,ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==vR){{inf=f;ok=true;break;}}}}}}\n\
     if(ok&&texture(uZf,vM/vec2(2000.,1000.)).r>.5){{zoned=int(inf.b)==uPx.x||int(inf.b)==uPx.y;uint g=inf.g;vec3 zc=vec3(float((g>>16)&255u),float((g>>8)&255u),float(g&255u))/255.;\n\
-      if(inf.a>=2147483648u&&mod((vM.x+vM.y)*uK,18.)<7.)c=mix(c,zc,.4);else c=zc;}}}}\n\
-  if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y)*uK,18.)<7.)c=c*.62;\n\
+      if(inf.a>=2147483648u&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=mix(c,zc,.4);else c=zc;}}}}\n\
+  if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=c*.62;\n\
   if(uGray.a>0.&&vC.a<.5&&!zoned)c=uGray.rgb;\n\
   o=vec4(c,uA);}}",
                 gw = GW - 1,
@@ -223,7 +225,7 @@ void main(){{int l=int(aLR.x+.5),r=int(aLR.y+.5);uvec4 ol=texelFetch(uOwn,rid(l)
   if(near){{vMode=1;hw=max(uWC,uWR);col=war?vec4(1.,.27,.27,.85):vec4(0.,0.,0.,.9);}}\n\
   else if(grp){{hw=0.;col=vec4(0.);}}\n\
   else if(same){{hw=uWR;col=vec4(0.,0.,0.,uAR);}}else{{hw=uWC;col=war?vec4(1.,.27,.27,.85):vec4(0.,0.,0.,.9);}}\n\
-  vec2 a=aS.xy*uK+uOff,b=aS.zw*uK+uOff;vec2 d=b-a;float L=length(d);d=L>0.?d/L:vec2(1.,0.);vec2 n=vec2(-d.y,d.x);\n\
+  vec2 a=(aS.xy-uCen)*uK+uOff,b=(aS.zw-uCen)*uK+uOff;vec2 d=b-a;float L=length(d);d=L>0.?d/L:vec2(1.,0.);vec2 n=vec2(-d.y,d.x);\n\
   vec2 p=mix(a,b,aT.x)+d*(aT.x*2.-1.)*hw*.5+n*aT.y*hw;vM=mix(aS.xy,aS.zw,aT.x);\n\
   if(hw<=0.)p=vec2(-9999.);\n\
   gl_Position=toClip(p);vC=col;}}",
@@ -243,17 +245,17 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         )?;
         let img = prog(
             &gl,
-            &format!("{HDR}layout(location=0) in vec2 aP;uniform vec4 uRect;out vec2 vU;\nvoid main(){{vU=aP;gl_Position=toClip((uRect.xy+aP*uRect.zw)*uK+uOff);}}"),
+            &format!("{HDR}layout(location=0) in vec2 aP;uniform vec4 uRect;out vec2 vU;\nvoid main(){{vU=aP;gl_Position=toClip((uRect.xy+aP*uRect.zw-uCen)*uK+uOff);}}"),
             "#version 300 es\nprecision mediump float;in vec2 vU;uniform sampler2D uT;uniform float uA;out vec4 o;void main(){vec4 c=texture(uT,vU);o=vec4(c.rgb,c.a*uA);}",
         )?;
         let wfill = prog(
             &gl,
-            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;uniform float uMax;\nlayout(location=0) in vec2 aP;layout(location=1) in float aR;\nvoid main(){vec2 s=aP*uK+uOff;vec2 c=s/uRes*2.0-1.0;gl_Position=aR>uMax?vec4(2.,2.,2.,1.):vec4(c.x,-c.y,0.,1.);}",
+            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;uniform vec2 uCen;uniform float uMax;\nlayout(location=0) in vec2 aP;layout(location=1) in float aR;\nvoid main(){vec2 s=(aP-uCen)*uK+uOff;vec2 c=s/uRes*2.0-1.0;gl_Position=aR>uMax?vec4(2.,2.,2.,1.):vec4(c.x,-c.y,0.,1.);}",
             "#version 300 es\nprecision mediump float;uniform vec4 uC;out vec4 o;void main(){o=uC;}",
         )?;
         let wline = prog(
             &gl,
-            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;uniform float uMax,uW;\nlayout(location=0) in vec2 aT;layout(location=1) in vec4 aS;layout(location=2) in float aR;\nvoid main(){float hw=uW*max(.35,1.2-aR*.09);vec2 a=aS.xy*uK+uOff,b=aS.zw*uK+uOff;vec2 d=b-a;float L=length(d);d=L>0.?d/L:vec2(1.,0.);vec2 n=vec2(-d.y,d.x);\n  vec2 p=mix(a,b,aT.x)+d*(aT.x*2.-1.)*hw+n*aT.y*hw;vec2 c=p/uRes*2.0-1.0;gl_Position=aR>uMax?vec4(2.,2.,2.,1.):vec4(c.x,-c.y,0.,1.);}",
+            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;uniform vec2 uCen;uniform float uMax,uW;\nlayout(location=0) in vec2 aT;layout(location=1) in vec4 aS;layout(location=2) in float aR;\nvoid main(){float hw=uW*max(.35,1.2-aR*.09);vec2 a=(aS.xy-uCen)*uK+uOff,b=(aS.zw-uCen)*uK+uOff;vec2 d=b-a;float L=length(d);d=L>0.?d/L:vec2(1.,0.);vec2 n=vec2(-d.y,d.x);\n  vec2 p=mix(a,b,aT.x)+d*(aT.x*2.-1.)*hw+n*aT.y*hw;vec2 c=p/uRes*2.0-1.0;gl_Position=aR>uMax?vec4(2.,2.,2.,1.):vec4(c.x,-c.y,0.,1.);}",
             "#version 300 es\nprecision mediump float;uniform vec4 uC;out vec4 o;void main(){o=uC;}",
         )?;
         let ov = prog(
@@ -331,6 +333,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             pc_t: None,
             pc_dim: [0, 0],
             pc_px: [-1, -1],
+            det: None,
         })
     }
 
@@ -516,7 +519,11 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.use_program(Some(p.p));
         gl.uniform_2_f32(p.u("uRes"), v.res[0], v.res[1]);
         gl.uniform_1_f32(p.u("uK"), v.kd);
-        gl.uniform_2_f32(p.u("uOff"), v.off[0], v.off[1]);
+        // geometry is placed relative to the view centre (f64 on the CPU), so it stays steady at the strongest zoom
+        let c = [((v.vx0 + v.vx1) * 0.5) as f32, ((v.vy0 + v.vy1) * 0.5) as f32];
+        gl.uniform_2_f32(p.u("uCen"), c[0], c[1]);
+        gl.uniform_2_f32(p.u("uOff"), (v.off[0] as f64 + c[0] as f64 * v.kd as f64) as f32, (v.off[1] as f64 + c[1] as f64 * v.kd as f64) as f32);
+        gl.uniform_1_f32(p.u("uPh"), ((c[0] as f64 + c[1] as f64) * v.kd as f64).rem_euclid(18.0) as f32);
     }
 
     // full map pass for one world copy

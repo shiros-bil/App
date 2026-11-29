@@ -12,11 +12,14 @@ fn main() {
     let rd = |n: &str| std::fs::read(format!("{}/{}", dir, n)).expect(n);
     let t0 = std::time::Instant::now();
     let (n, l, m, h, w, mr, c) = (rd("nations.json"), rd("world_lo.json"), rd("world_mid.json"), rd("world.json"), rd("water.json"), rd("marine.json"), rd("cities.json"));
-    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c };
+    let rg = std::fs::read(format!("{}/roadgrid.bin", dir)).unwrap_or_default();
+    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg };
     let wd = Arc::new(world::load(&a, &|s| eprintln!("{}", s)));
     eprintln!("load {:?}", t0.elapsed());
     let fonts = vec![std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap(), std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf").unwrap()];
     let mut app = App::new(wd, fonts);
+    app.det = geopolit::detail::Detail::open(&format!("{}/roads.bin", dir), 0, &format!("{}/places.bin", dir), 0);
+    eprintln!("detail {}", app.det.available());
     let (sw, sh) = (1600i32, 800i32);
     app.resize(sw as f32, sh as f32, 2.0);
 
@@ -208,6 +211,75 @@ fn main() {
                 for _ in 0..nn {
                     now += 50.0;
                     app.frame(now);
+                }
+            }
+            "route" => {
+                // route <lon0> <lat0> <lon1> <lat1> <n>: n new divisions at the start ordered to the target
+                let f: Vec<f32> = p[1..5].iter().map(|v| v.parse().unwrap()).collect();
+                let nn: usize = p[5].parse().unwrap();
+                let m = |lon: f32, lat: f32| ((lon + 180.0) / 360.0 * 2000.0, (90.0 - lat) / 180.0 * 1000.0);
+                let (sx, sy) = m(f[0], f[1]);
+                let (tx, ty) = m(f[2], f[3]);
+                let sr = app.s.region_at(sx, sy);
+                let tr = app.s.region_at(tx, ty);
+                eprintln!("regions {} -> {}  road grid {}", sr, tr, app.w.road.len());
+                let mut cells = std::collections::HashMap::new();
+                for _ in 0..nn {
+                    let di = app.s.new_div(sr as u32, Some(sx), Some(sy), true);
+                    let ok = app.s.order_div(di, tx, ty, tr as u32, true);
+                    let d = app.s.g.divs[di].clone();
+                    let (mut on, mut tot, mut px, mut py) = (0.0f32, 0.0f32, sx, sy);
+                    let mut used = std::collections::HashSet::new();
+                    for q in &d.path {
+                        let n = 8;
+                        for i in 0..n {
+                            let t = (i as f32 + 0.5) / n as f32;
+                            let (x, y) = (px + (q[0] - px) * t, py + (q[1] - py) * t);
+                            let l = geopolit::divs::km_dist(px, py, q[0], q[1]) / n as f32;
+                            tot += l;
+                            let rc = app.s.road_at(x, y);
+                            if rc > 0 { on += l; used.insert(((x * 512.0 / 1000.0) as i32, (y * 512.0 / 1000.0) as i32)); }
+                        }
+                        px = q[0];
+                        py = q[1];
+                    }
+                    for c in &used { *cells.entry(*c).or_insert(0) += 1; }
+                    let straight = geopolit::divs::km_dist(sx, sy, tx, ty);
+                    eprintln!("div {} ok {} pts {} km {:.0} (straight {:.0}) on roads {:.0}% eta {:.1} h", d.id, ok, d.path.len(), tot, straight, on / tot.max(1.0) * 100.0, app.s.div_eta(&d));
+                }
+                let shared = cells.values().filter(|&&v| v > 1).count();
+                eprintln!("road cells used {} shared by >1 division {}", cells.len(), shared);
+                app.started = true;
+            }
+            "detbench" => {
+                // decode every tile, report the slowest; then the slowest house sub-tile of the densest tile
+                use geopolit::detail::{Detail, TX, TY};
+                let mut worst = (0.0f64, 0usize, 0usize);
+                let mut tot = 0.0;
+                for t in 0..TX * TY {
+                    let mut d = Detail::open(&format!("{}/roads.bin", dir), 0, &format!("{}/places.bin", dir), 0);
+                    let t0 = std::time::Instant::now();
+                    d.ensure(&[(t, 0.0)], 0.0, 0.0, 1e9);
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    tot += ms;
+                    let n = d.tiles.get(&(t as u32)).and_then(|x| x.roads.as_ref()).map(|r| r.segs.len()).unwrap_or(0);
+                    if ms > worst.0 { worst = (ms, t, n); }
+                }
+                eprintln!("decode all {:.0} ms, worst tile {} {:.1} ms ({} segs)", tot, worst.1, worst.0, worst.2);
+            }
+            "look" => {
+                // look <lon> <lat> <k>: centre the camera there (and load the close-zoom tiles)
+                let (lon, lat, k): (f32, f32, f32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
+                let (x, y) = ((lon + 180.0) / 360.0 * 2000.0, (90.0 - lat) / 180.0 * 1000.0);
+                app.cam.k = k;
+                let kd = app.kk();
+                app.cam.x = sw as f32 / 2.0 - x * kd;
+                app.cam.y = sh as f32 / 2.0 - y * kd;
+                for _ in 0..400 {
+                    now += 16.0;
+                    app.frame(now);
+                    if !app.det_busy { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             }
             "zoom" => {

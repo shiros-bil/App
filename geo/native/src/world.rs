@@ -360,6 +360,10 @@ pub struct World {
     pub sea_ol: Vec<Vec<[f32; 4]>>,
     pub cities: Vec<City>,
     pub riv: Vec<u8>,
+    // OSM roads on the coarse movement grid (CGW x CGH): 0 none, 1 secondary, 2 primary/trunk, 3 motorway,
+    // 4 railway; road_pt is the point of that road nearest to the cell centre (1/256 of a cell)
+    pub road: Vec<u8>,
+    pub road_pt: Vec<[u8; 2]>,
 }
 
 pub const KMU: f32 = 20.04;
@@ -498,6 +502,19 @@ pub struct Assets<'a> {
     pub water: &'a [u8],
     pub marine: &'a [u8],
     pub cities: &'a [u8],
+    pub roadgrid: &'a [u8],
+}
+
+// roadgrid.bin: 'RGD1' u16 w u16 h, zlib(w*h x [class, px, py])
+pub fn parse_roadgrid(b: &[u8]) -> (Vec<u8>, Vec<[u8; 2]>) {
+    let (cw, ch) = (crate::divs::CGW, crate::divs::CGH);
+    if b.len() < 8 || &b[0..4] != b"RGD1" || u16::from_le_bytes([b[4], b[5]]) as usize != cw || u16::from_le_bytes([b[6], b[7]]) as usize != ch {
+        return (vec![], vec![]);
+    }
+    match miniz_oxide::inflate::decompress_to_vec_zlib(&b[8..]) {
+        Ok(d) if d.len() == cw * ch * 3 => (d.chunks(3).map(|c| c[0]).collect(), d.chunks(3).map(|c| [c[1], c[2]]).collect()),
+        _ => (vec![], vec![]),
+    }
 }
 
 pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
@@ -786,7 +803,8 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
             }
         }
     }
-    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv }
+    let (road, road_pt) = parse_roadgrid(a.roadgrid);
+    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv, road, road_pt }
 }
 
 pub fn point_in_rings(rings: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {

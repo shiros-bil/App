@@ -70,7 +70,14 @@ pub struct App {
     pub pf_t0: f64,
     pub clock: fn() -> f64,
     pub anx_seen: u64,
+    // close-zoom OSM layer (roads, railways, settlements, generated houses)
+    pub det: crate::detail::Detail,
+    pub det_busy: bool,
+    pub city_boxes: Vec<[f32; 4]>,
 }
+
+// strongest zoom: about 15 km across a phone screen (OSM roads are simplified to ~50 m)
+pub const MAX_K: f32 = 3000.0;
 
 fn now_ms() -> f64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +97,9 @@ impl App {
             lbl: Labels::new(),
             batch: Batch::new(),
             cam: Cam { x: 0.0, y: 0.0, k: 1.0 },
+            det: crate::detail::Detail::empty(),
+            det_busy: false,
+            city_boxes: Vec::new(),
             sw: 1000.0,
             sh: 500.0,
             dpr: 2.0,
@@ -135,7 +145,7 @@ impl App {
         self.s0() * self.cam.k
     }
     pub fn constrain(&self, mut c: Cam) -> Cam {
-        c.k = c.k.clamp(1.0, 400.0);
+        c.k = c.k.clamp(1.0, MAX_K);
         let ww = MW * self.s0() * c.k;
         let hh = self.sh * c.k;
         let mut x = c.x % ww;
@@ -173,7 +183,7 @@ impl App {
             pc.cam[2] = nk;
             return;
         }
-        let nk = (self.cam.k * f).clamp(1.0, 400.0);
+        let nk = (self.cam.k * f).clamp(1.0, MAX_K);
         let f2 = nk / self.cam.k;
         self.cam.x = fx - (fx - self.cam.x) * f2;
         self.cam.y = fy - (fy - self.cam.y) * f2;
@@ -1532,6 +1542,7 @@ impl App {
         let ww = MW * kd;
         let li = self.lod_for(k);
         let conq = self.started && (0..self.w.nreg()).any(|r| self.s.g.owner[r] != self.w.regions[r].nat);
+        self.det_update();
         {
             let r = self.r.as_ref().unwrap();
             let gl = &r.gl;
@@ -1556,6 +1567,15 @@ impl App {
                     r.draw_map(&v, k, self.dpr, li, conq, false, 0.88);
                 }
             }
+        }
+        let mut c = 0;
+        while self.cam.x + c as f32 * ww < self.sw {
+            let ox = self.cam.x + c as f32 * ww;
+            c += 1;
+            if ox + ww < 0.0 {
+                continue;
+            }
+            self.draw_detail(ox, kd);
         }
         self.batch.clear();
         let mut c = 0;
@@ -1584,7 +1604,7 @@ impl App {
     }
 
     fn m2s(&self, p: [f32; 2], ox: f32, kd: f32) -> [f32; 2] {
-        [p[0] * kd + ox, p[1] * kd + self.cam.y]
+        [(p[0] as f64 * kd as f64 + ox as f64) as f32, (p[1] as f64 * kd as f64 + self.cam.y as f64) as f32]
     }
     fn outline_region(&mut self, r: usize, ox: f32, kd: f32, w: f32, c: Col) {
         let li = self.lod_for(self.cam.k);
@@ -1594,7 +1614,7 @@ impl App {
                 for &ai in ring {
                     let a = crate::topo::arc_index(ai);
                     let f = &self.w.lods[li].arcs[a];
-                    let pts: Vec<[f32; 2]> = f.iter().map(|p| [p[0] * kd + ox, p[1] * kd + self.cam.y]).collect();
+                    let pts: Vec<[f32; 2]> = f.iter().map(|p| [(p[0] as f64 * kd as f64 + ox as f64) as f32, (p[1] as f64 * kd as f64 + self.cam.y as f64) as f32]).collect();
                     for j in 1..pts.len() {
                         if crate::world::World::edge_like(f[j - 1], f[j]) {
                             continue;
@@ -1614,7 +1634,7 @@ impl App {
                 let name = self.w.lakes[i].name.clone();
                 for l in self.w.lakes.iter().filter(|l| l.name == name) {
                     for ring in &l.rings {
-                        let p: Vec<[f32; 2]> = ring.iter().map(|q| [q[0] * kd + ox, q[1] * kd + self.cam.y]).collect();
+                        let p: Vec<[f32; 2]> = ring.iter().map(|q| [(q[0] as f64 * kd as f64 + ox as f64) as f32, (q[1] as f64 * kd as f64 + self.cam.y as f64) as f32]).collect();
                         self.batch.dashed(&p, 2.5 * dpr, rgba(127, 208, 255, 1.0), 6.0 * dpr, 4.0 * dpr);
                     }
                 }
@@ -1622,7 +1642,7 @@ impl App {
                 let name = self.w.rivers[i].name.clone();
                 let lines: Vec<Vec<[f32; 2]>> = self.w.rivers.iter().filter(|v| v.name == name).flat_map(|v| v.lines.clone()).collect();
                 for l in lines {
-                    let p: Vec<[f32; 2]> = l.iter().map(|q| [q[0] * kd + ox, q[1] * kd + self.cam.y]).collect();
+                    let p: Vec<[f32; 2]> = l.iter().map(|q| [(q[0] as f64 * kd as f64 + ox as f64) as f32, (q[1] as f64 * kd as f64 + self.cam.y as f64) as f32]).collect();
                     self.batch.polyline(&p, 4.0 * dpr, rgba(127, 208, 255, 0.9));
                 }
             }
@@ -1631,8 +1651,8 @@ impl App {
             let oi = self.w.seas[self.sel_sea as usize].outline;
             let segs = self.w.sea_ol[oi].clone();
             for s in segs {
-                let a = [s[0] * kd + ox, s[1] * kd + self.cam.y];
-                let b = [s[2] * kd + ox, s[3] * kd + self.cam.y];
+                let a = [(s[0] as f64 * kd as f64 + ox as f64) as f32, (s[1] as f64 * kd as f64 + self.cam.y as f64) as f32];
+                let b = [(s[2] as f64 * kd as f64 + ox as f64) as f32, (s[3] as f64 * kd as f64 + self.cam.y as f64) as f32];
                 self.batch.line(a, b, 2.0 * dpr, rgba(127, 208, 255, 1.0));
             }
         }
@@ -1640,7 +1660,9 @@ impl App {
         if self.started {
 
         }
+        self.city_boxes.clear();
         self.draw_cities(ox, kd);
+        self.draw_places(ox, kd);
         if k >= 1.6 {
             let canals: Vec<Vec<[f32; 2]>> = self.w.rivers.iter().filter(|v| v.canal).map(|v| v.lines[0].clone()).collect();
             for l in canals {
@@ -1766,14 +1788,15 @@ impl App {
             if c.x < vx0 || c.x > vx1 || c.y < vy0 || c.y > vy1 {
                 continue;
             }
-            let x = c.x * kd + ox;
-            let y = c.y * kd + self.cam.y;
+            let x = (c.x as f64 * kd as f64 + ox as f64) as f32;
+            let y = (c.y as f64 * kd as f64 + self.cam.y as f64) as f32;
             let tw = (c.name.chars().count() as f32 * 5.6 + 10.0) * dpr;
             let bx = [x - 6.0 * dpr, y - 7.0 * dpr, x + tw, y + 7.0 * dpr];
             if taken.iter().any(|b| bx[0] < b[2] && bx[2] > b[0] && bx[1] < b[3] && bx[3] > b[1]) {
                 continue;
             }
             taken.push(bx);
+            self.city_boxes.push(bx);
             if cp {
                 self.batch.star([x, y], 6.5 * dpr, rgba(0, 0, 0, 0.6));
                 self.batch.star([x, y], 5.5 * dpr, rgba(242, 193, 78, 1.0));
@@ -1806,7 +1829,7 @@ impl App {
             let ow = (px * 0.06).max(1.2);
             for &(ch, x, y, a, _w) in &l.c {
                 if let Some(g) = self.at.glyph(1, ch, size) {
-                    let (sx, sy) = (x * kd + ox, y * kd + self.cam.y);
+                    let (sx, sy) = ((x as f64 * kd as f64 + ox as f64) as f32, (y as f64 * kd as f64 + self.cam.y as f64) as f32);
                     // centre glyph horizontally at (sx,sy), baseline offset by 0.35*px
                     let hx = g.adv * sc / 2.0;
                     let (cs, sn) = (a.cos(), a.sin());
@@ -1935,15 +1958,15 @@ impl App {
                 continue;
             }
             let ip = ipos(d);
-            let mut p = vec![[ip[0] * kd + ox, ip[1] * kd + self.cam.y]];
+            let mut p = vec![[(ip[0] as f64 * kd as f64 + ox as f64) as f32, (ip[1] as f64 * kd as f64 + self.cam.y as f64) as f32]];
             let st = ((d.path.len() as f32 / (8f32).max((c - a + e - b) * kd / (4.0 * dpr))).floor() as usize).max(1);
             let mut i = st - 1;
             while i < d.path.len() {
-                p.push([d.path[i][0] * kd + ox, d.path[i][1] * kd + self.cam.y]);
+                p.push([(d.path[i][0] as f64 * kd as f64 + ox as f64) as f32, (d.path[i][1] as f64 * kd as f64 + self.cam.y as f64) as f32]);
                 i += st;
             }
             let l = d.path[d.path.len() - 1];
-            p.push([l[0] * kd + ox, l[1] * kd + self.cam.y]);
+            p.push([(l[0] as f64 * kd as f64 + ox as f64) as f32, (l[1] as f64 * kd as f64 + self.cam.y as f64) as f32]);
             paths.push((p, is_s));
         }
         for (p, is_s) in &paths {
@@ -1962,7 +1985,7 @@ impl App {
         let mut sprites: Vec<([f32; 2], bool, f32, u32)> = Vec::new();
         for d in divs {
             let ip = ipos(d);
-            let (x, y) = (ip[0] * kd + ox, ip[1] * kd + self.cam.y);
+            let (x, y) = ((ip[0] as f64 * kd as f64 + ox as f64) as f32, (ip[1] as f64 * kd as f64 + self.cam.y as f64) as f32);
             if x < -40.0 * dpr || x > self.sw + 40.0 * dpr || y < -40.0 * dpr || y > self.sh + 40.0 * dpr {
                 continue;
             }
@@ -2042,7 +2065,7 @@ impl App {
             for di in self.s.plan_divs(f) {
                 let d = &self.s.g.divs[di];
                 if let Some(tk) = d.tk {
-                    let a = [d.x * kd + ox, d.y * kd + self.cam.y];
+                    let a = [(d.x as f64 * kd as f64 + ox as f64) as f32, (d.y as f64 * kd as f64 + self.cam.y as f64) as f32];
                     let b = [((tk as usize % GW) as f32 + 0.5) * cw + ox, ((tk as usize / GW) as f32 + 0.5) * ch + self.cam.y];
                     self.batch.line(a, b, 1.5 * self.dpr, rgba(255, 255, 255, 1.0));
                 }
@@ -2062,7 +2085,7 @@ impl App {
             };
             let mut gaps = 0;
             for s in &c {
-                let p = [s.p[0] * kd + ox, s.p[1] * kd + self.cam.y];
+                let p = [(s.p[0] as f64 * kd as f64 + ox as f64) as f32, (s.p[1] as f64 * kd as f64 + self.cam.y as f64) as f32];
                 let col = match s.state {
                     0 => rgba(47, 220, 90, 1.0),
                     1 => rgba(255, 216, 74, 1.0),

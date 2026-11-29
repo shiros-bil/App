@@ -2,6 +2,8 @@
 pub mod app;
 pub mod batch;
 pub mod colors;
+pub mod detail;
+pub mod detail_gl;
 pub mod divs;
 pub mod front;
 pub mod labels;
@@ -98,14 +100,33 @@ pub extern "system" fn Java_com_geopolit_game_Native_load<'l>(
     water: JByteArray<'l>,
     marine: JByteArray<'l>,
     cities: JByteArray<'l>,
+    roadgrid: JByteArray<'l>,
     f_reg: JByteArray<'l>,
     f_serif: JByteArray<'l>,
 ) -> jboolean {
     let (n, l, m, h, w, mr, c) = (bytes(&env, &nations), bytes(&env, &lo), bytes(&env, &mid), bytes(&env, &hi), bytes(&env, &water), bytes(&env, &marine), bytes(&env, &cities));
+    let rg = bytes(&env, &roadgrid);
     let fonts = vec![bytes(&env, &f_reg), bytes(&env, &f_serif)];
-    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c };
+    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg };
     let r = std::panic::catch_unwind(|| load_app(&a, fonts));
     r.is_ok() as jboolean
+}
+
+// close-zoom data packed in the APK: file path (the APK itself) and the byte offsets of roads.bin / places.bin
+#[no_mangle]
+pub extern "system" fn Java_com_geopolit_game_Native_detail<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, path: JString<'l>, roads_off: jlong, places_off: jlong) -> jboolean {
+    let p = jstr(&mut env, &path);
+    with_app(|a| {
+        a.det = detail::Detail::open(if roads_off >= 0 { &p } else { "" }, roads_off.max(0) as u64, if places_off >= 0 { &p } else { "" }, places_off.max(0) as u64);
+        a.det.available()
+    })
+    .unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_geopolit_game_Native_detailPlaces<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, path: JString<'l>, places_off: jlong) -> jboolean {
+    let p = jstr(&mut env, &path);
+    with_app(|a| a.det.set_places(&p, places_off.max(0) as u64)).unwrap_or(false) as jboolean
 }
 
 #[no_mangle]

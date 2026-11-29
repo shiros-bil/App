@@ -88,6 +88,20 @@ class MainActivity : Activity() {
     }
 
     private fun readAsset(n: String) = assets.open(n).use { it.readBytes() }
+    private fun readAssetOr(n: String) = try { readAsset(n) } catch (_: Throwable) { ByteArray(0) }
+    // a big packed asset is read by the core straight from the APK (stored uncompressed): path + byte offset;
+    // if that is impossible it is copied once into app storage. Returns (path, offset) or null.
+    private fun assetSlice(n: String): Pair<String, Long>? {
+        try {
+            assets.openFd(n).use { fd -> return applicationInfo.sourceDir to fd.startOffset }
+        } catch (_: Throwable) {}
+        return try {
+            val f = File(filesDir, n)
+            val len = assets.open(n).use { it.available().toLong() }
+            if (!f.exists() || f.length() == 0L || f.length() < len) assets.open(n).use { i -> f.outputStream().use { i.copyTo(it, 1 shl 16) } }
+            f.absolutePath to 0L
+        } catch (_: Throwable) { null }
+    }
     private fun readFont(vararg names: String): ByteArray {
         for (n in names) { val f = File("/system/fonts/$n"); if (f.exists()) return f.readBytes() }
         return ByteArray(0)
@@ -99,6 +113,7 @@ class MainActivity : Activity() {
             val nat = readAsset("nations.json"); val lo = readAsset("world_lo.json"); setLoad("Чтение данных…", 8)
             val mid = readAsset("world_mid.json"); val hi = readAsset("world.json"); setLoad("Чтение данных…", 14)
             val wat = readAsset("water.json"); val mar = readAsset("marine.json"); val cit = readAsset("cities.json")
+            val rgrid = readAssetOr("roadgrid.bin")
             // poll the core's current stage while it builds the world
             val stages = listOf("Загрузка стран…" to 18, "Загрузка карты (1/3)…" to 24, "Загрузка карты (2/3)…" to 38, "Загрузка карты (3/3)…" to 55,
                 "Загрузка озёр и рек…" to 72, "Загрузка морей…" to 82, "Загрузка городов…" to 90, "Подготовка графики…" to 96)
@@ -111,9 +126,16 @@ class MainActivity : Activity() {
                     try { Thread.sleep(60) } catch (_: Throwable) {}
                 }
             }.start()
-            val ok = try { Native.load(nat, lo, mid, hi, wat, mar, cit,
+            val ok = try { Native.load(nat, lo, mid, hi, wat, mar, cit, rgrid,
                 readFont("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf"),
                 readFont("NotoSerif-Bold.ttf", "DroidSerif-Bold.ttf", "NotoSerif-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Regular.ttf")) } finally { done.set(true) }
+            if (ok) {
+                // OSM roads, railways and settlements for close zoom (one file each, read tile by tile)
+                val rd = assetSlice("roads.bin"); val pl = assetSlice("places.bin")
+                if (rd != null && pl != null && rd.first == pl.first) Native.detail(rd.first, rd.second, pl.second)
+                else if (rd != null) Native.detail(rd.first, rd.second, -1)
+                if (pl != null && (rd == null || rd.first != pl.first)) Native.detailPlaces(pl.first, pl.second)
+            }
             setLoad("Подготовка графики…", 100)
             runOnUiThread {
                 if (!ok) { fatal("Не удалось загрузить карту"); return@runOnUiThread }

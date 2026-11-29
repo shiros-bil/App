@@ -16,6 +16,6 @@ android {
     buildTypes { release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    androidResources { noCompress += listOf("json") }
+    androidResources { noCompress += listOf("json", "bin") }
     sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
 }
