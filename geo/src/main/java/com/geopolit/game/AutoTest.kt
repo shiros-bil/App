@@ -129,7 +129,7 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             click("Отладка"); sleep(1500); shot("10_debug"); click("Отладка")
             click("speed0"); sleep(800)
             // conflict window from the flame indicator
-            click("wars"); sleep(9000); shot("10b_wars"); click("Закрыть")
+            click("wars"); sleep(9000); shot("10b_wars"); click("close")
             deselect()
             // occupied zone panel (if a free spot exists), otherwise any Mongolian region; then the peace conference
             if (point(mn, 1) != null) { tapNat(mn, 1, "occupied zone"); shot("11_zone") } else { tapNat(mn, 0, "Mongolia (peace)"); shot("11_zone") }
