@@ -1120,21 +1120,41 @@ class MainActivity : Activity() {
         }
         return wrap
     }
-    // a value that changes with every tap (‹ value ›, dots show the position)
+    // a value picked with ‹ › arrows (back / forward, dimmed at the ends); the dots show the position and a tap on
+    // a dot jumps straight to it
     private fun cycler(opts: List<String>, cur: Int, onChange: (Int) -> Unit): View {
-        val dots = u.row(gap = 4).apply {
-            opts.indices.forEach { i -> addView(View(this@MainActivity).apply { background = u.bg(if (i == cur) C.ACC else Color.argb(60, 255, 255, 255), 4f, Color.TRANSPARENT); layoutParams = LinearLayout.LayoutParams(u.dp(if (i == cur) 16 else 7), u.dp(7)) }) }
+        fun arrow(name: String, target: Int): View {
+            val ok = target in opts.indices
+            return FrameLayout(this).apply {
+                addView(u.icon(name, if (ok) C.TXT else C.MUT, 22).apply { alpha = if (ok) 1f else 0.35f }, FrameLayout.LayoutParams(u.dp(22), u.dp(22), Gravity.CENTER))
+                background = android.graphics.drawable.StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed), u.bg(Color.argb(60, 76, 141, 255), 10f, Color.TRANSPARENT))
+                    addState(intArrayOf(), u.bg(Color.TRANSPARENT, 10f, Color.TRANSPARENT))
+                }
+                isClickable = ok
+                if (ok) setOnClickListener { onChange(target) }
+                layoutParams = LinearLayout.LayoutParams(u.dp(48), u.dp(48))
+            }
         }
-        val v = u.row(u.icon("arrow-left", C.MUT, 16), u.text(opts[cur], 15f, C.TXT, true).apply { gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
-            u.icon("arrow-right", C.MUT, 16), gap = 8)
-        val box = u.col().apply {
-            addView(v, LinearLayout.LayoutParams(-1, -2)); addView(u.space(1, 7))
-            addView(dots, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        val dots = u.row(gap = 0).apply {
+            opts.indices.forEach { i ->
+                addView(FrameLayout(this@MainActivity).apply {
+                    addView(View(this@MainActivity).apply { background = u.bg(if (i == cur) C.ACC else Color.argb(60, 255, 255, 255), 4f, Color.TRANSPARENT) },
+                        FrameLayout.LayoutParams(u.dp(if (i == cur) 16 else 7), u.dp(7), Gravity.CENTER))
+                    setOnClickListener { if (i != cur) onChange(i) }
+                }, LinearLayout.LayoutParams(u.dp(if (i == cur) 22 else 14), u.dp(20)))
+            }
+        }
+        val mid = u.col().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(u.text(opts[cur], 15f, C.TXT, true).apply { gravity = Gravity.CENTER })
+            addView(u.space(1, 4))
+            addView(dots, LinearLayout.LayoutParams(-2, -2))
+        }
+        return u.row(arrow("arrow-left", cur - 1), mid.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, arrow("arrow-right", cur + 1), gap = 4).apply {
             background = u.bg(Color.argb(60, 0, 0, 0), 12f, C.LINE)
-            setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(9))
-            setOnClickListener { onChange((cur + 1) % opts.size) }
+            setPadding(u.dp(6), u.dp(8), u.dp(6), u.dp(6))
         }
-        return box
     }
 
     private fun settingsGeneral(b: LinearLayout) {
