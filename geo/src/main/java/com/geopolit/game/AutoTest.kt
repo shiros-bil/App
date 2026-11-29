@@ -107,6 +107,8 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             closePanel()
             // war with Mongolia from its panel
             tapNat(mn, 0, "Mongolia"); shot("06_mongolia")
+            ui { var v = find(a.window.decorView, "Объявить войну"); while (v != null && v !is ScrollView) v = v.parent as? View; (v as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
+            sleep(2500); shot("06b_buttons")
             click("Объявить войну"); closePanel()
             // front: one short touch on Mongolia in front mode
             click("Фронт")

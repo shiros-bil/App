@@ -379,8 +379,8 @@ class MainActivity : Activity() {
         }
         seaCard.visibility = View.GONE
         panelBox.removeAllViews()
-        val head = u.row(u.flag(p.optString("flag"), 66, 46), u.col().apply {
-            addView(u.text(p.optString("title"), 18f, C.TXT, true))
+        val head = u.row(u.flag(p.optString("flag"), 54, 36), u.col().apply {
+            addView(u.text(p.optString("title"), 17f, C.TXT, true))
             addView(u.space(1, 4))
             addView(u.row(u.icon("map-pin", C.MUT, 12), u.text(p.optString("tag"), 11f, C.MUT), gap = 4).apply {
                 background = u.bg(Color.argb(18, 255, 255, 255), 7f, Color.TRANSPARENT); setPadding(u.dp(7), u.dp(3), u.dp(7), u.dp(3))
@@ -400,11 +400,11 @@ class MainActivity : Activity() {
         for (i in 0 until rows.length()) {
             val r = rows.getJSONArray(i)
             val rv = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(6), 0, u.dp(6))
+                orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(4), 0, u.dp(4))
                 gravity = Gravity.CENTER_VERTICAL
-                addView(u.text(r.getString(0), 14f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+                addView(u.text(r.getString(0), 13f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
                 addView(u.space(8, 1))
-                addView(u.text(r.getString(1), 14f, C.TXT, true).apply { gravity = Gravity.END; maxLines = 2; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { width = -2 }; maxWidth = (sizeW() * 0.58f).toInt() })
+                addView(u.text(r.getString(1), 13f, C.TXT, true).apply { gravity = Gravity.END; maxLines = 2; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { width = -2 }; maxWidth = (sizeW() * 0.58f).toInt() })
             }
             panelBox.addView(rv)
             panelBox.addView(View(this).apply { setBackgroundColor(C.LINE); layoutParams = LinearLayout.LayoutParams(-1, u.dp(1)) })
