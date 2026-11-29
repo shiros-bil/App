@@ -567,7 +567,7 @@ class MainActivity : Activity() {
                 t.addView(u.space(1, 6))
                 val ld = o?.optJSONObject("leader")
                 if (ld != null) {
-                    t.addView(u.flag(ld.optString("flag"), 64, 44))
+                    t.addView(u.flag(ld.optString("flag"), 54, 36))
                     t.addView(u.space(1, 4))
                     t.addView(u.text(ld.optString("name"), 14f, C.TXT, true))
                 }
@@ -585,27 +585,31 @@ class MainActivity : Activity() {
                 }
                 return t
             }
+            // body: left = the two sides and the balance, right = comparison and the peace button
+            val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val left = u.col()
+            val right = u.col()
             val sides = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             sides.addView(side(w.optJSONObject("red"), "АТАКУЮЩИЕ", red, false), LinearLayout.LayoutParams(0, -2, 1f))
             sides.addView(u.col().apply { gravity = Gravity.CENTER; addView(u.icon("swords", C.MUT, 24)) }, LinearLayout.LayoutParams(u.dp(40), -2))
             sides.addView(side(w.optJSONObject("blue"), "ОБОРОНЯЮЩИЕСЯ", blue, true), LinearLayout.LayoutParams(0, -2, 1f))
-            card.addView(sides)
-            card.addView(u.space(1, 12))
+            left.addView(sides)
+            left.addView(u.space(1, 10))
             // balance bar
             val rs = w.optDouble("red_share", 0.5).toFloat().coerceIn(0.02f, 0.98f)
             val bl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             bl.addView(u.text("${Math.round(rs * 100)}%", 12f, red, true), LinearLayout.LayoutParams(0, -2, 1f))
             bl.addView(u.text("${Math.round((1 - rs) * 100)}%", 12f, blue, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
-            card.addView(bl)
-            card.addView(u.space(1, 3))
+            left.addView(bl)
+            left.addView(u.space(1, 3))
             val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(C.PANEL2, 7f) }
             bar.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(14), rs))
             bar.addView(View(this).apply { setBackgroundColor(Color.WHITE) }, LinearLayout.LayoutParams(u.dp(2), u.dp(14)))
             bar.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(14), 1f - rs))
-            card.addView(bar, LinearLayout.LayoutParams(-1, u.dp(14)))
-            card.addView(u.space(1, 5))
-            card.addView(u.text(w.optString("lead") + if (w.optBoolean("capit")) " · противник капитулировал" else "", 12f, C.TXT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
-            card.addView(u.space(1, 10))
+            left.addView(bar, LinearLayout.LayoutParams(-1, u.dp(14)))
+            left.addView(u.space(1, 5))
+            left.addView(u.text(w.optString("lead") + if (w.optBoolean("capit")) " · противник капитулировал" else "", 12f, C.TXT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
+            left.addView(u.space(1, 10))
             // comparison rows
             val rows = w.optJSONArray("rows") ?: JSONArray()
             for (k in 0 until rows.length()) {
@@ -618,14 +622,18 @@ class MainActivity : Activity() {
                 line.addView(u.text(r.optString(0), 12.5f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(u.text(r.optString(1), 11.5f, C.MUT).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1.3f))
                 line.addView(u.text(r.optString(2), 12.5f, C.TXT, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
-                card.addView(line, LinearLayout.LayoutParams(-1, -2))
+                right.addView(line, LinearLayout.LayoutParams(-1, -2))
             }
-            card.addView(u.space(1, 12))
+            right.addView(u.space(1, 10))
             val x = w.optLong("x")
-            card.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(-1, u.dp(54)))
+            right.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(-1, u.dp(54)))
+            body.addView(left, LinearLayout.LayoutParams(0, -2, 1.15f))
+            body.addView(u.space(12, 1))
+            body.addView(right, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(body, LinearLayout.LayoutParams(-1, -2))
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) setMargins(0, u.dp(10), 0, 0) })
         }
-        val wdt = minOf(u.dp(560), resources.displayMetrics.widthPixels - u.dp(72))
+        val wdt = minOf(u.dp(780), resources.displayMetrics.widthPixels - u.dp(72))
         val hgt = resources.displayMetrics.heightPixels - u.dp(140)
         val sc = ScrollView(this).apply { addView(list) }
         c.addView(sc, LinearLayout.LayoutParams(wdt, -2).apply { height = -2 })
