@@ -613,7 +613,7 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: Editable?) { fill(s.toString().lowercase().trim()) }
         })
         c.addView(u.space(1, 10))
-        c.addView(u.row(u.button("Главное меню", "arrow-left") { loadLatestForMenu(); showMainMenu() }, u.button("Выбрать на карте") { closeModal() }, gap = 8))
+        c.addView(u.buttonRows(listOf(u.button("Главное меню", "arrow-left") { loadLatestForMenu(); showMainMenu() }, u.button("Выбрать на карте") { closeModal() }), gap = 8), LinearLayout.LayoutParams(-1, -2))
         modal(c, dismissable = false)
     }
     private fun confirmPick(i: Int) {
@@ -626,9 +626,9 @@ class MainActivity : Activity() {
         c.addView(u.space(1, 8))
         c.addView(u.text("Население: ${o.getString("pop")}\nВВП: ${o.getString("gdp")}", 14f, C.TXT).apply { gravity = Gravity.CENTER })
         c.addView(u.space(1, 12))
-        c.addView(u.row(u.button("Назад") { pickScreen() }, u.button("Играть", cls = "p") {
+        c.addView(u.buttonRows(listOf(u.button("Назад") { pickScreen() }, u.button("Играть", cls = "p") {
             closeModal(); Native.cmd("new", i.toLong(), 0, ""); started = true; lastPanel = "?"; lastFtb = "?"; refreshUi(); save()
-        }, gap = 8))
+        }), gap = 8), LinearLayout.LayoutParams(u.dp(300), -2))
         modal(c, dismissable = false)
     }
     private fun menu() {
@@ -1314,12 +1314,16 @@ class MainActivity : Activity() {
     }
     private fun fmtEta(s: Long) = when { s >= 3600 -> "${s / 3600} ч ${s % 3600 / 60} мин"; s >= 60 -> "${s / 60} мин"; else -> "$s с" }
     private fun askRestart() {
-        val c = u.col().apply { gravity = Gravity.CENTER_HORIZONTAL }
-        c.addView(u.text("Загрузка завершена", 20f, C.TXT, true))
+        // fixed width: a wrap-content card with a wrapping text and a row of buttons measured the buttons empty
+        val w = minOf(u.dp(400), resources.displayMetrics.widthPixels - u.dp(72))
+        val c = u.col().apply { gravity = Gravity.CENTER_HORIZONTAL; layoutParams = LinearLayout.LayoutParams(w, -2) }
+        c.addView(u.text("Загрузка завершена", 20f, C.TXT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
         c.addView(u.space(1, 8))
-        c.addView(u.text("Перезапустите игру — после этого пакет можно будет включить в «Доп. контенте».", 14f, C.MUT).apply { gravity = Gravity.CENTER })
-        c.addView(u.space(1, 14))
-        c.addView(u.row(u.button("Позже") { closeModal(); showSettings(TAB_CONTENT) }, u.button("Перезапустить", "zap", cls = "p") { restartGame() }, gap = 8))
+        c.addView(u.text("Перезапустите игру — после этого пакет можно будет включить в «Доп. контенте».", 14f, C.MUT).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
+        c.addView(u.space(1, 16))
+        c.addView(u.buttonRows(listOf(
+            u.button("Позже") { closeModal(); showSettings(TAB_CONTENT) },
+            u.button("Перезапустить", "zap", cls = "p") { restartGame() }), gap = 8), LinearLayout.LayoutParams(-1, -2))
         modal(c, dismissable = false)
     }
 

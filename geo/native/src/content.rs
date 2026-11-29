@@ -478,3 +478,68 @@ pub fn load_relief(path: &str) -> Option<(usize, Vec<u8>)> {
     }
     Some((size, d))
 }
+
+// Mercator relief (size x size) -> the map's equirectangular grid (size x size/2), done once at load so the
+// shader is a plain texture lookup (no per-pixel trigonometry)
+pub fn relief_equirect(size: usize, src: &[u8]) -> (usize, usize, Vec<u8>) {
+    let (w, h) = (size, size / 2);
+    let mut out = vec![128u8; w * h];
+    let max_lat = 85.051_13f64.to_radians();
+    for j in 0..h {
+        let lat = (90.0 - (j as f64 + 0.5) * 180.0 / h as f64).to_radians();
+        if lat.abs() >= max_lat {
+            continue;
+        }
+        let my = (1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / std::f64::consts::PI) * 0.5 * size as f64 - 0.5;
+        let y0 = (my.floor() as isize).clamp(0, size as isize - 1) as usize;
+        let y1 = (y0 + 1).min(size - 1);
+        let t = (my - my.floor()).clamp(0.0, 1.0) as f32;
+        let (r0, r1) = (&src[y0 * size..(y0 + 1) * size], &src[y1 * size..(y1 + 1) * size]);
+        let row = &mut out[j * w..(j + 1) * w];
+        for x in 0..w {
+            row[x] = (r0[x] as f32 + (r1[x] as f32 - r0[x] as f32) * t + 0.5) as u8;
+        }
+    }
+    (w, h, out)
+}
+
+// halve a single-channel image (2x2 average) until both sides fit `max`
+pub fn halve_to(mut w: usize, mut h: usize, mut d: Vec<u8>, max: usize) -> (usize, usize, Vec<u8>) {
+    while (w > max || h > max) && w >= 2 && h >= 2 {
+        let (nw, nh) = (w / 2, h / 2);
+        let mut nd = vec![0u8; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let a = d[2 * y * w + 2 * x] as u32 + d[2 * y * w + 2 * x + 1] as u32 + d[(2 * y + 1) * w + 2 * x] as u32 + d[(2 * y + 1) * w + 2 * x + 1] as u32;
+                nd[y * nw + x] = (a / 4) as u8;
+            }
+        }
+        d = nd;
+        w = nw;
+        h = nh;
+    }
+    (w, h, d)
+}
+
+#[cfg(test)]
+mod relief_tests {
+    #[test]
+    fn equirect_keeps_equator_and_blanks_poles() {
+        let size = 256;
+        let mut src = vec![0u8; size * size];
+        for y in 0..size {
+            for x in 0..size {
+                src[y * size + x] = y as u8;
+            }
+        }
+        let (w, h, d) = super::relief_equirect(size, &src);
+        assert_eq!((w, h), (256, 128));
+        assert_eq!(d[0], 128);
+        assert_eq!(d[(h - 1) * w], 128);
+        // the equator is the middle row in both projections
+        let mid = d[(h / 2) * w] as i32;
+        assert!((mid - 128).abs() <= 2, "{}", mid);
+        let (w2, h2, _) = super::halve_to(w, h, d, 100);
+        assert_eq!((w2, h2), (64, 32));
+    }
+}

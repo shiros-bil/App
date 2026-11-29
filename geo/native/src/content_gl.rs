@@ -97,11 +97,10 @@ void main(){float t=clamp(vH/40.,0.,1.);vec3 c=mix(vec3(.72,.42,.33),vec3(.62,.6
         )?;
         let relief = prog(
             gl,
-            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;layout(location=0) in vec2 aP;out vec2 vM;\n\
-void main(){vM=aP*vec2(2000.,1000.);vec2 q=(vM*uK+uOff)/uRes*2.-1.;gl_Position=vec4(q.x,-q.y,0.,1.);}",
-            "#version 300 es\nprecision highp float;uniform sampler2D uR;uniform float uS;in vec2 vM;out vec4 o;\n\
-void main(){float lat=radians(90.-vM.y*.18);float v=.5;if(abs(lat)<1.4844){float y=(1.-log(tan(lat)+1./cos(lat))/3.1415927)*.5;v=texture(uR,vec2(vM.x/2000.,y)).r;}\n\
- o=vec4(vec3(mix(.5,v,uS)),1.);}",
+            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;layout(location=0) in vec2 aP;out vec2 vT;\n\
+void main(){vT=aP;vec2 q=(aP*vec2(2000.,1000.)*uK+uOff)/uRes*2.-1.;gl_Position=vec4(q.x,-q.y,0.,1.);}",
+            "#version 300 es\nprecision mediump float;uniform sampler2D uR;uniform float uS;in vec2 vT;out vec4 o;\n\
+void main(){o=vec4(vec3(mix(.5,texture(uR,vT).r,uS)),1.);}",
         )?;
         let post = prog(gl, "#version 300 es\nlayout(location=0) in vec2 aP;void main(){gl_Position=vec4(aP*2.-1.,0.,1.);}", POST_FS)?;
         Ok(ContentGl { bld, relief, post, gbld: HashMap::new(), relief_t: None, fbo: None })
@@ -148,7 +147,7 @@ impl App {
         }
     }
     pub fn set_relief(&mut self, path: &str) -> bool {
-        self.relief = if path.is_empty() { None } else { content::load_relief(path) };
+        self.relief = if path.is_empty() { None } else { content::load_relief(path).map(|(size, d)| content::relief_equirect(size, &d)) };
         self.relief_up = false;
         self.relief.is_some()
     }
@@ -291,32 +290,17 @@ impl App {
         let c = r.content.as_mut().unwrap();
         unsafe {
             if up || c.relief_t.is_none() {
-                if let Some((size, px)) = &self.relief {
-                    let max = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) as usize;
-                    let (sz, data) = if *size > max {
-                        // halve until it fits
-                        let mut s = *size;
-                        let mut d = px.clone();
-                        while s > max {
-                            let h = s / 2;
-                            let mut nd = vec![0u8; h * h];
-                            for y in 0..h {
-                                for x in 0..h {
-                                    nd[y * h + x] = ((d[2 * y * s + 2 * x] as u32 + d[2 * y * s + 2 * x + 1] as u32 + d[(2 * y + 1) * s + 2 * x] as u32 + d[(2 * y + 1) * s + 2 * x + 1] as u32) / 4) as u8;
-                                }
-                            }
-                            d = nd;
-                            s = h;
-                        }
-                        (s, d)
-                    } else {
-                        (*size, px.clone())
-                    };
+                if let Some((w, h, px)) = &self.relief {
+                    let max = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(2048) as usize;
+                    let (tw, th, data) = if *w > max || *h > max { content::halve_to(*w, *h, px.clone(), max) } else { (*w, *h, px.clone()) };
                     let t = c.relief_t.unwrap_or_else(|| gl.create_texture().unwrap());
                     gl.bind_texture(glow::TEXTURE_2D, Some(t));
                     gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, sz as i32, sz as i32, 0, glow::RED, glow::UNSIGNED_BYTE, Some(&data));
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, tw as i32, th as i32, 0, glow::RED, glow::UNSIGNED_BYTE, Some(&data));
+                    // mipmaps: on the world view the 4096-wide texture is read shrunk many times; without them
+                    // every pixel jumps across memory and the GPU stalls
+                    gl.generate_mipmap(glow::TEXTURE_2D);
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
                     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
                     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
                     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);

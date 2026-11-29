@@ -84,7 +84,8 @@ pub struct App {
     pub g_last: f64,
     // downloaded extra content
     pub bld: crate::content_gl::BldState,
-    pub relief: Option<(usize, Vec<u8>)>,
+    // shaded relief, already in the map's projection: (width, height, bytes)
+    pub relief: Option<(usize, usize, Vec<u8>)>,
     pub relief_up: bool,
     // post-process: FXAA, colour-blind mode (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia)
     pub post_fx: bool,
