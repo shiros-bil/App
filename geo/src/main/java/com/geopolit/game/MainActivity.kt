@@ -193,32 +193,41 @@ class MainActivity : Activity() {
         root.addView(hud, u.lp(-2, -2, Gravity.START or Gravity.TOP, 8, 8, 0, 0))
         // conflict indicator (under the income): a burning flame with a glow around its edges; opens the
         // conflict window. No text, only the number of conflicts when there are several.
-        warN = u.text("", 11f, C.TXT, true).apply { visibility = View.GONE }
+        warN = u.text("", 9.5f, C.TXT, true).apply { visibility = View.GONE }
         val glow = View(this).apply {
             background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
                 gradientType = GradientDrawable.RADIAL_GRADIENT
-                gradientRadius = u.dp(30).toFloat()
-                colors = intArrayOf(Color.argb(200, 255, 140, 30), Color.argb(90, 255, 70, 10), Color.argb(0, 255, 40, 0))
+                gradientRadius = u.dp(26).toFloat()
+                colors = intArrayOf(Color.argb(150, 255, 130, 40), Color.argb(55, 255, 80, 20), Color.argb(0, 255, 60, 0))
             }
         }
-        val flame = u.icon("flame", Color.rgb(255, 170, 40), 20)
-        val coreBg = u.bg(Color.rgb(120, 20, 14), 14f, Color.rgb(255, 140, 40))
-        val core = u.row(flame, warN, gap = 3).apply {
-            background = coreBg
-            setPadding(u.dp(8), u.dp(5), u.dp(8), u.dp(5))
-            gravity = Gravity.CENTER
+        val flame = u.icon("flame", Color.rgb(255, 180, 60), 20)
+        val coreBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            gradientType = GradientDrawable.RADIAL_GRADIENT
+            gradientRadius = u.dp(22).toFloat()
+            setGradientCenter(0.5f, 0.65f)
+            colors = intArrayOf(Color.rgb(92, 26, 16), Color.rgb(34, 12, 14))
+            setStroke(u.dp(1), Color.argb(170, 255, 150, 60))
         }
+        val core = FrameLayout(this).apply {
+            background = coreBg
+            addView(flame, FrameLayout.LayoutParams(u.dp(20), u.dp(20), Gravity.CENTER))
+        }
+        warN.apply { setTextColor(Color.WHITE); textSize = 9.5f; gravity = Gravity.CENTER; setPadding(u.dp(4), 0, u.dp(4), 0); background = u.bg(Color.rgb(200, 45, 35), 8f, Color.TRANSPARENT) }
         warBtn = FrameLayout(this).apply {
             clipChildren = false; clipToPadding = false
-            addView(glow, FrameLayout.LayoutParams(u.dp(60), u.dp(48), Gravity.CENTER))
-            addView(core, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            minimumWidth = u.dp(60); minimumHeight = u.dp(48)
+            addView(glow, FrameLayout.LayoutParams(u.dp(52), u.dp(52), Gravity.CENTER))
+            addView(core, FrameLayout.LayoutParams(u.dp(36), u.dp(36), Gravity.CENTER))
+            addView(warN, FrameLayout.LayoutParams(-2, u.dp(15), Gravity.END or Gravity.TOP).apply { setMargins(0, u.dp(4), u.dp(4), 0) })
+            minimumWidth = u.dp(52); minimumHeight = u.dp(52)
             contentDescription = "wars"
             visibility = View.GONE
             setOnClickListener { showWars() }
         }
         root.clipChildren = false
-        flame.pivotY = u.dp(20).toFloat()
+        flame.pivotY = u.dp(18).toFloat()
         flame.pivotX = u.dp(10).toFloat()
         fireAnim = ValueAnimator.ofFloat(0f, 1000f).apply {
             duration = 1000_000L
@@ -227,21 +236,22 @@ class MainActivity : Activity() {
             addUpdateListener {
                 if (warBtn.visibility != View.VISIBLE) return@addUpdateListener
                 val t = (it.animatedValue as Float)
-                // flicker: a few unrelated waves, like a live flame
-                val f = (0.5f * Math.sin(t * 9.1).toFloat() + 0.3f * Math.sin(t * 23.7 + 1.3).toFloat() + 0.2f * Math.sin(t * 41.3 + 0.7).toFloat())
-                val g = (0.6f * Math.sin(t * 5.3).toFloat() + 0.4f * Math.sin(t * 13.9 + 2.1).toFloat())
-                flame.scaleY = 1f + 0.13f * f
-                flame.scaleX = 1f - 0.06f * f
-                flame.rotation = 5f * g
+                // soft flicker: a few unrelated waves, small amplitudes
+                val f = (0.5f * Math.sin(t * 7.3).toFloat() + 0.3f * Math.sin(t * 17.9 + 1.3).toFloat() + 0.2f * Math.sin(t * 31.1 + 0.7).toFloat())
+                val g = (0.6f * Math.sin(t * 3.1).toFloat() + 0.4f * Math.sin(t * 8.7 + 2.1).toFloat())
+                flame.scaleY = 1f + 0.08f * f
+                flame.scaleX = 1f - 0.04f * f
+                flame.rotation = 2.5f * g
                 val heat = (0.5f + 0.5f * f).coerceIn(0f, 1f)
-                flame.setColorFilter(Color.rgb(255, (120 + 110 * heat).toInt(), (20 + 60 * heat).toInt()))
-                glow.alpha = (0.55f + 0.4f * (0.5f + 0.5f * g)).coerceIn(0f, 1f)
-                glow.scaleX = 1f + 0.12f * g; glow.scaleY = 1f + 0.16f * f
-                coreBg.setStroke(u.dp(2), Color.argb((150 + 100 * heat).toInt(), 255, (110 + 90 * heat).toInt(), 30))
+                flame.setColorFilter(Color.rgb(255, (140 + 90 * heat).toInt(), (40 + 50 * heat).toInt()))
+                val pulse = 0.5f + 0.5f * g
+                glow.alpha = 0.55f + 0.35f * pulse
+                glow.scaleX = 0.95f + 0.1f * pulse; glow.scaleY = glow.scaleX
+                coreBg.setStroke(u.dp(1), Color.argb((120 + 110 * pulse).toInt(), 255, (120 + 80 * heat).toInt(), 50))
             }
             start()
         }
-        root.addView(warBtn, u.lp(-2, -2, Gravity.START or Gravity.TOP, 0, 34, 0, 0))
+        root.addView(warBtn, u.lp(-2, -2, Gravity.START or Gravity.TOP, 0, 38, 0, 0))
         dateT = u.text("", 12.5f, C.TXT, true); clockT = u.text("", 12f, C.MUT, true)
         val clock = u.row(u.icon("calendar", C.GOLD), dateT, clockT, gap = 6).apply { setPadding(u.dp(4), 0, u.dp(8), 0) }
         tbox = u.row(clock, gap = 2).apply { background = u.bg(C.PANEL, 12f); setPadding(u.dp(8), u.dp(3), u.dp(3), u.dp(3)); visibility = View.GONE }
@@ -276,7 +286,7 @@ class MainActivity : Activity() {
         val wn = j.optInt("war")
         warBtn.visibility = if (wn > 0 && pcView == null) View.VISIBLE else View.GONE
         warN.text = wn.toString(); warN.visibility = if (wn > 1) View.VISIBLE else View.GONE
-        if (moneyChip.width > 0) warBtn.translationX = (u.dp(8) + moneyChip.left).toFloat()
+        if (moneyChip.width > 0) warBtn.translationX = (u.dp(8) + moneyChip.left - u.dp(4)).toFloat()
         dateT.text = j.optString("date"); clockT.text = j.optString("clock")
         val sp = j.optInt("speed")
         for ((i, b) in spdBtns.withIndex()) b.background = if (i == minOf(sp, 3)) u.bg(C.ACC, 9f, Color.TRANSPARENT) else null
@@ -552,10 +562,12 @@ class MainActivity : Activity() {
         if (wars.length() == 0) return
         val ti = tab.coerceIn(0, wars.length() - 1)
         val w = wars.getJSONObject(ti)
-        val blue = Color.rgb(60, 120, 230)
-        val red = Color.rgb(215, 50, 50)
+        val blue = Color.rgb(74, 132, 238)
+        val red = Color.rgb(226, 72, 64)
+        val line = Color.argb(30, 255, 255, 255)
         fun tint(col: Int, a: Int) = Color.argb(a, Color.red(col), Color.green(col), Color.blue(col))
-        val wdt = minOf(u.dp(820), resources.displayMetrics.widthPixels - u.dp(72))
+        fun caps(t: String, col: Int = C.MUT) = u.text(t, 10f, col, true).apply { letterSpacing = 0.08f }
+        val wdt = minOf(u.dp(800), resources.displayMetrics.widthPixels - u.dp(72))
         val c = u.col()
         // tabs (one per conflict)
         if (wars.length() > 1) {
@@ -563,117 +575,120 @@ class MainActivity : Activity() {
             for (k in 0 until wars.length()) {
                 val wk = wars.getJSONObject(k)
                 val foe = (if (wk.optBoolean("me_red")) wk.optJSONObject("blue") else wk.optJSONObject("red")) ?: continue
-                val chip = u.row(u.flag(foe.optString("flag"), 22, 15), u.text(foe.optString("leader"), 12.5f, C.TXT, k == ti), gap = 6).apply {
-                    background = u.bg(if (k == ti) C.ACC else C.PANEL, 10f)
-                    setPadding(u.dp(9), u.dp(5), u.dp(9), u.dp(5))
-                    setOnClickListener { if (k != ti) showWars(k) }
+                val on = k == ti
+                val chip = u.row(u.flag(foe.optString("flag"), 20, 14), u.text(foe.optString("leader"), 12f, if (on) C.TXT else C.MUT, on), gap = 6).apply {
+                    background = u.bg(if (on) Color.argb(60, 76, 141, 255) else Color.argb(20, 255, 255, 255), 9f, if (on) Color.argb(140, 76, 141, 255) else Color.TRANSPARENT)
+                    setPadding(u.dp(10), u.dp(6), u.dp(10), u.dp(6))
+                    setOnClickListener { if (!on) showWars(k) }
                 }
                 tabs.addView(chip)
             }
             c.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) }, LinearLayout.LayoutParams(wdt, -2))
-            c.addView(u.space(1, 8))
+            c.addView(u.space(1, 12))
         }
         // header: title + close
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(u.icon("flame", Color.rgb(255, 150, 40), 20))
         head.addView(u.col().apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            addView(u.text(w.optString("title"), 16.5f, C.TXT, true))
+            addView(u.text(w.optString("title"), 17f, C.TXT, true))
             val since = w.optString("since")
-            if (since.isNotEmpty()) { addView(u.space(1, 2)); addView(u.text(since, 11f, C.MUT)) }
+            if (since.isNotEmpty()) { addView(u.space(1, 3)); addView(u.text(since, 11.5f, C.MUT)) }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(FrameLayout(this).apply {
-            addView(u.icon("x", C.TXT, 18), FrameLayout.LayoutParams(u.dp(18), u.dp(18), Gravity.CENTER))
-            background = u.bg(C.PANEL, 10f); setPadding(u.dp(8), u.dp(8), u.dp(8), u.dp(8))
+            addView(u.icon("x", C.MUT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
+            background = u.bg(Color.argb(22, 255, 255, 255), 18f, Color.TRANSPARENT)
             contentDescription = "close"
             setOnClickListener { closeModal() }
-        })
+        }, LinearLayout.LayoutParams(u.dp(34), u.dp(34)))
         c.addView(head, LinearLayout.LayoutParams(wdt, -2))
-        c.addView(u.space(1, 10))
+        c.addView(u.space(1, 14))
         // summaries + balance bar
         val rs = w.optDouble("red_share", 0.5).toFloat().coerceIn(0.02f, 0.98f)
         val rsd = w.optJSONObject("red"); val bsd = w.optJSONObject("blue")
-        fun summary(o: JSONObject?, end: Boolean): LinearLayout = u.col().apply {
+        fun summary(o: JSONObject?, col: Int, end: Boolean): LinearLayout = u.col().apply {
             gravity = if (end) Gravity.END else Gravity.START
-            val nm = u.text(o?.optString("leader") ?: "", 13.5f, C.TXT, true)
-            val fl = u.flag(o?.optString("flag") ?: "", 26, 18)
-            addView(if (end) u.row(nm, fl, gap = 6) else u.row(fl, nm, gap = 6))
-            addView(u.space(1, 3))
-            addView(u.text("Армия: " + (o?.optString("army") ?: ""), 11.5f, C.MUT))
+            val nm = u.text(o?.optString("leader") ?: "", 14f, C.TXT, true)
+            val fl = u.flag(o?.optString("flag") ?: "", 30, 20)
+            addView(if (end) u.row(nm, fl, gap = 8) else u.row(fl, nm, gap = 8))
+            addView(u.space(1, 4))
+            addView(u.text("армия " + (o?.optString("army") ?: ""), 11.5f, tint(col, 230)))
         }
         val sum = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        sum.addView(summary(rsd, false), LinearLayout.LayoutParams(0, -2, 1f))
-        val mid = u.col().apply { setPadding(u.dp(14), 0, u.dp(14), 0) }
-        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        pr.addView(u.text("${Math.round(rs * 100)}%", 12f, red, true), LinearLayout.LayoutParams(0, -2, 1f))
-        pr.addView(u.text("${Math.round((1 - rs) * 100)}%", 12f, blue, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+        sum.addView(summary(rsd, red, false), LinearLayout.LayoutParams(0, -2, 1f))
+        val mid = u.col().apply { setPadding(u.dp(18), 0, u.dp(18), 0) }
+        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        pr.addView(u.text("${Math.round(rs * 100)}%", 15f, red, true), LinearLayout.LayoutParams(0, -2, 1f))
+        pr.addView(caps("перевес"), LinearLayout.LayoutParams(-2, -2))
+        pr.addView(u.text("${Math.round((1 - rs) * 100)}%", 15f, blue, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
         mid.addView(pr)
-        mid.addView(u.space(1, 3))
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(C.PANEL2, 8f) }
-        bar.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(16), rs))
-        bar.addView(View(this).apply { setBackgroundColor(Color.WHITE) }, LinearLayout.LayoutParams(u.dp(2), u.dp(16)))
-        bar.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(16), 1f - rs))
-        mid.addView(bar, LinearLayout.LayoutParams(-1, u.dp(16)))
-        sum.addView(mid, LinearLayout.LayoutParams(0, -2, 1.6f))
-        sum.addView(summary(bsd, true), LinearLayout.LayoutParams(0, -2, 1f))
+        mid.addView(u.space(1, 6))
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(Color.argb(40, 255, 255, 255), 5f, Color.TRANSPARENT) }
+        bar.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(8), rs))
+        bar.addView(View(this).apply { setBackgroundColor(Color.rgb(15, 22, 38)) }, LinearLayout.LayoutParams(u.dp(2), u.dp(8)))
+        bar.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(8), 1f - rs))
+        mid.addView(bar, LinearLayout.LayoutParams(-1, u.dp(8)))
+        sum.addView(mid, LinearLayout.LayoutParams(0, -2, 1.5f))
+        sum.addView(summary(bsd, blue, true), LinearLayout.LayoutParams(0, -2, 1f))
         c.addView(sum, LinearLayout.LayoutParams(wdt, -2))
-        c.addView(u.space(1, 12))
+        c.addView(u.space(1, 16))
         // the two tables
-        fun cell(t: String, size: Float, col: Int, bold: Boolean, weight: Float, end: Boolean = true): Pair<TextView, LinearLayout.LayoutParams> =
-            Pair(u.text(t, size, col, bold).apply { gravity = if (end) Gravity.END else Gravity.START; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, weight))
+        fun cell(t: String, size: Float, col: Int, bold: Boolean): TextView = u.text(t, size, col, bold).apply { gravity = Gravity.END; maxLines = 1 }
+        val weights = floatArrayOf(2.3f, 1f, 1f, 1.1f)
         fun table(o: JSONObject?, title: String, col: Int): LinearLayout {
-            val t = u.col().apply { background = u.bg(tint(col, 26), 12f, tint(col, 110)); setPadding(u.dp(8), u.dp(8), u.dp(8), u.dp(8)) }
-            // column titles
-            val hr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(u.dp(6), 0, u.dp(6), u.dp(4)) }
-            for ((tx, wt, e) in listOf(Triple("Страна", 2.2f, false), Triple("Участие", 1f, true), Triple("Дивизии", 1f, true), Triple("Армия", 1.1f, true))) {
-                val (v, lp) = cell(tx, 10.5f, C.MUT, true, wt, e); hr.addView(v, lp)
-            }
-            t.addView(hr)
+            val t = u.col().apply { background = u.bg(Color.argb(16, 255, 255, 255), 12f, line); setPadding(u.dp(12), 0, u.dp(12), u.dp(10)) }
+            // colour accent on top
+            t.addView(View(this).apply { background = u.bg(col, 2f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(36), u.dp(3)).apply { setMargins(0, 0, 0, u.dp(10)) })
             // side row
-            val sr = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                background = u.bg(tint(col, 70), 8f, Color.TRANSPARENT); setPadding(u.dp(6), u.dp(5), u.dp(6), u.dp(5))
-            }
-            sr.addView(u.text(title, 11.5f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 2.2f))
             val ms = o?.optJSONArray("members") ?: JSONArray()
-            sr.addView(cell("100%", 12f, C.TXT, true, 1f).first, LinearLayout.LayoutParams(0, -2, 1f))
+            val sr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            sr.addView(u.row(View(this).apply { background = u.bg(col, 4f, Color.TRANSPARENT); layoutParams = LinearLayout.LayoutParams(u.dp(8), u.dp(8)) }, caps(title, C.TXT), gap = 7), LinearLayout.LayoutParams(0, -2, weights[0]))
             val dsum = (0 until ms.length()).map { ms.getJSONObject(it).optString("divs") }.firstOrNull { it != "—" } ?: "—"
-            sr.addView(cell(dsum, 12f, C.TXT, true, 1f).first, LinearLayout.LayoutParams(0, -2, 1f))
-            sr.addView(cell(o?.optString("army") ?: "", 12f, C.TXT, true, 1.1f).first, LinearLayout.LayoutParams(0, -2, 1.1f))
+            for ((k, v) in listOf("100%", dsum, o?.optString("army") ?: "").withIndex()) sr.addView(cell(v, 12.5f, C.TXT, true), LinearLayout.LayoutParams(0, -2, weights[k + 1]))
             t.addView(sr, LinearLayout.LayoutParams(-1, -2))
+            t.addView(u.space(1, 6))
+            // column titles
+            val hr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            hr.addView(caps("страна"), LinearLayout.LayoutParams(0, -2, weights[0]))
+            for ((k, tx) in listOf("участие", "дивизии", "армия").withIndex()) hr.addView(caps(tx).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, weights[k + 1]))
+            t.addView(hr)
             // members
             for (k in 0 until ms.length()) {
                 val m = ms.getJSONObject(k)
-                t.addView(u.space(1, 6))
-                val mr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(6), 0, u.dp(6), 0) }
-                mr.addView(u.row(u.flag(m.optString("flag"), 26, 18), u.text(m.optString("name"), 13f, C.TXT, true).apply { maxLines = 1 }, gap = 6), LinearLayout.LayoutParams(0, -2, 2.2f))
-                mr.addView(cell(m.optString("part"), 12.5f, C.TXT, false, 1f).first, LinearLayout.LayoutParams(0, -2, 1f))
-                mr.addView(cell(m.optString("divs"), 12.5f, C.TXT, false, 1f).first, LinearLayout.LayoutParams(0, -2, 1f))
-                mr.addView(cell(m.optString("army"), 12.5f, C.TXT, false, 1.1f).first, LinearLayout.LayoutParams(0, -2, 1.1f))
+                t.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(-1, u.dp(1)).apply { setMargins(0, u.dp(6), 0, u.dp(8)) })
+                val mr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                mr.addView(u.row(u.flag(m.optString("flag"), 24, 16), u.text(m.optString("name"), 13f, C.TXT, true).apply { maxLines = 1 }, gap = 8), LinearLayout.LayoutParams(0, -2, weights[0]))
+                for ((q, v) in listOf(m.optString("part"), m.optString("divs"), m.optString("army")).withIndex()) mr.addView(cell(v, 12.5f, Color.argb(225, 238, 243, 255), false), LinearLayout.LayoutParams(0, -2, weights[q + 1]))
                 t.addView(mr, LinearLayout.LayoutParams(-1, -2))
                 // progress toward capitulation
                 val cp = (m.optDouble("cap", 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
                 val capit = m.optBoolean("capit")
-                val cr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(6), u.dp(4), u.dp(6), 0) }
-                val cb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(Color.argb(60, 255, 255, 255), 3f, Color.TRANSPARENT) }
-                val cc = if (capit || cp > 0.8f) Color.rgb(255, 120, 60) else Color.rgb(242, 193, 78)
-                if (cp > 0f) cb.addView(View(this).apply { setBackgroundColor(cc) }, LinearLayout.LayoutParams(0, u.dp(5), cp))
-                if (cp < 1f) cb.addView(View(this), LinearLayout.LayoutParams(0, u.dp(5), 1f - cp))
-                cr.addView(cb, LinearLayout.LayoutParams(0, u.dp(5), 1f))
+                val cc = if (capit || cp > 0.8f) Color.rgb(255, 128, 72) else Color.rgb(242, 193, 78)
+                val cr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(7), 0, 0) }
+                cr.addView(caps("капитуляция"), LinearLayout.LayoutParams(-2, -2))
                 cr.addView(u.space(8, 1))
-                cr.addView(u.text(if (capit) "Капитулировал" else "К капитуляции: ${Math.round(cp * 100)}%", 10.5f, if (capit) cc else C.MUT))
+                val cb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(Color.argb(36, 255, 255, 255), 2f, Color.TRANSPARENT) }
+                if (cp > 0f) cb.addView(View(this).apply { setBackgroundColor(cc) }, LinearLayout.LayoutParams(0, u.dp(4), cp))
+                if (cp < 1f) cb.addView(View(this), LinearLayout.LayoutParams(0, u.dp(4), 1f - cp))
+                cr.addView(cb, LinearLayout.LayoutParams(0, u.dp(4), 1f))
+                cr.addView(u.space(8, 1))
+                cr.addView(u.text(if (capit) "сдался" else "${Math.round(cp * 100)}%", 11f, if (capit || cp > 0f) cc else C.MUT, true))
                 t.addView(cr, LinearLayout.LayoutParams(-1, -2))
             }
             return t
         }
         val tables = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tables.addView(table(rsd, "АТАКУЮЩИЕ", red), LinearLayout.LayoutParams(0, -2, 1f))
-        tables.addView(u.space(10, 1))
-        tables.addView(table(bsd, "ОБОРОНЯЮЩИЕСЯ", blue), LinearLayout.LayoutParams(0, -2, 1f))
+        tables.addView(table(rsd, "атакующие", red), LinearLayout.LayoutParams(0, -2, 1f))
+        tables.addView(u.space(12, 1))
+        tables.addView(table(bsd, "обороняющиеся", blue), LinearLayout.LayoutParams(0, -2, 1f))
         c.addView(tables, LinearLayout.LayoutParams(wdt, -2))
-        c.addView(u.space(1, 12))
+        c.addView(u.space(1, 16))
+        // peace button, centred
         val x = w.optLong("x")
-        c.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(wdt, u.dp(46)))
+        val peace = u.row(u.icon("bird", C.TXT, 18), u.text("Мир", 14.5f, C.TXT, true), gap = 8).apply {
+            gravity = Gravity.CENTER
+            background = u.bg(Color.rgb(36, 128, 74), 12f, Color.argb(90, 140, 255, 180))
+            setOnClickListener { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }
+        }
+        c.addView(LinearLayout(this).apply { gravity = Gravity.CENTER; addView(peace, LinearLayout.LayoutParams(u.dp(260), u.dp(42))) }, LinearLayout.LayoutParams(wdt, -2))
         val sc = ScrollView(this).apply { addView(c) }
         modal(sc)
     }
@@ -719,7 +734,7 @@ class MainActivity : Activity() {
         if (s == lastPc) return
         lastPc = s
         pcInfo?.text = pc.optString("info")
-        for ((k, v) in pcTools) v.background = u.bg(if (k == tool) C.ACC else C.PANEL2, 12f)
+        for ((k, v) in pcTools) v.background = if (k == tool) u.bg(Color.argb(70, 76, 141, 255), 10f, Color.argb(170, 76, 141, 255)) else u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
         val regs = pc.optJSONArray("regs") ?: JSONArray()
         if (regs.toString() != pcRegs.toString()) {
             pcRegs = regs
@@ -730,67 +745,92 @@ class MainActivity : Activity() {
         }
         val items = pc.optJSONArray("items") ?: JSONArray()
         pcItems?.removeAllViews()
-        if (items.length() == 0) pcItems?.addView(u.text("Пусто — подписание вернёт всё", 12f, C.MUT))
+        if (items.length() == 0) pcItems?.addView(u.text("Пока пусто: без условий всё вернётся противнику", 12f, C.MUT))
         for (i in 0 until items.length()) {
             val it = items.getJSONObject(i)
             val sw = View(this).apply { background = u.bg(Color.parseColor(it.getString("color")), 3f, Color.TRANSPARENT); layoutParams = LinearLayout.LayoutParams(u.dp(10), u.dp(10)) }
             val k = it.getLong("k")
-            val del = u.text("✕", 12f).apply { setPadding(u.dp(8), u.dp(2), u.dp(8), u.dp(2)); background = u.bg(C.PANEL2, 8f); setOnClickListener { Native.cmd("pcdel", k, 0, ""); refreshUi() } }
-            pcItems?.addView(u.row(sw, u.text(it.getString("label"), 13f).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, u.text(it.getString("pop"), 12f, C.MUT), del, gap = 6).apply { setPadding(0, u.dp(5), 0, u.dp(5)) })
+            val del = FrameLayout(this).apply {
+                addView(u.icon("x", C.MUT, 13), FrameLayout.LayoutParams(u.dp(13), u.dp(13), Gravity.CENTER))
+                background = u.bg(Color.argb(22, 255, 255, 255), 8f, Color.TRANSPARENT)
+                layoutParams = LinearLayout.LayoutParams(u.dp(26), u.dp(26))
+                setOnClickListener { Native.cmd("pcdel", k, 0, ""); refreshUi() }
+            }
+            pcItems?.addView(u.row(sw, u.text(it.getString("label"), 13f).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, u.text(it.getString("pop"), 11.5f, C.MUT), del, gap = 8).apply {
+                setPadding(u.dp(8), u.dp(6), u.dp(4), u.dp(6)); background = u.bg(Color.argb(14, 255, 255, 255), 9f, Color.TRANSPARENT)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, if (i > 0) u.dp(4) else 0, 0, 0) }
+            })
         }
     }
     private fun buildPc(pc: JSONObject) {
         panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE
         val v = FrameLayout(this)
-        val bar = u.row(u.icon("bird", C.TXT, 18), u.text("Мирная конференция", 15f, C.TXT, true), u.space(10, 1),
-            u.flag(pc.optString("meFlag")), u.text(pc.optString("meName"), 14f), u.text("—", 14f, C.MUT), u.flag(pc.optString("xFlag")), u.text(pc.optString("xName"), 14f), gap = 6).apply {
-            setBackgroundColor(Color.rgb(11, 18, 32)); setPadding(u.dp(12), u.dp(8), u.dp(12), u.dp(8))
+        val bar = u.row(u.icon("bird", C.GOOD, 18), u.text("Мирная конференция", 15f, C.TXT, true), u.space(14, 1),
+            u.row(u.flag(pc.optString("meFlag"), 26, 18), u.text(pc.optString("meName"), 13.5f, C.TXT, true), gap = 6).apply { background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(8), u.dp(4), u.dp(10), u.dp(4)) },
+            u.icon("swords", C.MUT, 16),
+            u.row(u.flag(pc.optString("xFlag"), 26, 18), u.text(pc.optString("xName"), 13.5f, C.TXT, true), gap = 6).apply { background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(8), u.dp(4), u.dp(10), u.dp(4)) },
+            gap = 8).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(16, 24, 42), Color.rgb(11, 17, 31)))
+            setPadding(u.dp(14), u.dp(6), u.dp(14), u.dp(6))
         }
         v.addView(bar, FrameLayout.LayoutParams(-1, u.dp(44), Gravity.TOP))
         val sideW = minOf(u.dp(320), (root.width * 0.42).toInt())
-        val side = u.col().apply { setPadding(u.dp(10), u.dp(10), u.dp(10), u.dp(10)) }
-        val sc = ScrollView(this).apply { addView(side); background = u.bg(C.PANEL, 0f) }
+        val side = u.col().apply { setPadding(u.dp(12), u.dp(12), u.dp(12), u.dp(14)) }
+        val sc = ScrollView(this).apply { addView(side); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(13, 20, 36), Color.rgb(16, 25, 44))) }
         v.addView(sc, FrameLayout.LayoutParams(sideW, -1, Gravity.END).apply { topMargin = u.dp(44) })
-        pcInfo = u.text("", 13f)
-        side.addView(pcInfo)
-        side.addView(u.space(1, 8))
+        v.addView(View(this).apply { setBackgroundColor(Color.argb(40, 140, 170, 220)) }, FrameLayout.LayoutParams(u.dp(1), -1, Gravity.END).apply { topMargin = u.dp(44); rightMargin = sideW })
+        fun caps(t: String) = u.text(t, 10f, C.MUT, true).apply { letterSpacing = 0.08f }
+        fun section(title: String): LinearLayout {
+            val box = u.col().apply { background = u.bg(Color.argb(16, 255, 255, 255), 12f, Color.argb(26, 255, 255, 255)); setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10)) }
+            box.addView(caps(title))
+            box.addView(u.space(1, 7))
+            side.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
+            return box
+        }
+        pcInfo = u.text("", 12f, Color.argb(220, 238, 243, 255)).apply { setLineSpacing(u.dp(2).toFloat(), 1f) }
+        section("обстановка").addView(pcInfo)
+        val ts = section("инструменты")
         val tools = GridLayout(this).apply { columnCount = 2 }
         for ((t, l, ic) in listOf(Triple("brush", "Кисть", "brush"), Triple("erase", "Ластик", "eraser"), Triple("zone", "Зона", "mouse-pointer-click"), Triple("pan", "Двигать", "move"))) {
             val b = u.button(l, ic) { Native.cmd("pctool", 0, 0, t); refreshUi() }
             pcTools[t] = b
-            tools.addView(b, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0; setMargins(u.dp(3), u.dp(3), u.dp(3), u.dp(3)) })
+            tools.addView(b, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply { width = 0; setMargins(u.dp(2), u.dp(2), u.dp(2), u.dp(2)) })
         }
-        side.addView(tools)
+        ts.addView(tools)
         val sb = SeekBar(this).apply { max = 13; progress = 3; setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { Native.cmd("pcbr", (p + 1).toLong(), 0, "") }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         }) }
-        side.addView(u.row(u.text("Кисть", 13f, C.MUT), sb.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 8))
-        side.addView(u.row(u.button("Выбрать всё", "check-check") { Native.cmd("pcall", 1, 0, ""); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
-            u.button("Снять выбор", "x") { Native.cmd("pcall", 0, 0, ""); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 6))
-        side.addView(u.space(1, 12))
-        side.addView(u.text("Выделенное", 13f, C.TXT, true))
+        ts.addView(u.row(u.text("Размер кисти", 12f, C.MUT), sb.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 6).apply { setPadding(u.dp(2), u.dp(6), 0, u.dp(4)) })
+        ts.addView(u.row(u.button("Выбрать всё", "check-check") { Native.cmd("pcall", 1, 0, ""); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+            u.button("Снять", "x") { Native.cmd("pcall", 0, 0, ""); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4))
+        val ss = section("выделенное")
         pcName = EditText(this).apply {
-            hint = "Название нового региона"; setHintTextColor(C.MUT); setTextColor(C.TXT); background = u.bg(Color.argb(102, 0, 0, 0), 9f); isSingleLine = true
-            setPadding(u.dp(8), u.dp(7), u.dp(8), u.dp(7))
+            hint = "Название нового региона"; setHintTextColor(C.MUT); setTextColor(C.TXT); textSize = 13.5f
+            background = u.bg(Color.argb(90, 0, 0, 0), 9f, Color.argb(30, 255, 255, 255)); isSingleLine = true
+            setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8))
         }
-        side.addView(pcName, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(6), 0, u.dp(6)) })
-        side.addView(u.row(u.button("Новый регион", "plus") { Native.cmd("pcitem", 0, -1, pcName?.text.toString()); pcName?.setText(""); hideKeyboard(); refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
-            u.button("Присоединить", "link") {
-                val pos = pcSpinner?.selectedItemPosition ?: -1
-                val r = if (pos >= 0 && pos < pcRegs.length()) pcRegs.getJSONArray(pos).getLong(0) else -1L
-                Native.cmd("pcitem", 1, r, ""); refreshUi()
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 6))
-        pcSpinner = Spinner(this).apply { background = u.bg(Color.argb(102, 0, 0, 0), 9f) }
-        side.addView(pcSpinner, LinearLayout.LayoutParams(-1, u.dp(40)).apply { setMargins(0, u.dp(6), 0, u.dp(6)) })
-        side.addView(u.space(1, 6))
-        side.addView(u.text("Условия договора", 13f, C.TXT, true))
+        ss.addView(pcName, LinearLayout.LayoutParams(-1, -2))
+        ss.addView(u.button("Новый регион", "plus") { Native.cmd("pcitem", 0, -1, pcName?.text.toString()); pcName?.setText(""); hideKeyboard(); refreshUi() }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(6), 0, u.dp(10)) })
+        pcSpinner = Spinner(this).apply { background = u.bg(Color.argb(90, 0, 0, 0), 9f, Color.argb(30, 255, 255, 255)) }
+        ss.addView(pcSpinner, LinearLayout.LayoutParams(-1, u.dp(40)))
+        ss.addView(u.button("Присоединить к региону", "link") {
+            val pos = pcSpinner?.selectedItemPosition ?: -1
+            val r = if (pos >= 0 && pos < pcRegs.length()) pcRegs.getJSONArray(pos).getLong(0) else -1L
+            Native.cmd("pcitem", 1, r, ""); refreshUi()
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(6), 0, 0) })
         pcItems = u.col()
-        side.addView(pcItems)
-        side.addView(u.space(1, 10))
-        side.addView(u.row(u.button("Подписать мир", "pen-line", cls = "p") { Native.cmd("pcsign", 0, 0, ""); lastPc = ""; refreshUi(); save() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
-            u.button("Отмена") { Native.cmd("pcclose", 0, 0, ""); lastPc = ""; refreshUi() }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 6))
+        section("условия договора").addView(pcItems)
+        side.addView(u.row(u.icon("pen-line", C.TXT, 18), u.text("Подписать мир", 14.5f, C.TXT, true), gap = 8).apply {
+            gravity = Gravity.CENTER
+            background = u.bg(Color.rgb(36, 128, 74), 12f, Color.argb(90, 140, 255, 180))
+            setOnClickListener { Native.cmd("pcsign", 0, 0, ""); lastPc = ""; refreshUi(); save() }
+        }, LinearLayout.LayoutParams(-1, u.dp(46)).apply { setMargins(0, u.dp(2), 0, u.dp(6)) })
+        side.addView(u.text("Отмена", 13f, C.MUT, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, u.dp(8), 0, u.dp(8))
+            setOnClickListener { Native.cmd("pcclose", 0, 0, ""); lastPc = ""; refreshUi() }
+        }, LinearLayout.LayoutParams(-1, -2))
         pcSide = side
         // transparent area over the map: the GL view below receives touches
         root.addView(v, FrameLayout.LayoutParams(-1, -1))
