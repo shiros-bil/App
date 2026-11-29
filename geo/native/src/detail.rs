@@ -1,5 +1,5 @@
-// Detailed map layer for close zoom: OSM roads and railways, settlements (both read tile by tile from
-// packed files inside the APK, never from the network).
+// Detailed map layer for close zoom: OSM roads and railways, read tile by tile from a packed file
+// inside the APK, never from the network.
 use crate::topo::{MH, MW};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,9 +14,6 @@ pub const K_LOAD: f32 = 44.0;
 pub const K_MAJOR: f32 = 60.0;
 pub const K_PRIMARY: f32 = 100.0;
 pub const K_SECONDARY: f32 = 170.0;
-pub const K_TOWN: f32 = 60.0;
-pub const K_VILLAGE: f32 = 170.0;
-pub const K_HAMLET: f32 = 400.0;
 
 pub fn tile_origin_q(t: usize, q: i64) -> (i64, i64) {
     let (w, h) = (MW as i64 * q, MH as i64 * q);
@@ -93,21 +90,6 @@ impl<'a> Rd<'a> {
         let v = self.v();
         ((v >> 1) as i64) ^ -((v & 1) as i64)
     }
-    fn u8(&mut self) -> u8 {
-        let c = self.b.get(self.p).copied().unwrap_or(0);
-        self.p += 1;
-        c
-    }
-}
-
-#[derive(Clone)]
-pub struct Place {
-    pub x: f32,
-    pub y: f32,
-    // 0 city, 1 town, 2 village, 3 hamlet
-    pub kind: u8,
-    pub pop: u32,
-    pub name: String,
 }
 
 pub struct RoadTile {
@@ -120,13 +102,11 @@ pub struct RoadTile {
 pub struct DTile {
     pub org: [f64; 2],
     pub roads: Option<RoadTile>,
-    pub places: Vec<Place>,
     pub used: u64,
 }
 
 pub struct Detail {
     roads: Option<Pack>,
-    places: Option<Pack>,
     pub q: i64,
     pub tiles: HashMap<u32, DTile>,
     pub frame: u64,
@@ -162,45 +142,17 @@ fn decode_roads(b: &[u8], org_q: (i64, i64), q: i64) -> RoadTile {
     RoadTile { segs, rng }
 }
 
-fn decode_places(b: &[u8], org_q: (i64, i64), q: i64) -> Vec<Place> {
-    let mut r = Rd { b, p: 0 };
-    let n = r.v();
-    let inv = 1.0 / q as f64;
-    let mut out = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let x = r.v() as f64 * inv;
-        let y = r.v() as f64 * inv;
-        let kind = r.u8();
-        let pl = r.u8();
-        let pop = if pl == 0 { 0 } else { (2f64.powf(pl as f64 / 8.0)) as u32 };
-        let nl = r.u8() as usize;
-        let e = (r.p + nl).min(b.len());
-        let name = String::from_utf8_lossy(&b[r.p..e]).into_owned();
-        r.p = e;
-        let _ = org_q;
-        out.push(Place { x: x as f32, y: y as f32, kind, pop, name });
-    }
-    out
-}
-
 impl Detail {
-    pub fn open(rpath: &str, roads_off: u64, ppath: &str, places_off: u64) -> Detail {
+    pub fn open(rpath: &str, roads_off: u64) -> Detail {
         let roads = if rpath.is_empty() { None } else { Pack::open(rpath, roads_off, b"RDS1") };
-        let places = if ppath.is_empty() { None } else { Pack::open(ppath, places_off, b"PLC1") };
-        let q = roads.as_ref().map(|p| p.q).or(places.as_ref().map(|p| p.q)).unwrap_or(2048);
-        Detail { roads, places, q, tiles: HashMap::new(), frame: 0, evicted: vec![] }
+        let q = roads.as_ref().map(|p| p.q).unwrap_or(2048);
+        Detail { roads, q, tiles: HashMap::new(), frame: 0, evicted: vec![] }
     }
     pub fn empty() -> Detail {
-        Detail { roads: None, places: None, q: 2048, tiles: HashMap::new(), frame: 0, evicted: vec![] }
-    }
-    pub fn set_places(&mut self, path: &str, off: u64) -> bool {
-        self.places = Pack::open(path, off, b"PLC1");
-        self.evicted.extend(self.tiles.keys().copied());
-        self.tiles.clear();
-        self.places.is_some()
+        Detail { roads: None, q: 2048, tiles: HashMap::new(), frame: 0, evicted: vec![] }
     }
     pub fn available(&self) -> bool {
-        self.roads.is_some() || self.places.is_some()
+        self.roads.is_some()
     }
     // tiles covering a map rectangle (x may run past the date line; returned with their x shift)
     pub fn tiles_in(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<(usize, f32)> {
@@ -232,7 +184,7 @@ impl Detail {
                 d.used = self.frame;
                 continue;
             }
-            let has = self.roads.as_ref().map(|p| p.has(t)).unwrap_or(false) || self.places.as_ref().map(|p| p.has(t)).unwrap_or(false);
+            let has = self.roads.as_ref().map(|p| p.has(t)).unwrap_or(false);
             if !has {
                 continue;
             }
@@ -242,21 +194,20 @@ impl Detail {
         }
         todo.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut all = true;
-        let (rq, pq) = (p_q(&self.roads), p_q(&self.places));
+        let rq = p_q(&self.roads);
         for (n, &(_, t)) in todo.iter().enumerate() {
             if n > 0 && t0.elapsed().as_secs_f64() * 1000.0 > budget_ms {
                 all = false;
                 break;
             }
             let roads = self.roads.as_mut().and_then(|p| p.tile(t)).map(|b| decode_roads(&b, tile_origin_q(t, rq), rq));
-            let places = self.places.as_mut().and_then(|p| p.tile(t)).map(|b| decode_places(&b, tile_origin_q(t, pq), pq)).unwrap_or_default();
-            self.tiles.insert(t as u32, DTile { org: tile_origin(t, self.q), roads, places, used: self.frame });
+            self.tiles.insert(t as u32, DTile { org: tile_origin(t, self.q), roads, used: self.frame });
         }
         // forget least recently seen tiles once the cache is big (count, or decoded segments ~20 bytes each)
-        let segs: usize = self.tiles.values().map(|d| d.roads.as_ref().map(|r| r.segs.len()).unwrap_or(0) + d.places.len()).sum();
+        let segs: usize = self.tiles.values().map(|d| d.roads.as_ref().map(|r| r.segs.len()).unwrap_or(0)).sum();
         if self.tiles.len() > 120 || segs > 3_000_000 {
             let f = self.frame;
-            let mut old: Vec<(u64, u32, usize)> = self.tiles.iter().filter(|(_, d)| d.used + 2 < f).map(|(k, d)| (d.used, *k, d.roads.as_ref().map(|r| r.segs.len()).unwrap_or(0) + d.places.len())).collect();
+            let mut old: Vec<(u64, u32, usize)> = self.tiles.iter().filter(|(_, d)| d.used + 2 < f).map(|(k, d)| (d.used, *k, d.roads.as_ref().map(|r| r.segs.len()).unwrap_or(0))).collect();
             old.sort();
             let (mut n, mut sg) = (self.tiles.len(), segs);
             for (_, k, c) in old {

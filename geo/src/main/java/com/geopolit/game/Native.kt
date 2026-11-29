@@ -7,8 +7,7 @@ object Native {
     external fun stage(): String
     external fun load(nations: ByteArray, lo: ByteArray, mid: ByteArray, hi: ByteArray, water: ByteArray, marine: ByteArray,
                       cities: ByteArray, roadGrid: ByteArray, fontRegular: ByteArray, fontSerif: ByteArray): Boolean
-    external fun detail(path: String, roadsOff: Long, placesOff: Long): Boolean
-    external fun detailPlaces(path: String, placesOff: Long): Boolean
+    external fun detail(path: String, roadsOff: Long): Boolean
     external fun surfaceCreated(): String
     external fun image(slot: Int, w: Int, h: Int, rgba: ByteArray)
     external fun resize(w: Float, h: Float, dpr: Float)

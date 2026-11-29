@@ -130,11 +130,8 @@ class MainActivity : Activity() {
                 readFont("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf"),
                 readFont("NotoSerif-Bold.ttf", "DroidSerif-Bold.ttf", "NotoSerif-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Regular.ttf")) } finally { done.set(true) }
             if (ok) {
-                // OSM roads, railways and settlements for close zoom (one file each, read tile by tile)
-                val rd = assetSlice("roads.bin"); val pl = assetSlice("places.bin")
-                if (rd != null && pl != null && rd.first == pl.first) Native.detail(rd.first, rd.second, pl.second)
-                else if (rd != null) Native.detail(rd.first, rd.second, -1)
-                if (pl != null && (rd == null || rd.first != pl.first)) Native.detailPlaces(pl.first, pl.second)
+                // OSM roads and railways for close zoom (read tile by tile)
+                assetSlice("roads.bin")?.let { Native.detail(it.first, it.second) }
             }
             setLoad("Подготовка графики…", 100)
             runOnUiThread {

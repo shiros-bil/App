@@ -1662,7 +1662,6 @@ impl App {
         }
         self.city_boxes.clear();
         self.draw_cities(ox, kd);
-        self.draw_places(ox, kd);
         if k >= 1.6 {
             let canals: Vec<Vec<[f32; 2]>> = self.w.rivers.iter().filter(|v| v.canal).map(|v| v.lines[0].clone()).collect();
             for l in canals {

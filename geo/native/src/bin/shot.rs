@@ -18,7 +18,7 @@ fn main() {
     eprintln!("load {:?}", t0.elapsed());
     let fonts = vec![std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap(), std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf").unwrap()];
     let mut app = App::new(wd, fonts);
-    app.det = geopolit::detail::Detail::open(&format!("{}/roads.bin", dir), 0, &format!("{}/places.bin", dir), 0);
+    app.det = geopolit::detail::Detail::open(&format!("{}/roads.bin", dir), 0);
     eprintln!("detail {}", app.det.available());
     let (sw, sh) = (1600i32, 800i32);
     app.resize(sw as f32, sh as f32, 2.0);
@@ -257,7 +257,7 @@ fn main() {
                 let mut worst = (0.0f64, 0usize, 0usize);
                 let mut tot = 0.0;
                 for t in 0..TX * TY {
-                    let mut d = Detail::open(&format!("{}/roads.bin", dir), 0, &format!("{}/places.bin", dir), 0);
+                    let mut d = Detail::open(&format!("{}/roads.bin", dir), 0);
                     let t0 = std::time::Instant::now();
                     d.ensure(&[(t, 0.0)], 0.0, 0.0, 1e9);
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;

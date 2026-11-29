@@ -112,21 +112,15 @@ pub extern "system" fn Java_com_geopolit_game_Native_load<'l>(
     r.is_ok() as jboolean
 }
 
-// close-zoom data packed in the APK: file path (the APK itself) and the byte offsets of roads.bin / places.bin
+// close-zoom roads packed in the APK: file path (the APK itself) and the byte offset of roads.bin
 #[no_mangle]
-pub extern "system" fn Java_com_geopolit_game_Native_detail<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, path: JString<'l>, roads_off: jlong, places_off: jlong) -> jboolean {
+pub extern "system" fn Java_com_geopolit_game_Native_detail<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, path: JString<'l>, roads_off: jlong) -> jboolean {
     let p = jstr(&mut env, &path);
     with_app(|a| {
-        a.det = detail::Detail::open(if roads_off >= 0 { &p } else { "" }, roads_off.max(0) as u64, if places_off >= 0 { &p } else { "" }, places_off.max(0) as u64);
+        a.det = detail::Detail::open(if roads_off >= 0 { &p } else { "" }, roads_off.max(0) as u64);
         a.det.available()
     })
     .unwrap_or(false) as jboolean
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_geopolit_game_Native_detailPlaces<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, path: JString<'l>, places_off: jlong) -> jboolean {
-    let p = jstr(&mut env, &path);
-    with_app(|a| a.det.set_places(&p, places_off.max(0) as u64)).unwrap_or(false) as jboolean
 }
 
 #[no_mangle]
