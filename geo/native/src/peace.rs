@@ -424,6 +424,7 @@ impl Sim {
         self.g.war.retain(|&w| w != x);
         self.g.capit.retain(|&w| w != x);
         self.g.war_me.retain(|&w| w != x);
+        self.g.war_t.remove(&x);
         self.socc_clean();
         self.drop_dead_fronts(x);
         self.g.rel.insert(x, -20.0);

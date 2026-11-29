@@ -1,6 +1,9 @@
 package com.geopolit.game
 
+import android.animation.ValueAnimator
 import android.app.Activity
+import android.graphics.drawable.GradientDrawable
+import android.view.animation.LinearInterpolator
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Bundle
@@ -171,8 +174,9 @@ class MainActivity : Activity() {
     private lateinit var dateT: TextView
     private lateinit var clockT: TextView
     private lateinit var moneyChip: LinearLayout
-    private lateinit var warBtn: LinearLayout
+    private lateinit var warBtn: FrameLayout
     private lateinit var warN: TextView
+    private var fireAnim: ValueAnimator? = null
     private val spdBtns = ArrayList<View>()
 
     private fun buildHud() {
@@ -187,16 +191,57 @@ class MainActivity : Activity() {
         hud = u.row(meChip, moneyChip, u.chip(u.icon("users", C.GOLD, 16), popT), u.chip(army, armyT), gap = 4)
         hud.visibility = View.GONE
         root.addView(hud, u.lp(-2, -2, Gravity.START or Gravity.TOP, 8, 8, 0, 0))
-        // war indicator (under the income): a red flame while we are at war; opens the war window
-        warN = u.text("", 12f, C.TXT, true)
-        warBtn = u.row(u.icon("flame", C.TXT, 16), warN, gap = 4).apply {
-            background = u.bg(Color.rgb(200, 40, 40), 12f, Color.argb(90, 255, 160, 160))
-            setPadding(u.dp(9), u.dp(4), u.dp(9), u.dp(4))
+        // conflict indicator (under the income): a burning flame with a glow around its edges; opens the
+        // conflict window. No text, only the number of conflicts when there are several.
+        warN = u.text("", 11f, C.TXT, true).apply { visibility = View.GONE }
+        val glow = View(this).apply {
+            background = GradientDrawable().apply {
+                gradientType = GradientDrawable.RADIAL_GRADIENT
+                gradientRadius = u.dp(30).toFloat()
+                colors = intArrayOf(Color.argb(200, 255, 140, 30), Color.argb(90, 255, 70, 10), Color.argb(0, 255, 40, 0))
+            }
+        }
+        val flame = u.icon("flame", Color.rgb(255, 170, 40), 20)
+        val coreBg = u.bg(Color.rgb(120, 20, 14), 14f, Color.rgb(255, 140, 40))
+        val core = u.row(flame, warN, gap = 3).apply {
+            background = coreBg
+            setPadding(u.dp(8), u.dp(5), u.dp(8), u.dp(5))
+            gravity = Gravity.CENTER
+        }
+        warBtn = FrameLayout(this).apply {
+            clipChildren = false; clipToPadding = false
+            addView(glow, FrameLayout.LayoutParams(u.dp(60), u.dp(48), Gravity.CENTER))
+            addView(core, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            minimumWidth = u.dp(60); minimumHeight = u.dp(48)
             contentDescription = "wars"
             visibility = View.GONE
             setOnClickListener { showWars() }
         }
-        root.addView(warBtn, u.lp(-2, -2, Gravity.START or Gravity.TOP, 8, 44, 0, 0))
+        root.clipChildren = false
+        flame.pivotY = u.dp(20).toFloat()
+        flame.pivotX = u.dp(10).toFloat()
+        fireAnim = ValueAnimator.ofFloat(0f, 1000f).apply {
+            duration = 1000_000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                if (warBtn.visibility != View.VISIBLE) return@addUpdateListener
+                val t = (it.animatedValue as Float)
+                // flicker: a few unrelated waves, like a live flame
+                val f = (0.5f * Math.sin(t * 9.1).toFloat() + 0.3f * Math.sin(t * 23.7 + 1.3).toFloat() + 0.2f * Math.sin(t * 41.3 + 0.7).toFloat())
+                val g = (0.6f * Math.sin(t * 5.3).toFloat() + 0.4f * Math.sin(t * 13.9 + 2.1).toFloat())
+                flame.scaleY = 1f + 0.13f * f
+                flame.scaleX = 1f - 0.06f * f
+                flame.rotation = 5f * g
+                val heat = (0.5f + 0.5f * f).coerceIn(0f, 1f)
+                flame.setColorFilter(Color.rgb(255, (120 + 110 * heat).toInt(), (20 + 60 * heat).toInt()))
+                glow.alpha = (0.55f + 0.4f * (0.5f + 0.5f * g)).coerceIn(0f, 1f)
+                glow.scaleX = 1f + 0.12f * g; glow.scaleY = 1f + 0.16f * f
+                coreBg.setStroke(u.dp(2), Color.argb((150 + 100 * heat).toInt(), 255, (110 + 90 * heat).toInt(), 30))
+            }
+            start()
+        }
+        root.addView(warBtn, u.lp(-2, -2, Gravity.START or Gravity.TOP, 0, 34, 0, 0))
         dateT = u.text("", 12.5f, C.TXT, true); clockT = u.text("", 12f, C.MUT, true)
         val clock = u.row(u.icon("calendar", C.GOLD), dateT, clockT, gap = 6).apply { setPadding(u.dp(4), 0, u.dp(8), 0) }
         tbox = u.row(clock, gap = 2).apply { background = u.bg(C.PANEL, 12f); setPadding(u.dp(8), u.dp(3), u.dp(3), u.dp(3)); visibility = View.GONE }
@@ -230,8 +275,8 @@ class MainActivity : Activity() {
         moneyT.text = j.optString("money"); incT.text = j.optString("inc"); popT.text = j.optString("pop"); armyT.text = j.optString("army")
         val wn = j.optInt("war")
         warBtn.visibility = if (wn > 0 && pcView == null) View.VISIBLE else View.GONE
-        warN.text = if (wn > 1) wn.toString() else "Война"
-        if (moneyChip.width > 0) warBtn.translationX = (moneyChip.left).toFloat()
+        warN.text = wn.toString(); warN.visibility = if (wn > 1) View.VISIBLE else View.GONE
+        if (moneyChip.width > 0) warBtn.translationX = (u.dp(8) + moneyChip.left).toFloat()
         dateT.text = j.optString("date"); clockT.text = j.optString("clock")
         val sp = j.optInt("speed")
         for ((i, b) in spdBtns.withIndex()) b.background = if (i == minOf(sp, 3)) u.bg(C.ACC, 9f, Color.TRANSPARENT) else null
@@ -495,55 +540,97 @@ class MainActivity : Activity() {
         c.addView(u.button("Новая игра", cls = "r") { restart() }, LinearLayout.LayoutParams(bl))
         modal(c)
     }
-    // war window: the two sides (aggressor = red team, defenders = blue), a bar showing who is winning,
-    // and a big peace button that opens the peace conference
+    // conflict window, grand-strategy style: attackers (red) on the left, defenders (blue) on the right, each
+    // with its leader's big flag and the members with their participation; a balance bar between them;
+    // side-by-side comparison rows (value | what | value); a big peace button that opens the conference
     private fun showWars() {
         val j = try { JSONObject(Native.cmd("wars", 0, 0, "")) } catch (_: Throwable) { return }
         val wars = j.optJSONArray("wars") ?: JSONArray()
         if (wars.length() == 0) return
-        val c = u.col().apply { gravity = Gravity.CENTER_HORIZONTAL }
-        c.addView(u.row(u.icon("flame", C.BAD, 22), u.text(if (wars.length() > 1) "Войны" else "Война", 20f, C.TXT, true), gap = 8))
-        val list = u.col()
         val blue = Color.rgb(60, 120, 230)
         val red = Color.rgb(215, 50, 50)
+        val c = u.col()
+        val list = u.col()
         for (i in 0 until wars.length()) {
             val w = wars.getJSONObject(i)
             val card = u.col().apply { background = u.bg(C.PANEL, 14f); setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(12)) }
-            fun team(arr: JSONArray?, title: String, col: Int, alignEnd: Boolean): LinearLayout {
-                val t = u.col().apply { gravity = if (alignEnd) Gravity.END else Gravity.START }
-                t.addView(u.text(title, 11f, col, true))
-                t.addView(u.space(1, 4))
-                if (arr != null) for (k in 0 until arr.length()) {
-                    val n = arr.getJSONObject(k)
-                    t.addView(u.row(u.flag(n.optString("flag"), 24, 17), u.text(n.optString("name"), 13.5f, C.TXT, true), gap = 6))
+            // header: name of the conflict, when it started
+            card.addView(u.row(u.icon("flame", Color.rgb(255, 150, 40), 18), u.text(w.optString("title"), 16f, C.TXT, true), gap = 6))
+            val since = w.optString("since")
+            if (since.isNotEmpty()) { card.addView(u.space(1, 2)); card.addView(u.text(since, 11.5f, C.MUT)) }
+            card.addView(u.space(1, 10))
+            fun side(o: JSONObject?, title: String, col: Int, end: Boolean): LinearLayout {
+                val t = u.col().apply { gravity = if (end) Gravity.END else Gravity.START; background = u.bg(Color.argb(40, Color.red(col), Color.green(col), Color.blue(col)), 12f, Color.argb(120, Color.red(col), Color.green(col), Color.blue(col))); setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8)) }
+                t.addView(u.text(title, 10.5f, col, true))
+                t.addView(u.space(1, 6))
+                val ld = o?.optJSONObject("leader")
+                if (ld != null) {
+                    t.addView(u.flag(ld.optString("flag"), 64, 44))
+                    t.addView(u.space(1, 4))
+                    t.addView(u.text(ld.optString("name"), 14f, C.TXT, true))
+                }
+                val ms = o?.optJSONArray("members")
+                if (ms != null && ms.length() > 0) {
+                    t.addView(u.space(1, 8))
+                    t.addView(u.text("Участники", 10.5f, C.MUT, true))
+                    for (k in 0 until ms.length()) {
+                        val m = ms.getJSONObject(k)
+                        t.addView(u.space(1, 3))
+                        val r = if (end) u.row(u.text(m.optString("part"), 11.5f, C.MUT), u.text(m.optString("name"), 12.5f, C.TXT), u.flag(m.optString("flag"), 20, 14), gap = 6)
+                                else u.row(u.flag(m.optString("flag"), 20, 14), u.text(m.optString("name"), 12.5f, C.TXT), u.text(m.optString("part"), 11.5f, C.MUT), gap = 6)
+                        t.addView(r)
+                    }
                 }
                 return t
             }
             val sides = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            sides.addView(team(w.optJSONArray("red"), "АГРЕССОР", red, false), LinearLayout.LayoutParams(0, -2, 1f))
-            sides.addView(u.icon("swords", C.MUT, 20))
-            sides.addView(team(w.optJSONArray("blue"), "ОБОРОНА", blue, true), LinearLayout.LayoutParams(0, -2, 1f))
+            sides.addView(side(w.optJSONObject("red"), "АТАКУЮЩИЕ", red, false), LinearLayout.LayoutParams(0, -2, 1f))
+            sides.addView(u.col().apply { gravity = Gravity.CENTER; addView(u.icon("swords", C.MUT, 24)) }, LinearLayout.LayoutParams(u.dp(40), -2))
+            sides.addView(side(w.optJSONObject("blue"), "ОБОРОНЯЮЩИЕСЯ", blue, true), LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(sides)
-            card.addView(u.space(1, 10))
+            card.addView(u.space(1, 12))
+            // balance bar
             val rs = w.optDouble("red_share", 0.5).toFloat().coerceIn(0.02f, 0.98f)
-            val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(C.PANEL2, 6f) }
-            bar.addView(View(this).apply { background = u.bg(red, 6f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(0, u.dp(12), rs))
-            bar.addView(View(this).apply { background = u.bg(blue, 6f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(0, u.dp(12), 1f - rs))
-            card.addView(bar, LinearLayout.LayoutParams(-1, u.dp(12)))
-            card.addView(u.space(1, 6))
-            card.addView(u.text(w.optString("lead"), 12.5f, C.TXT, true))
-            card.addView(u.space(1, 2))
-            val extra = "Занято у противника: " + w.optString("occ_foe") + " · потеряно: " + w.optString("occ_me") + if (w.optBoolean("capit")) " · капитулировал" else ""
-            card.addView(u.text(extra, 11.5f, C.MUT))
+            val bl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            bl.addView(u.text("${Math.round(rs * 100)}%", 12f, red, true), LinearLayout.LayoutParams(0, -2, 1f))
+            bl.addView(u.text("${Math.round((1 - rs) * 100)}%", 12f, blue, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(bl)
+            card.addView(u.space(1, 3))
+            val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(C.PANEL2, 7f) }
+            bar.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(14), rs))
+            bar.addView(View(this).apply { setBackgroundColor(Color.WHITE) }, LinearLayout.LayoutParams(u.dp(2), u.dp(14)))
+            bar.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(14), 1f - rs))
+            card.addView(bar, LinearLayout.LayoutParams(-1, u.dp(14)))
+            card.addView(u.space(1, 5))
+            card.addView(u.text(w.optString("lead") + if (w.optBoolean("capit")) " · противник капитулировал" else "", 12f, C.TXT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
             card.addView(u.space(1, 10))
+            // comparison rows
+            val rows = w.optJSONArray("rows") ?: JSONArray()
+            for (k in 0 until rows.length()) {
+                val r = rows.getJSONArray(k)
+                val line = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    setPadding(u.dp(6), u.dp(5), u.dp(6), u.dp(5))
+                    if (k % 2 == 0) background = u.bg(Color.argb(28, 255, 255, 255), 6f, Color.TRANSPARENT)
+                }
+                line.addView(u.text(r.optString(0), 12.5f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(u.text(r.optString(1), 11.5f, C.MUT).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1.3f))
+                line.addView(u.text(r.optString(2), 12.5f, C.TXT, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(line, LinearLayout.LayoutParams(-1, -2))
+            }
+            card.addView(u.space(1, 12))
             val x = w.optLong("x")
-            card.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(-1, u.dp(52)))
-            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(10), 0, 0) })
+            card.addView(u.button("Мир", "bird", cls = "g") { closeModal(); Native.cmd("peace", x, 0, ""); refreshUi() }, LinearLayout.LayoutParams(-1, u.dp(54)))
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { if (i > 0) setMargins(0, u.dp(10), 0, 0) })
         }
+        val wdt = minOf(u.dp(560), resources.displayMetrics.widthPixels - u.dp(72))
+        val hgt = resources.displayMetrics.heightPixels - u.dp(140)
         val sc = ScrollView(this).apply { addView(list) }
-        c.addView(sc, LinearLayout.LayoutParams(u.dp(320), -2))
-        c.addView(u.space(1, 10))
-        c.addView(u.button("Закрыть") { closeModal() }, LinearLayout.LayoutParams(u.dp(320), -2))
+        c.addView(sc, LinearLayout.LayoutParams(wdt, -2).apply { height = -2 })
+        sc.layoutParams = LinearLayout.LayoutParams(wdt, -2)
+        sc.post { if (sc.height > hgt) sc.layoutParams = LinearLayout.LayoutParams(wdt, hgt) }
+        c.addView(u.space(1, 8))
+        c.addView(u.button("Закрыть") { closeModal() }, LinearLayout.LayoutParams(wdt, -2))
         modal(c)
     }
     private fun gameOver(win: Boolean) {

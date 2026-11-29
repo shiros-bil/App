@@ -140,6 +140,9 @@ pub struct Game {
     // wars the player declared (the player is the aggressor in those)
     #[serde(default)]
     pub war_me: Vec<u16>,
+    // day each of the player's wars began
+    #[serde(default)]
+    pub war_t: HashMap<u16, i64>,
     #[serde(default)]
     pub ctl: Vec<u32>,
 }
@@ -301,8 +304,11 @@ impl Sim {
         &self.w.nations[n as usize].n
     }
     pub fn date_str(&self) -> String {
+        self.day_str(self.g.day)
+    }
+    pub fn day_str(&self, day: i64) -> String {
         // days since 2026-01-01
-        let mut d = self.g.day;
+        let mut d = day;
         let mut y = 2026i64;
         loop {
             let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
@@ -727,6 +733,7 @@ impl Sim {
                 if !self.g.war_me.contains(&x) {
                     self.g.war_me.push(x);
                 }
+                self.g.war_t.insert(x, self.g.day);
                 self.g.rel.insert(x, -100.0);
                 self.g.nat[me as usize].stab -= 4.0;
                 let s = format!("Вы объявили войну: {}!", self.nm(x));

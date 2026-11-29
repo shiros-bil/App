@@ -737,25 +737,48 @@ impl App {
         json!({"name":s.nm(p),"flag":self.flag(p),"money":format!("${}",fmt(n.money)),"inc":format!(" +{}/мес",fmt(s.daily_inc(p)*30.0)),
           "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed,"war":s.g.war.len()})
     }
-    // the player's wars: sides (aggressor = red team, defenders = blue), who is winning, peace button
+    // the player's conflicts, laid out like a grand-strategy overview: attackers (red) left, defenders (blue)
+    // right, each with its leader and members with participation; a balance bar; side-by-side comparison rows
     pub fn wars_json(&self) -> String {
         let s = &self.s;
         let me = s.g.player;
+        let my_divs = s.g.divs.len();
         let mut v: Vec<Value> = Vec::new();
         for &x in &s.g.war {
             let occ_foe = 1.0 - s.held_share(x);
             let occ_me = s.lost_share(x);
             let (am, ax) = (s.g.nat[me as usize].army.max(1.0), s.g.nat[x as usize].army.max(1.0));
-            // my side's share of the war: mostly land taken, a little army strength
             let mine = (0.5 + 0.5 * (occ_foe - occ_me) + 0.1 * (am - ax) / (am + ax)).clamp(0.02, 0.98);
             let agg_me = s.g.war_me.contains(&x);
-            let side = |n: u16| json!({"name":s.nm(n),"flag":self.flag(n)});
-            let (red, blue) = if agg_me { (side(me), side(x)) } else { (side(x), side(me)) };
+            let member = |n: u16| json!({"name":s.nm(n),"flag":self.flag(n),"part":"100%","lead":true});
+            let (ra, ba) = if agg_me { (me, x) } else { (x, me) };
             let red_share = if agg_me { mine } else { 1.0 - mine };
+            // comparison rows: [red value, label, blue value]
+            let stat = |n: u16| -> (String, String, String, String, String) {
+                (
+                    fmt_n(s.g.nat[n as usize].army),
+                    if n == me { my_divs.to_string() } else { "—".into() },
+                    format!("${}", fmt(s.daily_inc(n) * 30.0)),
+                    fmt_n(s.pop_of(n)),
+                    format!("ур. {:.1}", s.g.nat[n as usize].tech),
+                )
+            };
+            let (r, b) = (stat(ra), stat(ba));
+            let occ_r = if agg_me { occ_foe } else { occ_me };
+            let occ_b = if agg_me { occ_me } else { occ_foe };
+            let rows = json!([
+                [format!("{:.0}%", occ_r * 100.0), "Занято земли противника", format!("{:.0}%", occ_b * 100.0)],
+                [r.0, "Армия", b.0],
+                [r.1, "Дивизии", b.1],
+                [r.2, "Доход в месяц", b.2],
+                [r.3, "Население", b.3],
+                [r.4, "Технологии", b.4],
+            ]);
+            let since = s.g.war_t.get(&x).map(|&d| format!("с {} · {} дн.", s.day_str(d), s.g.day - d)).unwrap_or_default();
             let lead = if mine >= 0.5 { format!("Перевес на вашей стороне: {:.0}%", mine * 100.0) } else { format!("Перевес у противника: {:.0}%", (1.0 - mine) * 100.0) };
-            v.push(json!({"x":x,"red":[red],"blue":[blue],"red_share":red_share,"me_red":agg_me,"lead":lead,
-              "occ_foe":format!("{:.0}%", occ_foe * 100.0),"occ_me":format!("{:.0}%", occ_me * 100.0),
-              "capit":s.g.capit.contains(&x),"foe":s.nm(x)}));
+            v.push(json!({"x":x,"title":format!("{} — {}", s.nm(ra), s.nm(ba)),"since":since,
+              "red":{"leader":member(ra),"members":[member(ra)]},"blue":{"leader":member(ba),"members":[member(ba)]},
+              "red_share":red_share,"me_red":agg_me,"lead":lead,"rows":rows,"capit":s.g.capit.contains(&x)}));
         }
         json!({"wars":v}).to_string()
     }
