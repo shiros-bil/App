@@ -112,6 +112,9 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             click("Фронт")
             point(mn, 0)?.let { p -> gl { Native.drawTouch(0, p[0], p[1]); Native.drawTouch(2, p[0], p[1]) }; ui { a.refreshUi() } }
             click("speed3"); sleep(10000); shot("07_front")
+            // selected front: handles on its ends and one small action line
+            click("speed0"); gl { Native.cmd("fpick", 0, 0, "") }; ui { a.refreshUi() }; sleep(6000); shot("07b_front_sel")
+            click("fsel"); click("speed3")
             // plan: a line drawn across Mongolia
             click("План")
             point(mn, 0)?.let { p ->

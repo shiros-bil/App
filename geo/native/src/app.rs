@@ -46,6 +46,9 @@ pub struct App {
     pub draw: Option<String>,
     pub drawp: Vec<[f32; 2]>,
     pub draw_dn: [f32; 2],
+    // selected front (its ends get drag handles) and an end being dragged: (front id, end 0/1, line at drag start)
+    pub sel_front: Option<u32>,
+    pub hdrag: Option<(u32, usize, Vec<[f32; 2]>)>,
     pub own_seen: u64,
     pub z_flush_t: f64,
     pub cut_t: f64,
@@ -99,6 +102,8 @@ impl App {
             draw: None,
             drawp: vec![],
             draw_dn: [0.0, 0.0],
+            sel_front: None,
+            hdrag: None,
             own_seen: 0,
             z_flush_t: 0.0,
             cut_t: 0.0,
@@ -436,6 +441,44 @@ impl App {
         self.ui_ver += 1;
     }
 
+    // screen position of a map point, the wrap copy nearest to (x, y)
+    fn scr_near(&self, q: [f32; 2], x: f32) -> [f32; 2] {
+        let k = self.kk();
+        let ww = MW * k;
+        let mut sx = q[0] * k + self.cam.x;
+        while sx - x > ww / 2.0 {
+            sx -= ww;
+        }
+        while sx - x < -ww / 2.0 {
+            sx += ww;
+        }
+        [sx, q[1] * k + self.cam.y]
+    }
+    fn front_idx(&self, id: u32) -> Option<usize> {
+        self.s.g.fronts.iter().position(|f| f.id == id)
+    }
+    // front whose line passes within a finger's reach of a screen point
+    fn hit_front(&self, x: f32, y: f32) -> Option<u32> {
+        let mut best: Option<(u32, f32)> = None;
+        let lim = 14.0 * self.dpr;
+        for f in &self.s.g.fronts {
+            let l = &f.line;
+            for i in 1..l.len() {
+                let (a, b) = (self.scr_near(l[i - 1], x), self.scr_near(l[i], x));
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = (dx * dx + dy * dy).max(1e-6);
+                if l2 > (200.0 * self.dpr).powi(2) {
+                    continue; // a jump between separate pieces
+                }
+                let u = (((x - a[0]) * dx + (y - a[1]) * dy) / l2).clamp(0.0, 1.0);
+                let d = (a[0] + u * dx - x).hypot(a[1] + u * dy - y);
+                if d < lim && best.map(|b| d < b.1).unwrap_or(true) {
+                    best = Some((f.id, d));
+                }
+            }
+        }
+        best.map(|b| b.0)
+    }
     // tap on the map: returns JSON action for the UI layer
     pub fn tap(&mut self, x: f32, y: f32) -> String {
         if self.s.pc.is_some() {
@@ -447,6 +490,8 @@ impl App {
             if let Some(id) = self.hit_div(x, y) {
                 self.s.sel_div = if self.s.sel_div == Some(id) { None } else { Some(id) };
                 self.s.sels = if self.s.sel_div.is_some() { vec![id] } else { vec![] };
+                // a division of a front also selects that front (its ends become draggable)
+                self.sel_front = if self.s.sel_div.is_some() { self.s.g.fronts.iter().find(|f| f.divs.contains(&id)).map(|f| f.id) } else { None };
                 if self.s.sel_div.is_some() {
                     if let Some(i) = self.s.div_index(id) {
                         let d = &self.s.g.divs[i];
@@ -460,6 +505,17 @@ impl App {
                     }
                 }
                 self.close_panel();
+                return "{}".into();
+            }
+            // tap on a front line selects the front (tap it again, or elsewhere, to let go)
+            if self.s.sels.is_empty() && self.s.sel_div.is_none() {
+                if let Some(fid) = self.hit_front(x, y) {
+                    self.sel_front = if self.sel_front == Some(fid) { None } else { Some(fid) };
+                    self.close_panel();
+                    return "{}".into();
+                }
+            }
+            if self.sel_front.take().is_some() && self.s.sels.is_empty() && self.s.sel_div.is_none() {
                 return "{}".into();
             }
             if self.s.sels.len() > 1 && r >= 0 {
@@ -810,7 +866,12 @@ impl App {
         }
         let n = if !self.s.sels.is_empty() { self.s.sels.len() } else if self.s.sel_div.is_some() { 1 } else { 0 };
         let ready = self.s.g.fronts.iter().any(|f| f.plan.is_some() && !f.exec);
-        json!({"n":n,"sel":!self.s.sels.is_empty(),"draw":self.draw.clone().unwrap_or_default(),"ready":ready,"debug":self.debug})
+        let moving = self.s.sel_divs().iter().filter(|&&d| !self.s.g.divs[d].path.is_empty() || self.s.g.fronts.iter().any(|f| f.divs.contains(&self.s.g.divs[d].id))).count();
+        let front = self.sel_front.and_then(|id| self.s.g.fronts.iter().find(|f| f.id == id)).map(|f| {
+            let name = match f.t { Some(t) => format!("Фронт против {}", self.s.nm(t)), None => "Фронт".to_string() };
+            json!({"name":name,"divs":f.divs.len(),"plan":f.plan.is_some(),"exec":f.exec})
+        });
+        json!({"n":n,"sel":!self.s.sels.is_empty(),"draw":self.draw.clone().unwrap_or_default(),"ready":ready,"debug":self.debug,"front":front,"stop":moving})
     }
     pub fn ui_json(&mut self) -> String {
         let toasts = std::mem::take(&mut self.s.toasts);
@@ -957,6 +1018,23 @@ impl App {
             }
             "pcclose" => self.s.pc_close(),
             "wars" => return self.wars_json(),
+            "fdel" | "fplan" => {
+                if let Some(fi) = self.sel_front.and_then(|id| self.front_idx(id)) {
+                    if c == "fdel" {
+                        self.s.delete_front(fi);
+                        self.sel_front = None;
+                    } else {
+                        self.s.cancel_plan(fi);
+                    }
+                }
+            }
+            "fsel" => self.sel_front = None,
+            // select the first front (used by the automatic UI test)
+            "fpick" => self.sel_front = self.s.g.fronts.first().map(|f| f.id),
+            "stop" => {
+                self.s.stop_selected();
+                self.sel_front = None;
+            }
             _ => {}
         }
         "{}".into()
@@ -964,6 +1042,113 @@ impl App {
     pub fn g_plan(&mut self, fi: usize, p: Vec<[f32; 2]>) {
         self.s.g.fronts[fi].plan = Some(p);
         self.s.g.fronts[fi].exec = false;
+    }
+    // dragging an end of the selected front: shortens or lengthens it
+    fn handle_touch(&mut self, phase: i32, x: f32, y: f32) -> bool {
+        let q = self.to_map(x, y);
+        match phase {
+            0 => {
+                let fid = match self.sel_front {
+                    Some(f) => f,
+                    None => return false,
+                };
+                let fi = match self.front_idx(fid) {
+                    Some(i) => i,
+                    None => return false,
+                };
+                let f = &self.s.g.fronts[fi];
+                if f.exec || f.line.len() < 2 {
+                    return false;
+                }
+                let ends = [f.line[0], f.line[f.line.len() - 1]];
+                let lim = 26.0 * self.dpr;
+                let mut hit = None;
+                for (e, p) in ends.iter().enumerate() {
+                    let sp = self.scr_near(*p, x);
+                    if (sp[0] - x).hypot(sp[1] - y) < lim {
+                        hit = Some(e);
+                    }
+                }
+                match hit {
+                    Some(e) => {
+                        let line = self.s.g.fronts[fi].line.clone();
+                        self.hdrag = Some((fid, e, line));
+                        true
+                    }
+                    None => false,
+                }
+            }
+            1 | 2 => {
+                let (fid, e, orig) = match self.hdrag.clone() {
+                    Some(h) => h,
+                    None => return false,
+                };
+                let fi = match self.front_idx(fid) {
+                    Some(i) => i,
+                    None => {
+                        self.hdrag = None;
+                        return true;
+                    }
+                };
+                if let Some(t) = self.s.g.fronts[fi].t {
+                    // border front: the end snaps to the nearest point of the whole border with the enemy
+                    if let Some((pts, _)) = self.s.front_geom(t) {
+                        let mut b = (pts[0], f32::MAX);
+                        for p in &pts {
+                            let d = (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2);
+                            if d < b.1 {
+                                b = (*p, d);
+                            }
+                        }
+                        let mut ends = self.s.g.fronts[fi].ends.unwrap_or([orig[0], orig[orig.len() - 1]]);
+                        ends[e] = b.0;
+                        self.s.g.fronts[fi].ends = Some(ends);
+                        self.s.front_upd(fi);
+                    }
+                } else {
+                    // drawn front: cut back along the line, or extend it to the finger
+                    let mut b = (0usize, f32::MAX);
+                    for (i, p) in orig.iter().enumerate() {
+                        let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+                        if d < b.1 {
+                            b = (i, d);
+                        }
+                    }
+                    let mut l = if b.1 < 1.5 {
+                        if e == 0 { orig[b.0..].to_vec() } else { orig[..=b.0].to_vec() }
+                    } else if e == 0 {
+                        let mut v = vec![q];
+                        v.extend_from_slice(&orig);
+                        v
+                    } else {
+                        let mut v = orig.clone();
+                        v.push(q);
+                        v
+                    };
+                    if l.len() < 2 {
+                        l = if e == 0 { vec![q, orig[orig.len() - 1]] } else { vec![orig[0], q] };
+                    }
+                    self.s.g.fronts[fi].line = l;
+                }
+                if phase == 2 {
+                    self.hdrag = None;
+                    let ds = self.s.plan_divs(&self.s.g.fronts[fi]);
+                    if self.s.g.fronts[fi].t.is_some() {
+                        for &d in &ds {
+                            self.s.g.divs[d].cv = None;
+                        }
+                        self.s.g.fronts[fi].cv_s = 0;
+                        self.s.cover_front(fi, true);
+                    } else {
+                        let l = self.s.g.fronts[fi].line.clone();
+                        self.s.send_along(&ds, &l);
+                    }
+                    self.ui_ver += 1;
+                }
+                true
+            }
+            _ => false,
+        }
     }
     fn after_start(&mut self) {
         self.started = true;
@@ -981,7 +1166,7 @@ impl App {
     // drawing mode (front/plan/spear) touch stream; returns true if consumed
     pub fn draw_touch(&mut self, phase: i32, x: f32, y: f32) -> bool {
         if self.draw.is_none() {
-            return false;
+            return self.handle_touch(phase, x, y);
         }
         let q = self.to_map(x, y);
         match phase {
@@ -1649,6 +1834,28 @@ impl App {
                 let p: Vec<[f32; 2]> = f.line.iter().map(|q| self.m2s(*q, ox, kd)).collect();
                 self.batch.polyline(&p, 7.0 * dpr, rgba(0, 0, 0, 0.6));
                 self.batch.polyline(&p, 3.5 * dpr, rgba(232, 67, 58, 1.0));
+            }
+            if self.sel_front == Some(f.id) && f.line.len() >= 2 {
+                // selected: a light glow over the line and round handles on both ends
+                let p: Vec<[f32; 2]> = f.line.iter().map(|q| self.m2s(*q, ox, kd)).collect();
+                if f.t.is_none() {
+                    self.batch.polyline(&p, 11.0 * dpr, rgba(255, 255, 255, 0.22));
+                    self.batch.polyline(&p, 3.5 * dpr, rgba(232, 67, 58, 1.0));
+                } else if let Some(sg) = self.s.fseg.get(&f.id).cloned() {
+                    for s in sg.chunks(4) {
+                        self.batch.line(self.m2s([s[0], s[1]], ox, kd), self.m2s([s[2], s[3]], ox, kd), 11.0 * dpr, rgba(255, 255, 255, 0.22));
+                    }
+                    for s in sg.chunks(4) {
+                        self.batch.line(self.m2s([s[0], s[1]], ox, kd), self.m2s([s[2], s[3]], ox, kd), 3.5 * dpr, rgba(232, 67, 58, 1.0));
+                    }
+                }
+                if !f.exec {
+                    for e in [p[0], p[p.len() - 1]] {
+                        self.batch.circle(e, 11.0 * dpr, rgba(0, 0, 0, 0.55), 20);
+                        self.batch.circle(e, 8.0 * dpr, rgba(255, 255, 255, 0.95), 20);
+                        self.batch.circle(e, 4.5 * dpr, rgba(232, 67, 58, 1.0), 16);
+                    }
+                }
             }
             if let Some(pl) = &f.plan {
                 let p: Vec<[f32; 2]> = pl.iter().map(|q| self.m2s(*q, ox, kd)).collect();

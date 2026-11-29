@@ -593,9 +593,61 @@ impl Sim {
         }
         Some((p, seg))
     }
+    // keep only the stretch of a border between two end points (front ends dragged by the player)
+    pub fn trim_geom(pts: Vec<[f32; 2]>, seg: Vec<f32>, ends: [[f32; 2]; 2]) -> (Vec<[f32; 2]>, Vec<f32>) {
+        if pts.len() < 2 {
+            return (pts, seg);
+        }
+        let near = |e: [f32; 2]| -> usize {
+            let mut b = (0usize, f32::MAX);
+            for (i, q) in pts.iter().enumerate() {
+                let d = (q[0] - e[0]).powi(2) + (q[1] - e[1]).powi(2);
+                if d < b.1 {
+                    b = (i, d);
+                }
+            }
+            b.0
+        };
+        let (a, b) = (near(ends[0]), near(ends[1]));
+        let (lo, hi) = (a.min(b), a.max(b));
+        let kept: Vec<[f32; 2]> = pts[lo..=hi].to_vec();
+        // border segments near the kept stretch (coarse hash of the kept points, 1 map unit cells)
+        let mut cells: HashSet<(i32, i32)> = HashSet::new();
+        for i in 0..kept.len() {
+            let q = kept[i];
+            cells.insert((q[0].floor() as i32, q[1].floor() as i32));
+            if i + 1 < kept.len() {
+                let r = kept[i + 1];
+                let n = ((r[0] - q[0]).hypot(r[1] - q[1]) * 2.0).ceil() as i32;
+                if n < 40 {
+                    for k in 1..n {
+                        let f = k as f32 / n as f32;
+                        cells.insert(((q[0] + (r[0] - q[0]) * f).floor() as i32, (q[1] + (r[1] - q[1]) * f).floor() as i32));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(seg.len());
+        for c in seg.chunks(4) {
+            let (mx, my) = (((c[0] + c[2]) * 0.5).floor() as i32, ((c[1] + c[3]) * 0.5).floor() as i32);
+            if (-1..=1).any(|dx| (-1..=1).any(|dy| cells.contains(&(mx + dx, my + dy)))) {
+                out.extend_from_slice(c);
+            }
+        }
+        (kept, out)
+    }
+    // the border with the front's enemy, limited to the front's own stretch
+    pub fn front_geom_f(&self, fi: usize) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
+        let f = &self.g.fronts[fi];
+        let g = self.front_geom(f.t?)?;
+        Some(match f.ends {
+            Some(e) => Sim::trim_geom(g.0, g.1, e),
+            None => g,
+        })
+    }
     pub fn front_upd(&mut self, fi: usize) -> Option<Vec<[f32; 2]>> {
-        let t = self.g.fronts[fi].t?;
-        let g = self.front_geom(t);
+        let _ = self.g.fronts[fi].t?;
+        let g = self.front_geom_f(fi);
         self.g.fronts[fi].v = self.ctl_ver;
         let id = self.g.fronts[fi].id;
         match g {
@@ -1755,7 +1807,8 @@ impl Sim {
         }
         let now = self.g.hour;
         let id = f.id;
-        let (pts, seg) = match self.front_geom(t) {
+        let _ = t;
+        let (pts, seg) = match self.front_geom_f(fi) {
             Some(g) => g,
             None => {
                 self.cover.remove(&id);
@@ -2044,6 +2097,89 @@ impl Sim {
             .collect();
         let _ = now;
         self.cover.insert(id, st);
+    }
+    // cancel a front's plan: the attack group goes back to holding the line
+    pub fn cancel_plan(&mut self, fi: usize) {
+        let id = self.g.fronts[fi].id;
+        let ds = self.plan_divs(&self.g.fronts[fi]);
+        {
+            let f = &mut self.g.fronts[fi];
+            f.plan = None;
+            f.exec = false;
+            f.atk.clear();
+            f.fol.clear();
+            f.line0 = None;
+        }
+        self.parea.remove(&id);
+        for &d in &ds {
+            let dv = &mut self.g.divs[d];
+            dv.tk = None;
+            dv.ln = None;
+            dv.pf = 0;
+            dv.cv = None;
+        }
+        if self.g.fronts[fi].t.is_some() {
+            self.front_upd(fi);
+            self.g.fronts[fi].cv_s = 0;
+            self.cover_front(fi, true);
+        } else {
+            let l = self.g.fronts[fi].line.clone();
+            self.send_along(&ds, &l);
+        }
+        self.toast("План отменён");
+        self.dirty_ui = true;
+    }
+    // disband a front: its divisions stop where they are
+    pub fn delete_front(&mut self, fi: usize) {
+        let f = self.g.fronts.remove(fi);
+        self.cover.remove(&f.id);
+        self.fseg.remove(&f.id);
+        self.parea.remove(&f.id);
+        let ids: HashSet<u32> = f.divs.iter().copied().collect();
+        for d in self.g.divs.iter_mut() {
+            if ids.contains(&d.id) {
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+                d.role = 0;
+                d.path.clear();
+                d.hold = true;
+            }
+        }
+        self.toast(format!("Фронт распущен: {} див. остановлены", ids.len()));
+        self.dirty_ui = true;
+    }
+    // stop the selected divisions: they halt and leave their fronts (so nothing sends them on again)
+    pub fn stop_selected(&mut self) {
+        let ds = self.sel_divs();
+        if ds.is_empty() {
+            return;
+        }
+        let ids: HashSet<u32> = ds.iter().map(|&d| self.g.divs[d].id).collect();
+        for &d in &ds {
+            let dv = &mut self.g.divs[d];
+            dv.path.clear();
+            dv.cv = None;
+            dv.tk = None;
+            dv.ln = None;
+            dv.pf = 0;
+            dv.hold = true;
+        }
+        for f in self.g.fronts.iter_mut() {
+            f.divs.retain(|id| !ids.contains(id));
+            f.atk.retain(|id| !ids.contains(id));
+            f.fol.retain(|id| !ids.contains(id));
+        }
+        let dead: Vec<u32> = self.g.fronts.iter().filter(|f| f.divs.is_empty()).map(|f| f.id).collect();
+        for id in dead {
+            self.cover.remove(&id);
+            self.fseg.remove(&id);
+            self.parea.remove(&id);
+        }
+        self.g.fronts.retain(|f| !f.divs.is_empty());
+        self.toast(format!("Остановлено: {} див.", ids.len()));
+        self.dirty_ui = true;
     }
     // fronts against a nation we just made peace with are disbanded (lines, plans and posts go away;
     // the divisions stay where they are). Defensive fronts against nations we never fought stay.

@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var seaCard: LinearLayout
     private lateinit var toastV: TextView
     private lateinit var ftb: LinearLayout
+    private lateinit var fctx: LinearLayout
     private var modal: FrameLayout? = null
     private var loading: View? = null
     private var pcView: FrameLayout? = null
@@ -61,6 +62,9 @@ class MainActivity : Activity() {
         root.addView(seaCard, u.lp(u.dp(240), u.dp(54), Gravity.END or Gravity.BOTTOM, 0, 0, 8, 8))
         ftb = u.row(gap = 6).apply { visibility = View.GONE }
         root.addView(HorizontalScrollView(this).apply { addView(ftb); isHorizontalScrollBarEnabled = false }, u.lp(-2, -2, Gravity.START or Gravity.BOTTOM, 8, 0, 8, 8))
+        // selected front: one small line above the toolbar (name, cancel plan, disband, let go)
+        fctx = u.row(gap = 6).apply { visibility = View.GONE; background = u.bg(C.PANEL, 14f); setPadding(u.dp(10), u.dp(5), u.dp(5), u.dp(5)) }
+        root.addView(fctx, u.lp(-2, -2, Gravity.START or Gravity.BOTTOM, 8, 0, 8, 64))
         toastV = u.text("", 13f).apply {
             visibility = View.GONE; background = u.bg(C.PANEL, 12f); setPadding(u.dp(12), u.dp(6), u.dp(12), u.dp(6)); gravity = Gravity.CENTER
         }
@@ -426,8 +430,29 @@ class MainActivity : Activity() {
 
     // ---------------- front toolbar ----------------
     private fun showFtb(f: JSONObject?) {
-        if (f == null) { ftb.visibility = View.GONE; map.drawMode = false; return }
+        if (f == null) { ftb.visibility = View.GONE; fctx.visibility = View.GONE; map.drawMode = false; map.frontSel = false; return }
         ftb.removeAllViews()
+        // selected front context
+        val fr = f.optJSONObject("front")
+        map.frontSel = fr != null
+        fctx.removeAllViews()
+        if (fr != null) {
+            fun pill(label: String, icon: String, col: Int, act: () -> Unit) = u.row(u.icon(icon, col, 14), u.text(label, 12f, col, true), gap = 5).apply {
+                background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(9), u.dp(6), u.dp(10), u.dp(6))
+                setOnClickListener { act() }
+            }
+            fctx.addView(u.icon("shield", Color.rgb(232, 67, 58), 15))
+            fctx.addView(u.text(fr.optString("name") + " · " + fr.optInt("divs") + " див.", 12.5f, C.TXT, true))
+            if (!fr.optBoolean("exec")) fctx.addView(u.text("тяните концы", 11f, C.MUT))
+            if (fr.optBoolean("plan")) fctx.addView(pill("Отменить план", "x", C.TXT) { Native.cmd("fplan", 0, 0, ""); refreshUi() })
+            fctx.addView(pill("Распустить", "ban", C.BAD) { Native.cmd("fdel", 0, 0, ""); refreshUi() })
+            fctx.addView(FrameLayout(this).apply {
+                addView(u.icon("x", C.MUT, 14), FrameLayout.LayoutParams(u.dp(14), u.dp(14), Gravity.CENTER))
+                setPadding(u.dp(7), u.dp(7), u.dp(7), u.dp(7)); contentDescription = "fsel"
+                setOnClickListener { Native.cmd("fsel", 0, 0, ""); refreshUi() }
+            })
+            fctx.visibility = View.VISIBLE
+        } else fctx.visibility = View.GONE
         val draw = f.optString("draw")
         map.drawMode = draw.isNotEmpty()
         val n = f.optInt("n")
@@ -437,6 +462,11 @@ class MainActivity : Activity() {
             }
         ftb.addView(tb(if (n > 0) "$n выбр." else "Все", "users", f.optBoolean("sel")) { Native.cmd("selall", 0, 0, ""); refreshUi() })
         ftb.addView(u.space(6, 1))
+        // stop: only while some selected division is marching or posted on a front
+        if (f.optInt("stop") > 0) {
+            ftb.addView(tb("Стоп", "pause", false) { Native.cmd("stop", 0, 0, ""); refreshUi() })
+            ftb.addView(u.space(6, 1))
+        }
         ftb.addView(tb("Фронт", "shield", draw == "front") { Native.cmd("draw", 0, 0, "front"); refreshUi() })
         ftb.addView(u.space(6, 1))
         ftb.addView(tb("План", "arrow-right", draw == "plan") { Native.cmd("draw", 0, 0, "plan"); refreshUi() })

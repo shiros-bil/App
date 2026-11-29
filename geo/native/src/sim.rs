@@ -90,6 +90,9 @@ pub struct Front {
     // the holding group of the attack sector: follows the strike group as a second line
     #[serde(default)]
     pub fol: Vec<u32>,
+    // the front covers only the stretch of the border between these two points (dragged ends); None = all of it
+    #[serde(default)]
+    pub ends: Option<[[f32; 2]; 2]>,
     #[serde(skip)]
     pub v: u64,
     #[serde(skip)]

@@ -18,6 +18,8 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
     @Volatile var ready = false
     private var lastUi = -1L
     var drawMode = false
+    // a front is selected: a touch on one of its ends drags that end
+    var frontSel = false
     var pcMode = false
     var pcPan = false
 
@@ -102,6 +104,7 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
                 lx = x; ly = y; downX = x; downY = y; downT = System.currentTimeMillis(); moved = false; multi = false; drawing = false
                 if (pcMode && !pcPan) { drawing = true; queueEvent { Native.pcTouch(0, x, y) } }
                 else if (drawMode) { drawing = true; queueEvent { Native.drawTouch(0, x, y) } }
+                else if (frontSel && Native.drawTouch(0, x, y)) { drawing = true }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 multi = true

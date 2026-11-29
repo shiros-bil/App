@@ -631,6 +631,24 @@ fn main() {
                 let into = app.s.grid_route(lp[0], lp[1], bx, by);
                 eprintln!("route into buffer cell: {:?}", into.map(|v| v.len()));
             }
+            "dragend" => {
+                // select front `fid`, drag its end `e` to the point at fraction `t` along its current line
+                let fid: u32 = p[1].parse().unwrap(); let e: usize = p[2].parse().unwrap(); let t: f32 = p[3].parse().unwrap();
+                let fi = app.s.g.fronts.iter().position(|f| f.id == fid).unwrap();
+                let line = app.s.g.fronts[fi].line.clone();
+                let k = app.kk();
+                let scr = |q: [f32; 2]| (q[0] * k + app.cam.x, q[1] * k + app.cam.y);
+                app.sel_front = Some(fid);
+                let a = scr(line[if e == 0 { 0 } else { line.len() - 1 }]);
+                let b = scr(line[((line.len() - 1) as f32 * t) as usize]);
+                eprintln!("down consumed {}", app.draw_touch(0, a.0, a.1));
+                app.draw_touch(1, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                app.draw_touch(2, b.0, b.1);
+                let f = &app.s.g.fronts[fi];
+                eprintln!("front {} line pts {} -> {} ends {:?}", fid, line.len(), f.line.len(), f.ends.is_some());
+            }
+            "fcmd" => { app.sel_front = Some(p[2].parse().unwrap()); app.cmd(p[1], 0, 0, ""); eprintln!("fronts {}", app.s.g.fronts.len()); }
+            "stopsel" => { app.cmd("stop", 0, 0, ""); eprintln!("fronts {:?}", app.s.g.fronts.iter().map(|f| f.divs.len()).collect::<Vec<_>>()); }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);
