@@ -794,6 +794,7 @@ class MainActivity : Activity() {
     private var pcRepMon: SeekBar? = null
     private var pcRepT: TextView? = null
     private var pcRepTouch = false
+    private var pcTab = 0
     private var pcTools = HashMap<String, View>()
 
     private fun showPc(pc: JSONObject) {
@@ -860,11 +861,37 @@ class MainActivity : Activity() {
         v.addView(sc, FrameLayout.LayoutParams(sideW, -1, Gravity.END).apply { topMargin = u.dp(44) })
         v.addView(View(this).apply { setBackgroundColor(Color.argb(40, 140, 170, 220)) }, FrameLayout.LayoutParams(u.dp(1), -1, Gravity.END).apply { topMargin = u.dp(44); rightMargin = sideW })
         fun caps(t: String) = u.text(t.uppercase(), 10f, C.MUT, true).apply { letterSpacing = 0.08f }
+        // two tabs: land (what to take) and terms (puppet, reparations, the treaty)
+        val tabLand = u.col()
+        val tabTerms = u.col()
+        val tabBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = u.bg(Color.argb(22, 255, 255, 255), 12f, Color.TRANSPARENT); setPadding(u.dp(3), u.dp(3), u.dp(3), u.dp(3)) }
+        val tabBtns = ArrayList<LinearLayout>()
+        fun selTab(i: Int) {
+            pcTab = i
+            tabLand.visibility = if (i == 0) View.VISIBLE else View.GONE
+            tabTerms.visibility = if (i == 1) View.VISIBLE else View.GONE
+            for ((k, b) in tabBtns.withIndex()) {
+                b.background = if (k == i) u.bg(Color.argb(70, 76, 141, 255), 9f, Color.argb(150, 76, 141, 255)) else null
+                (b.getChildAt(1) as? TextView)?.setTextColor(if (k == i) C.TXT else C.MUT)
+            }
+        }
+        for ((k, pair) in listOf(Pair("Территории", "map"), Pair("Условия", "pen-line")).withIndex()) {
+            val b = u.row(u.icon(pair.second, C.TXT, 15), u.text(pair.first, 13f, C.TXT, true), gap = 6).apply {
+                gravity = Gravity.CENTER; setPadding(0, u.dp(8), 0, u.dp(8))
+                setOnClickListener { selTab(k) }
+            }
+            tabBtns.add(b)
+            tabBar.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        side.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
+        side.addView(tabLand, LinearLayout.LayoutParams(-1, -2))
+        side.addView(tabTerms, LinearLayout.LayoutParams(-1, -2))
+        var target = tabLand
         fun section(title: String): LinearLayout {
             val box = u.col().apply { background = u.bg(Color.argb(16, 255, 255, 255), 12f, Color.argb(26, 255, 255, 255)); setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10)) }
             box.addView(caps(title))
             box.addView(u.space(1, 7))
-            side.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
+            target.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
             return box
         }
         pcInfo = u.text("", 12f, Color.argb(220, 238, 243, 255)).apply { setLineSpacing(u.dp(2).toFloat(), 1f) }
@@ -904,6 +931,7 @@ class MainActivity : Activity() {
         ss.addView(u.button("Буферная зона", "shield") { Native.cmd("pcitem", 2, -1, ""); refreshUi() }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, u.dp(6), 0, 0) })
         ss.addView(u.text("Буферная зона остаётся за противником, но войска туда входить не могут. Новая война с ним её отменяет.", 10.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(5), u.dp(2), 0) })
         // puppet
+        target = tabTerms
         val ps = section("марионетка")
         pcPupT = u.text("Сделать марионеткой", 13.5f, C.TXT, true)
         pcPupBtn = u.row(u.icon("crown", C.GOLD, 16), pcPupT!!, gap = 8).apply {
@@ -930,6 +958,7 @@ class MainActivity : Activity() {
         rp.addView(u.row(u.text("Срок", 12f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(u.dp(52), -2) }, pcRepMon!!.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4))
         pcItems = u.col()
         section("условия договора").addView(pcItems)
+        selTab(pcTab)
         side.addView(u.row(u.icon("pen-line", C.TXT, 18), u.text("Подписать мир", 14.5f, C.TXT, true), gap = 8).apply {
             gravity = Gravity.CENTER
             background = u.bg(Color.rgb(36, 128, 74), 12f, Color.argb(90, 140, 255, 180))

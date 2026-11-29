@@ -143,7 +143,7 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             sleep(2500); shot("12_peace")
             click("Выбрать всё"); sleep(1500); shot("13_selected")
             // treaty terms: puppet and reparations (scroll the side panel to them)
-            click("Сделать марионеткой"); sleep(1500)
+            click("Условия"); click("Сделать марионеткой"); sleep(1500)
             ui { var v = find(a.window.decorView, "репарации".uppercase()); while (v != null && v !is ScrollView) v = v.parent as? View; (v as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
             sleep(3000); shot("13b_terms")
             click("Подписать мир"); sleep(3000); shot("14_signed")
