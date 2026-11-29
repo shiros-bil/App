@@ -17,14 +17,14 @@ Sources
 - Official 2020 regional GDP replaces the split where it could be obtained here: India — RBI Handbook of
   Statistics on Indian States (2025 edition), GSDP at current prices, FY 2020-21 (33 states and UTs), via
   github.com/itihas-data/itihas (`gdp_official.py`); China (NBS), USA (BEA), Russia (Rosstat GRP), Germany
-  (VGR der Länder), Brazil (IBGE), Canada (StatCan) — 2020, Australia (ABS) — 2019-20: official figures
+  (VGR der Länder), Brazil (IBGE), Canada (StatCan), South Korea (KOSTAT), Mexico (INEGI), Indonesia (BPS) — 2020, Australia (ABS) — 2019-20, Japan (Cabinet Office) — FY2019: official figures
   entered from memory (not verifiable here; only the shares inside each country matter).
 - Regional population, 2020:
   1. Meta Data for Good High Resolution Settlement Layer, population by GADM ADM2 unit
      (s3://dataforgood-fb-data/gadm_hrsl_pop/gadm_pop_2022-02-05.tsv, census-calibrated, ~2020) — 146 countries;
   2. official 2020 statistics (official.py): Russia (Rosstat, 1 Jan 2020), China (census 2020), Ukraine
      (State Statistics, 1 Jan 2020; DNR/LNR-held districts their own estimates), Canada (StatCan, 1 Jul 2020),
-     Australia (ABS, Jun 2020), Israel (CBS, end 2020), Palestine (PCBS, mid-2020), plus single big-city
+     Australia (ABS, Jun 2020), Mexico (INEGI census 2020), Israel (CBS, end 2020), Palestine (PCBS, mid-2020), plus single big-city
      regions where the HRSL district sums are off (Bangkok, Kinshasa, Tashkent, Mexico City, Seoul, …);
   3. countries with neither (Iran, Myanmar, Afghanistan, Sudan, Morocco, Saudi Arabia, Venezuela, North
      Korea, Syria, Cuba, …; 6.8 % of the world population): the regions' shares from the latest census,

@@ -61,9 +61,17 @@ UA = {
 IL = {'Иерусалимский округ': 1209700, 'Северный округ Израиля': 1513600, 'Хайфский округ': 1092700,
       'Центральный округ': 2304300, 'Тель-Авивский округ': 1481400, 'Южный округ': 1386000}
 PS = {'Западный берег реки Иордан': 3053183, 'Газа': 2047969}
-TABLES = {'Israel': (IL, 1), 'Palestine': (PS, 1), 'Russia': (RU, K), 'China': (CN, 1), 'Canada': (CA, 1), 'Australia': (AU, 1), 'Ukraine': (UA, K)}
+# Mexico: INEGI, Censo de Población y Vivienda 2020
+MX = {'Штат Мехико': 16992418, 'Мехико': 9209944, 'Халиско': 8348151, 'Веракрус': 8062579, 'Пуэбла': 6583278,
+      'Гуанахуато': 6166934, 'Нуэво-Леон': 5784442, 'Чьяпас': 5543828, 'Мичоакан': 4748846, 'Оахака': 4132148,
+      'Чиуауа': 3741869, 'Герреро': 3540685, 'Нижняя Калифорния': 3769020, 'Тамаулипас': 3527735, 'Синалоа': 3026943,
+      'Коауила': 3146771, 'Идальго': 3082841, 'Сонора': 2944840, 'Сан-Луис-Потоси': 2822255, 'Табаско': 2402598,
+      'Юкатан': 2320898, 'Керетаро': 2368467, 'Морелос': 1971520, 'Дуранго': 1832650, 'Кинтана-Роо': 1857985,
+      'Сакатекас': 1622138, 'Агуаскальентес': 1425607, 'Тласкала': 1342977, 'Наярит': 1235456, 'Кампече': 928363,
+      'Колима': 731391, 'Южная Нижняя Калифорния': 798447}
+TABLES = {'Mexico': (MX, 1), 'Israel': (IL, 1), 'Palestine': (PS, 1), 'Russia': (RU, K), 'China': (CN, 1), 'Canada': (CA, 1), 'Australia': (AU, 1), 'Ukraine': (UA, K)}
 # renamed in the map: Altai Krai and Kyiv Oblast carried the names of their neighbours
-RENAME = {1388: 'Алтайский край', 79: 'Киевская область'}
+RENAME = {1388: 'Алтайский край', 79: 'Киевская область', 4197: 'Штат Мехико'}
 
 # single regions where the HRSL district sums are far off the official 2020 figure (outline/attribution
 # problems around big cities): national statistics offices, 2020 (Kinshasa: UN WUP 2020 estimate)
@@ -72,7 +80,6 @@ OVERRIDE = {
  ('Dem. Rep. Congo', 'Киншаса'): 14970000,    # UN World Urbanization Prospects, 2020
  ('Uzbekistan', 'Ташкент'): 2571700,          # Statistics Agency, 1 January 2021
  ('Egypt', 'Луксор'): 1333000,                # CAPMAS, 2020
- ('Mexico', 'Мехико'): 9209944,               # INEGI census 2020
  ('South Korea', 'Сеул'): 9668465,            # KOSIS, 2020
  ('Turkey', 'Стамбул'): 15462452,             # TÜİK ABPRS, 2020
  ('South Africa', 'Гаутенг'): 15488137,       # Stats SA mid-year estimate 2020
