@@ -44,7 +44,9 @@ class MainActivity : Activity() {
     private var lastFtb = ""
     private var lastHud = ""
     private var lastPc = ""
-    private val saves by lazy { Saves(File(filesDir, "saves"), getSharedPreferences("settings", MODE_PRIVATE)) }
+    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private val saves by lazy { Saves(File(filesDir, "saves"), prefs) }
+    private val content by lazy { Content(File(filesDir, "content"), prefs) }
     // main menu (globe behind it) is open
     private var inMenu = false
     private var menuView: View? = null
@@ -116,7 +118,8 @@ class MainActivity : Activity() {
         try {
             setLoad("Чтение данных…", 3)
             val nat = readAsset("nations.json"); val lo = readAsset("world_lo.json"); setLoad("Чтение данных…", 8)
-            val mid = readAsset("world_mid.json"); val hi = readAsset("world.json"); setLoad("Чтение данных…", 14)
+            // performance map: the 1:50m borders also serve as the most detailed level (setting, read at start)
+            val mid = readAsset("world_mid.json"); val hi = if (prefs.getInt("mapmode", 0) == 1) mid else readAsset("world.json"); setLoad("Чтение данных…", 14)
             val wat = readAsset("water.json"); val mar = readAsset("marine.json"); val cit = readAsset("cities.json")
             val rgrid = readAssetOr("roadgrid.bin")
             // poll the core's current stage while it builds the world
@@ -137,6 +140,9 @@ class MainActivity : Activity() {
             if (ok) {
                 // OSM roads and railways for close zoom (read tile by tile)
                 assetSlice("roads.bin")?.let { Native.detail(it.first, it.second) }
+                // downloaded extra content that is switched on, smoothing and colour-blind mode
+                try { content.apply() } catch (_: Throwable) {}
+                Native.cmd("post", if (prefs.getInt("aa", 0) == 1) 1 else 0, prefs.getInt("cb", 0).toLong(), "")
             }
             setLoad("Подготовка графики…", 100)
             runOnUiThread {
@@ -861,6 +867,24 @@ class MainActivity : Activity() {
         Native.cmd("pause", 1, 0, "")
         menuView?.let { root.removeView(it) }
         val m = FrameLayout(this).apply { isClickable = true }
+        // the globe turns under a finger; a flick keeps it turning
+        var gx = 0f; var gy = 0f
+        var vt: android.view.VelocityTracker? = null
+        m.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { gx = e.x; gy = e.y; vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) } }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    vt?.addMovement(e)
+                    Native.cmd("gdrag", ((e.x - gx) * 100).toLong(), ((e.y - gy) * 100).toLong(), "")
+                    gx = e.x; gy = e.y
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    vt?.let { it.addMovement(e); it.computeCurrentVelocity(1000); Native.cmd("gfling", (it.xVelocity * 100).toLong(), 0, ""); it.recycle() }
+                    vt = null
+                }
+            }
+            true
+        }
         val w = minOf(u.dp(340), (root.width * 0.42).toInt()).coerceAtLeast(u.dp(240))
         val side = u.col().apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.argb(235, 4, 8, 20), Color.argb(170, 4, 8, 20), Color.argb(0, 4, 8, 20)))
@@ -888,7 +912,7 @@ class MainActivity : Activity() {
             }
             side.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(2) })
         }
-        item("Продолжить", "play", contSave != null) { enterGame() }
+        if (contSave != null) item("Продолжить", "play") { enterGame() }
         item("Новая игра", "plus") { newGame() }
         item("Загрузить", "save", saves.list().isNotEmpty()) { showLoad() }
         item("Настройки", "menu") { showSettings() }
@@ -954,41 +978,305 @@ class MainActivity : Activity() {
         c.addView(u.button("Назад", "arrow-left") { closeModal(); showMainMenu() })
         modal(c)
     }
-    private fun showSettings() {
+    // ---------------- settings: General / Graphics / Extra content ----------------
+    private var setTab = 0
+    private var setTick: Runnable? = null
+    private fun showSettings(tab: Int = setTab) {
+        setTab = tab
+        setTick?.let { h.removeCallbacks(it) }; setTick = null
         val c = u.col()
-        c.addView(u.text("Настройки", 22f, C.TXT, true))
-        c.addView(u.space(1, 14))
-        c.addView(u.text("АВТОСОХРАНЕНИЕ", 10f, C.MUT, true).apply { letterSpacing = 0.08f })
-        c.addView(u.space(1, 6))
-        val opts = u.col()
-        val keepBox = u.col()
-        fun fill() {
-            opts.removeAllViews()
-            Saves.INTERVALS.forEachIndexed { i, t ->
-                val on = saves.interval == i
-                val dot = View(this).apply { background = u.bg(if (on) C.ACC else Color.TRANSPARENT, 8f, if (on) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(14), u.dp(14)) }
-                val r = u.row(dot, u.text(t, 15f, if (on) C.TXT else C.MUT, on), gap = 10).apply {
-                    setPadding(u.dp(6), u.dp(8), u.dp(6), u.dp(8))
-                    setOnClickListener { saves.interval = i; autoPeriod = null; fill() }
-                }
-                opts.addView(r)
-            }
-            keepBox.removeAllViews()
-            if (saves.interval != 0) {
-                keepBox.addView(u.space(1, 12))
-                keepBox.addView(u.text("ХРАНИТЬ ПОСЛЕДНИХ", 10f, C.MUT, true).apply { letterSpacing = 0.08f })
-                keepBox.addView(u.space(1, 6))
-                keepBox.addView(u.buttonRows(Saves.KEEP.map { n -> u.button("$n", cls = if (saves.keep == n) "on" else "") { saves.keep = n; fill() } }, cols = Saves.KEEP.size))
-            }
+        val head = u.row(u.text("Настройки", 22f, C.TXT, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+            u.icon("x", C.MUT, 22).apply { setOnClickListener { closeSettings() } }, gap = 8)
+        c.addView(head, LinearLayout.LayoutParams(-1, -2))
+        c.addView(u.space(1, 12))
+        val tabs = u.row(gap = 6)
+        listOf("Общее", "Графика", "Доп. контент").forEachIndexed { i, t ->
+            val on = i == tab
+            tabs.addView(u.text(t, 14f, if (on) C.TXT else C.MUT, true).apply {
+                gravity = Gravity.CENTER; setPadding(u.dp(14), u.dp(9), u.dp(14), u.dp(9))
+                background = u.bg(if (on) C.ACC else Color.argb(20, 255, 255, 255), 10f, Color.TRANSPARENT)
+                setOnClickListener { showSettings(i) }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = u.dp(6) })
         }
-        fill()
-        c.addView(opts)
-        c.addView(keepBox)
+        c.addView(tabs, LinearLayout.LayoutParams(-1, -2))
         c.addView(u.space(1, 14))
-        c.addView(u.button("Готово", cls = "p") { closeModal(); if (inMenu) showMainMenu() })
-        modal(ScrollView(this).apply { addView(c) })
+        val body = u.col()
+        when (tab) {
+            0 -> settingsGeneral(body)
+            1 -> settingsGraphics(body)
+            else -> settingsContent(body)
+        }
+        c.addView(body, LinearLayout.LayoutParams(-1, -2))
+        val w = minOf(u.dp(520), (resources.displayMetrics.widthPixels * 0.9).toInt())
+        val sc = ScrollView(this).apply { addView(c, FrameLayout.LayoutParams(w, -2)) }
+        modal(sc).setOnClickListener { closeSettings() }
+    }
+    private fun closeSettings() {
+        setTick?.let { h.removeCallbacks(it) }; setTick = null
+        closeModal(); if (inMenu) showMainMenu()
+    }
+    private fun caption(t: String) = u.text(t.uppercase(), 10f, C.MUT, true).apply { letterSpacing = 0.08f; setPadding(0, u.dp(10), 0, u.dp(6)) }
+
+    // styled drop-down: the current choice (with an optional flag); a tap opens the list under it
+    private fun dropdown(items: List<Pair<String, String?>>, cur: Int, onPick: (Int) -> Unit): View {
+        fun line(i: Int, size: Float): LinearLayout {
+            val r = u.row(gap = 10)
+            items[i].second?.let { r.addView(u.flag(it, 26, 18)) }
+            r.addView(u.text(items[i].first, size, C.TXT, i == cur))
+            return r
+        }
+        val box = line(cur, 15f).apply {
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(u.icon("chevrons-right", C.MUT, 16).apply { rotation = 90f })
+            background = u.bg(Color.argb(60, 0, 0, 0), 12f, C.LINE)
+            setPadding(u.dp(14), u.dp(11), u.dp(12), u.dp(11))
+        }
+        box.setOnClickListener {
+            val list = u.col().apply { background = u.bg(C.PANEL2, 12f, C.LINE); setPadding(u.dp(4), u.dp(4), u.dp(4), u.dp(4)) }
+            val pw = PopupWindow(ScrollView(this).apply { addView(list) }, box.width, -2, true)
+            items.indices.forEach { i ->
+                list.addView(line(i, 15f).apply {
+                    setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(10))
+                    if (i == cur) background = u.bg(Color.argb(70, 76, 141, 255), 9f, Color.TRANSPARENT)
+                    setOnClickListener { pw.dismiss(); onPick(i) }
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            pw.elevation = u.dp(8).toFloat()
+            pw.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            pw.showAsDropDown(box, 0, u.dp(4))
+        }
+        return box
+    }
+    // a value that changes with every tap (‹ value ›, dots show the position)
+    private fun cycler(opts: List<String>, cur: Int, onChange: (Int) -> Unit): View {
+        val dots = u.row(gap = 4).apply {
+            opts.indices.forEach { i -> addView(View(this@MainActivity).apply { background = u.bg(if (i == cur) C.ACC else Color.argb(60, 255, 255, 255), 4f, Color.TRANSPARENT); layoutParams = LinearLayout.LayoutParams(u.dp(if (i == cur) 16 else 7), u.dp(7)) }) }
+        }
+        val v = u.row(u.icon("arrow-left", C.MUT, 16), u.text(opts[cur], 15f, C.TXT, true).apply { gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+            u.icon("arrow-right", C.MUT, 16), gap = 8)
+        val box = u.col().apply {
+            addView(v, LinearLayout.LayoutParams(-1, -2)); addView(u.space(1, 7))
+            addView(dots, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            background = u.bg(Color.argb(60, 0, 0, 0), 12f, C.LINE)
+            setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(9))
+            setOnClickListener { onChange((cur + 1) % opts.size) }
+        }
+        return box
     }
 
+    private fun settingsGeneral(b: LinearLayout) {
+        b.addView(caption("Язык"))
+        b.addView(dropdown(listOf("Русский" to "ru"), 0) { }, LinearLayout.LayoutParams(-1, -2))
+        b.addView(caption("Автосохранение"))
+        b.addView(dropdown(Saves.INTERVALS.map { it to null }, saves.interval) { saves.interval = it; autoPeriod = null; showSettings(0) }, LinearLayout.LayoutParams(-1, -2))
+        if (saves.interval != 0) {
+            b.addView(caption("Хранить автосохранений"))
+            b.addView(dropdown(Saves.KEEP.map { "$it" to null }, Saves.KEEP.indexOf(saves.keep).coerceAtLeast(0)) { saves.keep = Saves.KEEP[it]; showSettings(0) }, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    // settings read at start (MSAA, map type) and what they were when this run began
+    private val startAa by lazy { prefs.getInt("aa", 0) }
+    private val startMap by lazy { prefs.getInt("mapmode", 0) }
+    private fun settingsGraphics(b: LinearLayout) {
+        startAa; startMap
+        val aa = prefs.getInt("aa", 0)
+        b.addView(caption("Сглаживание"))
+        b.addView(cycler(listOf("Выключено", "FXAA", "MSAA 2×", "MSAA 4×", "MSAA 8×"), aa) { v ->
+            prefs.edit().putInt("aa", v).apply()
+            Native.cmd("post", if (v == 1) 1 else 0, prefs.getInt("cb", 0).toLong(), "")
+            showSettings(1)
+        }, LinearLayout.LayoutParams(-1, -2))
+        b.addView(u.text("FXAA — сразу, мягко сглаживает весь экран. MSAA — аппаратное, чётче, но тяжелее; включается после перезапуска.", 11.5f, C.MUT).apply { setPadding(0, u.dp(6), 0, 0) })
+        b.addView(caption("Режим для дальтоников"))
+        val cb = prefs.getInt("cb", 0)
+        b.addView(cycler(listOf("Выключен", "Протанопия", "Дейтеранопия", "Тританопия"), cb) { v ->
+            prefs.edit().putInt("cb", v).apply()
+            Native.cmd("post", if (prefs.getInt("aa", 0) == 1) 1 else 0, v.toLong(), "")
+            showSettings(1)
+        }, LinearLayout.LayoutParams(-1, -2))
+        b.addView(caption("Тип карты"))
+        val mm = prefs.getInt("mapmode", 0)
+        b.addView(u.buttonRows(listOf(
+            u.button("Детальная", sub = "точные границы 1:10м", cls = if (mm == 0) "on" else "") { prefs.edit().putInt("mapmode", 0).apply(); showSettings(1) },
+            u.button("Производительная", sub = "границы 1:50м, быстрее", cls = if (mm == 1) "on" else "") { prefs.edit().putInt("mapmode", 1).apply(); showSettings(1) }
+        )))
+        val needAa = (aa >= 2 || startAa >= 2) && aa != startAa
+        if (needAa || mm != startMap) {
+            b.addView(u.space(1, 12))
+            b.addView(u.row(u.icon("zap", C.GOLD, 18), u.text("Изменения вступят в силу после перезапуска игры", 13f, C.GOLD).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 8))
+            b.addView(u.space(1, 8))
+            b.addView(u.button("Перезапустить игру", "zap", cls = "p") { restartGame() }, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+    private fun restartGame() {
+        save()
+        RestartActivity.restart(this)
+    }
+
+    // ---- extra content ----
+    private val packs = listOf(
+        Triple("relief", "Рельеф", "Горы и равнины на всей карте · AWS Terrain Tiles"),
+        Triple("places", "Города и посёлки", "Все населённые пункты от 500 жителей · GeoNames"),
+        Triple("bld", "Здания", "Контуры зданий по странам · Microsoft Building Footprints")
+    )
+    private fun packSize(id: String): String = when (id) {
+        "relief" -> "≈ 65 МБ"
+        "places" -> if (content.placesSize > 0) Content.fmt(content.placesSize) else "≈ 14 МБ"
+        else -> content.links?.let { l -> "весь мир " + Content.fmt(l.sumOf { it.size }) } ?: "116.8 ГБ весь мир"
+    }
+    private fun settingsContent(b: LinearLayout) {
+        b.addView(u.text("Загружается из официальных источников и обрабатывается на телефоне. После загрузки нужен перезапуск, затем пакет можно включить или удалить.", 12f, C.MUT))
+        if (content.placesSize == 0L) Thread { content.placesSize = content.headSize("https://download.geonames.org/export/dump/cities500.zip") }.start()
+        val job = content.job
+        var bar: ProgressBar? = null; var info: TextView? = null
+        for ((id, title, desc) in packs) {
+            val card = u.col().apply { background = u.bg(Color.argb(22, 255, 255, 255), 12f, C.LINE); setPadding(u.dp(14), u.dp(12), u.dp(14), u.dp(12)) }
+            val inst = content.installed(id)
+            val top = u.row(u.text(title, 16f, C.TXT, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+                u.text(if (inst) "на диске " + Content.fmt(content.diskSize(id)) else packSize(id), 12f, C.MUT), gap = 8)
+            card.addView(top, LinearLayout.LayoutParams(-1, -2))
+            card.addView(u.space(1, 4))
+            card.addView(u.text(desc, 12f, C.MUT))
+            if (id == "bld" && content.bldCountries().isNotEmpty())
+                card.addView(u.text("Установлено: " + content.bldCountries().sorted().joinToString(", ") { bldName(it) }, 12f, C.TXT).apply { setPadding(0, u.dp(4), 0, 0) })
+            card.addView(u.space(1, 10))
+            val running = job != null && job.state == 0 && job.id == id
+            when {
+                running -> {
+                    val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                        max = 1000; progressTintList = android.content.res.ColorStateList.valueOf(C.ACC)
+                    }
+                    bar = pb
+                    card.addView(pb, LinearLayout.LayoutParams(-1, u.dp(10)))
+                    val t = u.text("", 12f, C.TXT).apply { setPadding(0, u.dp(6), 0, u.dp(6)) }
+                    info = t
+                    card.addView(t)
+                    card.addView(u.button("Отменить", "x", cls = "r") { job?.cancel?.set(true) }, LinearLayout.LayoutParams(-1, -2))
+                }
+                inst && id in content.fresh -> {
+                    card.addView(u.row(u.icon("zap", C.GOLD, 16), u.text("Скачано. Перезапустите игру, чтобы включить.", 12.5f, C.GOLD), gap = 6))
+                    card.addView(u.space(1, 8))
+                    card.addView(u.button("Перезапустить игру", "zap", cls = "p") { restartGame() }, LinearLayout.LayoutParams(-1, -2))
+                }
+                inst -> {
+                    val on = content.enabled(id)
+                    val row = mutableListOf<View>(
+                        u.button(if (on) "Включено" else "Выключено", cls = if (on) "g" else "") { content.setEnabled(id, !on); content.apply(); showSettings(2) },
+                        u.button("Удалить", "x", cls = "r") { content.delete(id); showSettings(2) })
+                    card.addView(u.buttonRows(row))
+                    if (id == "bld") { card.addView(u.space(1, 6)); card.addView(u.button("Другие страны…", "globe") { showCountries() }, LinearLayout.LayoutParams(-1, -2)) }
+                }
+                else -> {
+                    val busy = job != null && job.state == 0
+                    card.addView(u.button(if (id == "bld") "Выбрать страны…" else "Скачать", if (id == "bld") "globe" else "arrow-right", cls = "p", enabled = !busy) {
+                        when (id) {
+                            "relief" -> content.startRelief()
+                            "places" -> content.startPlaces()
+                            else -> { showCountries(); return@button }
+                        }
+                        showSettings(2)
+                    }, LinearLayout.LayoutParams(-1, -2))
+                }
+            }
+            if (job != null && job.id == id && job.state == 2) card.addView(u.text("Ошибка: ${job.err}", 12f, C.BAD).apply { setPadding(0, u.dp(6), 0, 0) })
+            b.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
+        }
+        // live progress while a download runs; when it ends: the restart question
+        if (job != null && job.state == 0) {
+            val tick = object : Runnable {
+                override fun run() {
+                    if (job.state != 0) {
+                        setTick = null
+                        showSettings(2)
+                        if (job.state == 1) askRestart()
+                        return
+                    }
+                    val d = job.done.get(); val t = job.total.coerceAtLeast(1)
+                    bar?.progress = (d * 1000 / t).toInt().coerceIn(0, 1000)
+                    val sp = job.speed
+                    val eta = if (sp > 1) ((t - d) / sp).toLong() else -1
+                    info?.text = "${job.stage}\n${Content.fmt(d)} из ${Content.fmt(t)} · ${(d * 100 / t).coerceIn(0, 100)}% · " +
+                        String.format(java.util.Locale.US, "%.1f МБ/с", sp / 1e6) + if (eta >= 0) " · осталось ${fmtEta(eta)}" else ""
+                    h.postDelayed(this, 300)
+                }
+            }
+            setTick = tick
+            h.post(tick)
+        }
+    }
+    private fun fmtEta(s: Long) = when { s >= 3600 -> "${s / 3600} ч ${s % 3600 / 60} мин"; s >= 60 -> "${s / 60} мин"; else -> "$s с" }
+    private fun askRestart() {
+        val c = u.col().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        c.addView(u.text("Загрузка завершена", 20f, C.TXT, true))
+        c.addView(u.space(1, 8))
+        c.addView(u.text("Перезапустите игру — после этого пакет можно будет включить в «Доп. контенте».", 14f, C.MUT).apply { gravity = Gravity.CENTER })
+        c.addView(u.space(1, 14))
+        c.addView(u.row(u.button("Позже") { showSettings(2) }, u.button("Перезапустить", "zap", cls = "p") { restartGame() }, gap = 8))
+        modal(c, dismissable = false)
+    }
+
+    // building packs by country (names from the game's country list when they match)
+    private val natNames by lazy {
+        val m = HashMap<String, String>()
+        try {
+            val a = JSONArray(Native.nations())
+            for (i in 0 until a.length()) { val o = a.getJSONObject(i); m[o.getString("e").lowercase().filter { it.isLetter() }] = o.getString("n") }
+        } catch (_: Throwable) {}
+        m
+    }
+    private fun bldName(c: String) = natNames[c.lowercase().filter { it.isLetter() }] ?: c.replace(Regex("([a-z])([A-Z])"), "$1 $2")
+    private fun showCountries() {
+        val c = u.col()
+        c.addView(u.row(u.icon("arrow-left", C.MUT, 22).apply { setOnClickListener { showSettings(2) } }, u.text("Здания по странам", 20f, C.TXT, true), gap = 10))
+        c.addView(u.space(1, 10))
+        val list = u.col()
+        val sel = HashSet<String>()
+        val total = u.text("", 13f, C.TXT, true)
+        val go = u.col()
+        fun fill() {
+            list.removeAllViews(); go.removeAllViews()
+            val l = content.links
+            if (l == null) {
+                list.addView(u.text(if (content.linksErr.isNotEmpty()) "Не удалось загрузить список: ${content.linksErr}" else "Загрузка списка стран…", 13f, C.MUT))
+                return
+            }
+            val by = l.groupBy { it.country }.map { (k, v) -> Triple(k, bldName(k), v.sumOf { it.size }) }.sortedBy { it.second }
+            val inst = content.bldCountries()
+            val all = by.all { it.first in sel || it.first in inst }
+            val worldRow = u.row(View(this).apply { background = u.bg(if (all) C.ACC else Color.TRANSPARENT, 4f, if (all) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(16), u.dp(16)) },
+                u.text("Весь мир", 15f, C.TXT, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, u.text(Content.fmt(by.sumOf { it.third }), 12f, C.MUT), gap = 10).apply {
+                setPadding(u.dp(6), u.dp(9), u.dp(6), u.dp(9))
+                setOnClickListener { if (all) sel.clear() else by.forEach { if (it.first !in inst) sel.add(it.first) }; fill() }
+            }
+            list.addView(worldRow)
+            for ((k, name, size) in by) {
+                val isIn = k in inst
+                val on = k in sel
+                val r = u.row(View(this).apply { background = u.bg(if (on || isIn) C.ACC else Color.TRANSPARENT, 4f, if (on || isIn) C.ACC else C.MUT); layoutParams = LinearLayout.LayoutParams(u.dp(16), u.dp(16)) },
+                    u.text(name, 14f, C.TXT).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+                    u.text(if (isIn) "установлено" else Content.fmt(size), 12f, if (isIn) C.GOOD else C.MUT), gap = 10)
+                r.setPadding(u.dp(6), u.dp(8), u.dp(6), u.dp(8))
+                if (isIn) {
+                    r.addView(u.space(8, 1)); r.addView(u.icon("x", C.MUT, 18).apply { setOnClickListener { content.deleteCountry(k); fill() } })
+                } else r.setOnClickListener { if (on) sel.remove(k) else sel.add(k); fill() }
+                list.addView(r)
+            }
+            val sum = by.filter { it.first in sel }.sumOf { it.third }
+            total.text = if (sel.isEmpty()) "Ничего не выбрано" else "Выбрано: ${sel.size} · ${Content.fmt(sum)}"
+            go.addView(total); go.addView(u.space(1, 8))
+            val busy = content.job?.state == 0
+            go.addView(u.button("Скачать выбранное", "arrow-right", cls = "p", enabled = sel.isNotEmpty() && !busy) {
+                content.startBuildings(sel.toList()); showSettings(2)
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        fill()
+        content.loadLinks { runOnUiThread { fill() } }
+        c.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(minOf(u.dp(480), (resources.displayMetrics.widthPixels * 0.85).toInt()), (resources.displayMetrics.heightPixels * 0.5).toInt()))
+        c.addView(u.space(1, 10))
+        c.addView(go, LinearLayout.LayoutParams(-1, -2))
+        modal(c)
+    }
     // ---------------- peace conference ----------------
     private var pcSide: LinearLayout? = null
     private var pcName: EditText? = null

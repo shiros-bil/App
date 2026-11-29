@@ -276,6 +276,20 @@ fn main() {
                 app.cmd("restart", 0, 0, "");
                 eprintln!("reload {}", app.cmd("load", 0, 0, &js));
             }
+            "cvt" => {
+                let t0 = std::time::Instant::now();
+                let r = match p[1] {
+                    "places" => geopolit::content::cvt_places(p[2], p[3]),
+                    "bld" => geopolit::content::cvt_buildings(p[2], p[3], p[4]),
+                    _ => geopolit::content::cvt_relief(p[2], p[3]),
+                };
+                eprintln!("cvt {} -> {:?} in {:?}", p[1], r, t0.elapsed());
+            }
+            "c" => {
+                // c <cmd> <a> <b> [s]: any core command
+                let r = app.cmd(p[1], p[2].parse().unwrap(), p[3].parse().unwrap(), p.get(4).copied().unwrap_or(""));
+                eprintln!("cmd {} -> {}", p[1], r);
+            }
             "globe" => { app.cmd("globe", p[1].parse().unwrap(), 0, ""); }
             "wait" => { let n: usize = p[1].parse().unwrap(); for _ in 0..n { now += 16.0; app.frame(now); } }
             "look" => {

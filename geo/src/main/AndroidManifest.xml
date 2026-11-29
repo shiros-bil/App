@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="Мировая Держава" android:icon="@mipmap/ic_launcher"
         android:hardwareAccelerated="true" android:largeHeap="true"
         android:theme="@style/Theme">
@@ -11,5 +12,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name=".RestartActivity" android:process=":restart" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true"/>
     </application>
 </manifest>

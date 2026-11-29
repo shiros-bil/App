@@ -11,6 +11,8 @@ pub const NCLS: usize = 7;
 
 // zoom thresholds (camera k)
 pub const K_LOAD: f32 = 44.0;
+pub const K_TOWN: f32 = 60.0;
+pub const K_VILLAGE: f32 = 170.0;
 pub const K_MAJOR: f32 = 60.0;
 pub const K_PRIMARY: f32 = 100.0;
 pub const K_SECONDARY: f32 = 170.0;
@@ -90,6 +92,11 @@ impl<'a> Rd<'a> {
         let v = self.v();
         ((v >> 1) as i64) ^ -((v & 1) as i64)
     }
+    fn u8(&mut self) -> u8 {
+        let c = self.b.get(self.p).copied().unwrap_or(0);
+        self.p += 1;
+        c
+    }
 }
 
 pub struct RoadTile {
@@ -99,19 +106,52 @@ pub struct RoadTile {
     pub rng: [(u32, u32); NCLS],
 }
 
+// settlement from the downloaded GeoNames pack (tile-local position)
+#[derive(Clone)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    // 0 city, 1 town, 2 village
+    pub kind: u8,
+    pub pop: u32,
+    pub name: String,
+}
+
 pub struct DTile {
     pub org: [f64; 2],
     pub roads: Option<RoadTile>,
+    pub places: Vec<Place>,
     pub used: u64,
 }
 
 pub struct Detail {
     roads: Option<Pack>,
+    places: Option<Pack>,
     pub q: i64,
     pub tiles: HashMap<u32, DTile>,
     pub frame: u64,
     // tiles dropped since the renderer last looked (their GPU buffers must go too)
     pub evicted: Vec<u32>,
+}
+
+fn decode_places(b: &[u8], q: i64) -> Vec<Place> {
+    let mut r = Rd { b, p: 0 };
+    let n = r.v();
+    let inv = 1.0 / q as f64;
+    let mut out = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let x = r.v() as f64 * inv;
+        let y = r.v() as f64 * inv;
+        let kind = r.u8();
+        let pl = r.u8();
+        let pop = if pl == 0 { 0 } else { (2f64.powf(pl as f64 / 8.0)) as u32 };
+        let nl = r.u8() as usize;
+        let e = (r.p + nl).min(b.len());
+        let name = String::from_utf8_lossy(&b[r.p..e]).into_owned();
+        r.p = e;
+        out.push(Place { x: x as f32, y: y as f32, kind, pop, name });
+    }
+    out
 }
 
 fn decode_roads(b: &[u8], org_q: (i64, i64), q: i64) -> RoadTile {
@@ -146,13 +186,23 @@ impl Detail {
     pub fn open(rpath: &str, roads_off: u64) -> Detail {
         let roads = if rpath.is_empty() { None } else { Pack::open(rpath, roads_off, b"RDS1") };
         let q = roads.as_ref().map(|p| p.q).unwrap_or(2048);
-        Detail { roads, q, tiles: HashMap::new(), frame: 0, evicted: vec![] }
+        Detail { roads, places: None, q, tiles: HashMap::new(), frame: 0, evicted: vec![] }
     }
     pub fn empty() -> Detail {
-        Detail { roads: None, q: 2048, tiles: HashMap::new(), frame: 0, evicted: vec![] }
+        Detail { roads: None, places: None, q: 2048, tiles: HashMap::new(), frame: 0, evicted: vec![] }
+    }
+    // downloaded settlements pack (or none)
+    pub fn set_places(&mut self, path: &str) -> bool {
+        self.places = if path.is_empty() { None } else { Pack::open(path, 0, b"PLC1") };
+        self.evicted.extend(self.tiles.keys().copied());
+        self.tiles.clear();
+        self.places.is_some()
+    }
+    pub fn has_places(&self) -> bool {
+        self.places.is_some()
     }
     pub fn available(&self) -> bool {
-        self.roads.is_some()
+        self.roads.is_some() || self.places.is_some()
     }
     // tiles covering a map rectangle (x may run past the date line; returned with their x shift)
     pub fn tiles_in(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<(usize, f32)> {
@@ -184,7 +234,7 @@ impl Detail {
                 d.used = self.frame;
                 continue;
             }
-            let has = self.roads.as_ref().map(|p| p.has(t)).unwrap_or(false);
+            let has = self.roads.as_ref().map(|p| p.has(t)).unwrap_or(false) || self.places.as_ref().map(|p| p.has(t)).unwrap_or(false);
             if !has {
                 continue;
             }
@@ -201,7 +251,9 @@ impl Detail {
                 break;
             }
             let roads = self.roads.as_mut().and_then(|p| p.tile(t)).map(|b| decode_roads(&b, tile_origin_q(t, rq), rq));
-            self.tiles.insert(t as u32, DTile { org: tile_origin(t, self.q), roads, used: self.frame });
+            let pq = p_q(&self.places);
+            let places = self.places.as_mut().and_then(|p| p.tile(t)).map(|b| decode_places(&b, pq)).unwrap_or_default();
+            self.tiles.insert(t as u32, DTile { org: tile_origin(t, self.q), roads, places, used: self.frame });
         }
         // forget least recently seen tiles once the cache is big (count, or decoded segments ~20 bytes each)
         let segs: usize = self.tiles.values().map(|d| d.roads.as_ref().map(|r| r.segs.len()).unwrap_or(0)).sum();

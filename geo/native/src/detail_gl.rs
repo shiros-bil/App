@@ -1,6 +1,7 @@
 // GPU side of the close-zoom layer: roads and railways as instanced segment quads. Everything is stored relative to its tile origin and placed with a per-tile offset
 // computed in f64, so the geometry stays steady at the strongest zoom.
 use crate::app::App;
+use crate::batch::rgba;
 use crate::detail::{self, Detail, NCLS};
 use crate::render::{f32s, prog, Prog};
 use glow::HasContext;
@@ -185,5 +186,104 @@ impl App {
             }
             gl.bind_vertex_array(None);
         }
+    }
+
+    // settlement dots and names (overlay batch), decluttered against each other and the big cities
+    pub fn draw_places(&mut self, ox: f32, kd: f32) {
+        let k = self.cam.k;
+        if !self.det.has_places() || k < detail::K_TOWN {
+            return;
+        }
+        let dpr = self.dpr;
+        let (x0, y0, x1, y1) = self.det_view(ox, kd);
+        let cs = 16.0 * dpr;
+        let gw = (self.sw / cs).ceil() as i32 + 1;
+        let gh = (self.sh / cs).ceil() as i32 + 1;
+        let mut occ = vec![false; (gw * gh) as usize];
+        let mark = |occ: &mut Vec<bool>, b: [f32; 4], test: bool| -> bool {
+            let (i0, i1) = (((b[0] / cs).floor() as i32).max(0), ((b[2] / cs).floor() as i32).min(gw - 1));
+            let (j0, j1) = (((b[1] / cs).floor() as i32).max(0), ((b[3] / cs).floor() as i32).min(gh - 1));
+            if i0 > i1 || j0 > j1 {
+                return false;
+            }
+            if test {
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        if occ[(j * gw + i) as usize] {
+                            return false;
+                        }
+                    }
+                }
+            }
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    occ[(j * gw + i) as usize] = true;
+                }
+            }
+            true
+        };
+        for b in &self.city_boxes {
+            mark(&mut occ, *b, false);
+        }
+        // candidates: most important first
+        let mut cand: Vec<(u8, u32, f32, f32, usize, usize)> = Vec::new();
+        let tiles = Detail::tiles_in(x0, y0, x1, y1);
+        for (ti, &(t, shift)) in tiles.iter().enumerate() {
+            let d = match self.det.tiles.get(&(t as u32)) {
+                Some(d) => d,
+                None => continue,
+            };
+            for (pi, p) in d.places.iter().enumerate() {
+                let need = match p.kind {
+                    0 | 1 => detail::K_TOWN,
+                    _ => detail::K_VILLAGE,
+                };
+                if k < need {
+                    continue;
+                }
+                let x = ((d.org[0] + shift as f64 + p.x as f64) * kd as f64 + ox as f64) as f32;
+                let y = ((d.org[1] + p.y as f64) * kd as f64 + self.cam.y as f64) as f32;
+                if x < -50.0 || y < -20.0 || x > self.sw + 20.0 || y > self.sh + 20.0 {
+                    continue;
+                }
+                cand.push((p.kind, u32::MAX - p.pop, x, y, ti, pi));
+            }
+        }
+        cand.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        let mut drawn = 0;
+        for (kind, _, x, y, ti, pi) in cand {
+            if drawn > 260 {
+                break;
+            }
+            let name = match self.det.tiles.get(&(tiles[ti].0 as u32)) {
+                Some(d) => d.places[pi].name.clone(),
+                None => continue,
+            };
+            let px = match kind {
+                0 => 13.0,
+                1 => 11.5,
+                2 => 10.5,
+                _ => 9.5,
+            } * dpr;
+            let tw = self.at_width(&name, px);
+            let b = [x - 4.0 * dpr, y - px * 0.6, x + 6.0 * dpr + tw, y + px * 0.6];
+            if !mark(&mut occ, b, true) {
+                continue;
+            }
+            drawn += 1;
+            let rr = match kind {
+                0 => 3.6,
+                1 => 3.0,
+                2 => 2.3,
+                _ => 1.8,
+            } * dpr;
+            self.batch.circle([x, y], rr + 0.9 * dpr, rgba(0, 0, 0, 0.65), 8);
+            self.batch.circle([x, y], rr, rgba(255, 255, 255, 0.92), 8);
+            let col = if kind <= 1 { rgba(255, 255, 255, 0.95) } else { rgba(245, 245, 235, 0.88) };
+            self.batch.text(&mut self.at, 0, &name, x + 5.0 * dpr, y, px, col, Some(rgba(0, 0, 0, 0.55)), 0);
+        }
+    }
+    fn at_width(&self, s: &str, px: f32) -> f32 {
+        s.chars().map(|c| self.at.advance(0, c, px)).sum()
     }
 }

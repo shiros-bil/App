@@ -8,6 +8,7 @@ import android.opengl.GLSurfaceView
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import java.nio.ByteBuffer
+import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.hypot
@@ -25,7 +26,23 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
 
     init {
         setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 0, 8)
+        // MSAA from the graphics settings (read at start): 2 -> 2x, 3 -> 4x, 4 -> 8x; falls back to none
+        val aa = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).getInt("aa", 0)
+        val samples = when (aa) { 2 -> 2; 3 -> 4; 4 -> 8; else -> 0 }
+        setEGLConfigChooser { egl, display ->
+            fun pick(n: Int): EGLConfig? {
+                val attrs = intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8,
+                    EGL10.EGL_STENCIL_SIZE, 8, EGL10.EGL_RENDERABLE_TYPE, 0x40,
+                    EGL10.EGL_SAMPLE_BUFFERS, if (n > 0) 1 else 0, EGL10.EGL_SAMPLES, n, EGL10.EGL_NONE)
+                val num = IntArray(1)
+                val cfg = arrayOfNulls<EGLConfig>(1)
+                return if (egl.eglChooseConfig(display, attrs, cfg, 1, num) && num[0] > 0) cfg[0] else null
+            }
+            var c: EGLConfig? = null
+            var n = samples
+            while (c == null && n > 0) { c = pick(n); n /= 2 }
+            c ?: pick(0) ?: throw IllegalStateException("no EGL config")
+        }
         preserveEGLContextOnPause = true
         setRenderer(object : Renderer {
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {

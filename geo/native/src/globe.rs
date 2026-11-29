@@ -75,6 +75,21 @@ impl App {
         let conq = started && (0..self.w.nreg()).any(|r| self.s.g.owner[r] != self.w.regions[r].nat);
         let key = self.s.own_ver.wrapping_mul(31).wrapping_add(self.s.ctl_ver).wrapping_mul(31).wrapping_add(started as u64);
         let (sw, sh) = (self.sw, self.sh);
+        // spin: west to east on its own, by hand while touched; a flick keeps turning and slows down
+        let dt = if self.g_last > 0.0 { ((now - self.g_last) / 1000.0).clamp(0.0, 0.1) } else { 0.0 };
+        self.g_last = now;
+        if self.g_vel.abs() > 1e-4 {
+            self.g_rot += self.g_vel * dt;
+            self.g_vel *= (-dt * 1.6).exp();
+        } else if now - self.g_touch > 1500.0 {
+            self.g_rot -= 0.05 * dt;
+        }
+        // the tilt eases back to the usual view from above after a while
+        if now - self.g_touch > 3000.0 {
+            self.g_tilt += (0.42 - self.g_tilt) * (dt as f32 * 0.8).min(1.0);
+        }
+        let rot = (self.g_rot % std::f64::consts::TAU) as f32;
+        let tilt = self.g_tilt;
         let r = match self.r.as_mut() {
             Some(r) => r,
             None => return,
@@ -114,8 +129,8 @@ impl App {
             let rad = (sh * 0.43).min(sw * 0.31);
             gl.uniform_2_f32(p.u("uCen"), sw * 0.63, sh * 0.5);
             gl.uniform_1_f32(p.u("uRad"), rad);
-            gl.uniform_1_f32(p.u("uRot"), (-(now * 0.00005) % std::f64::consts::TAU) as f32);
-            gl.uniform_1_f32(p.u("uTilt"), 0.42);
+            gl.uniform_1_f32(p.u("uRot"), rot);
+            gl.uniform_1_f32(p.u("uTilt"), tilt);
             gl.uniform_1_f32(p.u("uTime"), ((now / 1000.0) % 10000.0) as f32);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(g.tex));

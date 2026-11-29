@@ -76,6 +76,19 @@ pub struct App {
     pub city_boxes: Vec<[f32; 4]>,
     // main menu is open: the turning globe is drawn instead of the map
     pub globe_on: bool,
+    // globe turned by hand: extra rotation (rad), tilt, spin speed, last touch time, last frame time
+    pub g_rot: f64,
+    pub g_tilt: f32,
+    pub g_vel: f64,
+    pub g_touch: f64,
+    pub g_last: f64,
+    // downloaded extra content
+    pub bld: crate::content_gl::BldState,
+    pub relief: Option<(usize, Vec<u8>)>,
+    pub relief_up: bool,
+    // post-process: FXAA, colour-blind mode (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia)
+    pub post_fx: bool,
+    pub post_cb: u8,
 }
 
 // strongest zoom: about 15 km across a phone screen (OSM roads are simplified to ~50 m)
@@ -103,6 +116,16 @@ impl App {
             det_busy: false,
             city_boxes: Vec::new(),
             globe_on: false,
+            g_rot: 0.0,
+            g_tilt: 0.42,
+            g_vel: 0.0,
+            g_touch: -1e9,
+            g_last: 0.0,
+            bld: Default::default(),
+            relief: None,
+            relief_up: false,
+            post_fx: false,
+            post_cb: 0,
             sw: 1000.0,
             sh: 500.0,
             dpr: 2.0,
@@ -148,7 +171,7 @@ impl App {
         self.s0() * self.cam.k
     }
     pub fn constrain(&self, mut c: Cam) -> Cam {
-        c.k = c.k.clamp(1.0, MAX_K);
+        c.k = c.k.clamp(1.0, self.max_k());
         let ww = MW * self.s0() * c.k;
         let hh = self.sh * c.k;
         let mut x = c.x % ww;
@@ -186,7 +209,7 @@ impl App {
             pc.cam[2] = nk;
             return;
         }
-        let nk = (self.cam.k * f).clamp(1.0, MAX_K);
+        let nk = (self.cam.k * f).clamp(1.0, self.max_k());
         let f2 = nk / self.cam.k;
         self.cam.x = fx - (fx - self.cam.x) * f2;
         self.cam.y = fy - (fy - self.cam.y) * f2;
@@ -933,6 +956,26 @@ impl App {
             }
             "save" => return self.s.save_json(),
             "globe" => self.globe_on = a != 0,
+            // globe turned by a finger: drag (a, b = dx, dy in 1/100 px) and release (a = speed, 1/100 px/s)
+            "gdrag" => {
+                let rad = (self.sh * 0.43).min(self.sw * 0.31).max(1.0);
+                self.g_rot -= a as f64 / 100.0 / rad as f64;
+                self.g_tilt = (self.g_tilt + b as f32 / 100.0 / rad).clamp(-1.2, 1.3);
+                self.g_vel = 0.0;
+                self.g_touch = self.last_ms;
+            }
+            "gfling" => {
+                let rad = (self.sh * 0.43).min(self.sw * 0.31).max(1.0);
+                self.g_vel = (-(a as f64) / 100.0 / rad as f64).clamp(-8.0, 8.0);
+                self.g_touch = self.last_ms;
+            }
+            "places" => return self.det.set_places(sarg).to_string(),
+            "bld" => return self.set_buildings(sarg).to_string(),
+            "relief" => return self.set_relief(sarg).to_string(),
+            "post" => {
+                self.post_fx = a != 0;
+                self.post_cb = b.clamp(0, 3) as u8;
+            }
             // save-file label: player's country, flag, game date and y,m,d (autosave periods)
             "meta" => {
                 if !self.started {
@@ -1539,12 +1582,16 @@ impl App {
         }
         self.upload();
         let t0 = clock();
+        let post = self.post_begin();
         if self.globe_on {
             self.render_globe(now);
         } else if self.s.pc.is_some() {
             self.render_pc();
         } else {
             self.render_main();
+        }
+        if post {
+            self.post_end();
         }
         self.pf("рендер", clock() - t0);
     }
@@ -1559,6 +1606,7 @@ impl App {
         let li = self.lod_for(k);
         let conq = self.started && (0..self.w.nreg()).any(|r| self.s.g.owner[r] != self.w.regions[r].nat);
         self.det_update();
+        self.bld_update();
         {
             let r = self.r.as_ref().unwrap();
             let gl = &r.gl;
@@ -1591,6 +1639,9 @@ impl App {
             if ox + ww < 0.0 {
                 continue;
             }
+            let v = self.view(ox, self.cam.y, kd);
+            self.draw_relief(&v, k);
+            self.draw_buildings(ox, kd);
             self.draw_detail(ox, kd);
         }
         self.batch.clear();
@@ -1678,6 +1729,7 @@ impl App {
         }
         self.city_boxes.clear();
         self.draw_cities(ox, kd);
+        self.draw_places(ox, kd);
         if k >= 1.6 {
             let canals: Vec<Vec<[f32; 2]>> = self.w.rivers.iter().filter(|v| v.canal).map(|v| v.lines[0].clone()).collect();
             for l in canals {

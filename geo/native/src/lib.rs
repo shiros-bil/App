@@ -2,6 +2,8 @@
 pub mod app;
 pub mod batch;
 pub mod colors;
+pub mod content;
+pub mod content_gl;
 pub mod detail;
 pub mod detail_gl;
 pub mod divs;
@@ -124,6 +126,26 @@ pub extern "system" fn Java_com_geopolit_game_Native_detail<'l>(mut env: JNIEnv<
     .unwrap_or(false) as jboolean
 }
 
+// downloaded-content conversion (runs on the caller's thread, does not hold the game lock):
+// kind "places" (txt -> pack), "bld" (csv.gz -> .bld, c = quadkey), "relief" (folder of PNGs -> file).
+// Returns "ok <count>" or "err <message>".
+#[no_mangle]
+pub extern "system" fn Java_com_geopolit_game_Native_convert<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, kind: JString<'l>, a: JString<'l>, b: JString<'l>, c: JString<'l>) -> jstring {
+    let (k, a, b, c) = (jstr(&mut env, &kind), jstr(&mut env, &a), jstr(&mut env, &b), jstr(&mut env, &c));
+    let r = std::panic::catch_unwind(|| match k.as_str() {
+        "places" => content::cvt_places(&a, &b),
+        "bld" => content::cvt_buildings(&a, &b, &c),
+        "relief" => content::cvt_relief(&a, &b),
+        _ => Err("unknown".into()),
+    });
+    let s = match r {
+        Ok(Ok(n)) => format!("ok {}", n),
+        Ok(Err(e)) => format!("err {}", e),
+        Err(_) => "err crash".into(),
+    };
+    ret(&mut env, s)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_geopolit_game_Native_stage<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
     let s = STAGE.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -141,6 +163,7 @@ pub extern "system" fn Java_com_geopolit_game_Native_surfaceCreated<'l>(mut env:
                 a.own_seen = 0;
                 a.zt.full = true;
                 a.anx_seen = u64::MAX;
+                a.relief_up = false;
                 a.atlas_gen = u64::MAX;
                 a.at.full = true;
                 String::new()

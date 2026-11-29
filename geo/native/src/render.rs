@@ -67,6 +67,8 @@ pub struct Renderer {
     pub det: Option<crate::detail_gl::DetGl>,
     // main-menu globe (created on first use)
     pub globe: Option<crate::globe::GlobeGl>,
+    // downloaded content + post-process (created on first use)
+    pub content: Option<crate::content_gl::ContentGl>,
     pub pc_dim: [usize; 2],
     pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
 }
@@ -337,6 +339,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             pc_px: [-1, -1],
             det: None,
             globe: None,
+            content: None,
         })
     }
 

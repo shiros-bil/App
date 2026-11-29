@@ -14,14 +14,14 @@ glow = "0.14"
 fontdue = "0.9"
 jni = "0.21"
 miniz_oxide = "0.8"
+png = "0.17"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 khronos-egl = { version = "6", features = ["dynamic"], optional = true }
 libloading = { version = "0.8", optional = true }
-png = { version = "0.17", optional = true }
 
 [features]
-desktop = ["khronos-egl", "libloading", "png"]
+desktop = ["khronos-egl", "libloading"]
 
 [[bin]]
 name = "shot"
