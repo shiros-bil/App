@@ -621,6 +621,16 @@ fn main() {
                 eprintln!("transfers me {:?}", app.s.transfers(me));
                 eprintln!("inc {}", app.cmd("incinfo", 0, 0, ""));
             }
+            "bufroute" => {
+                // try to route a division from our land into the middle of a buffer zone and across it
+                let k = (0..app.s.ctl.len()).find(|&k| app.s.is_buf(k)).unwrap();
+                let gw = geopolit::world::GW;
+                let (bx, by) = (((k % gw) as f32 + 0.5) * 2000.0 / gw as f32, ((k / gw) as f32 + 0.5) * 1000.0 / 2048.0);
+                let r = app.s.g.player; let rr = app.s.terr(r)[0];
+                let lp = app.w.lp(rr as usize);
+                let into = app.s.grid_route(lp[0], lp[1], bx, by);
+                eprintln!("route into buffer cell: {:?}", into.map(|v| v.len()));
+            }
             "reload" => {
                 let sum = |a: &App| a.s.g.zones.iter().filter(|z| z.k == 'o').map(|z| z.c).sum::<u32>();
                 let before = sum(&app);
