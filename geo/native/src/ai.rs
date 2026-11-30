@@ -136,6 +136,8 @@ impl Sim {
         if mv {
             self.hmv = true;
         }
+        // marches to front posts still waiting for a route (normally worked off between frames already)
+        self.route_queue(6.0, clock);
         if !self.g.divs.is_empty() {
             if self.g.hour % 4 == 1 {
                 self.encircle_tick();
@@ -174,8 +176,13 @@ impl Sim {
         if self.g.hour % 24 == 0 {
             let t5 = clock();
             self.day_tick();
+            let t6 = clock();
+            pf("эк:день", t6 - t5);
             self.ai_diplomacy();
+            let t7 = clock();
+            pf("эк:дипломатия", t7 - t6);
             self.ai_peace();
+            pf("эк:мир", clock() - t7);
             self.ao = self.g.player;
             pf("экономика", clock() - t5);
         }
@@ -1589,16 +1596,9 @@ impl Sim {
         let p = self.g.player;
         // demilitarised zones between them stop existing
         let mut broke = false;
-        for i in 0..self.ctl.len() {
-            let z = self.ctl[i];
-            if z == 0 {
-                continue;
-            }
-            let zz = &self.g.zones[z as usize - 1];
-            if zz.k == 'b' && ((zz.o == o && (zz.m == n as i64 || zz.m < 0)) || (zz.o == n && (zz.m == o as i64 || zz.m < 0))) {
-                self.set_cell(i, 0);
-                broke = true;
-            }
+        for i in self.zone_cells(|zz| zz.k == 'b' && ((zz.o == o && (zz.m == n as i64 || zz.m < 0)) || (zz.o == n && (zz.m == o as i64 || zz.m < 0)))) {
+            self.set_cell(i, 0);
+            broke = true;
         }
         if broke {
             self.zone_full = true;
@@ -1697,15 +1697,9 @@ impl Sim {
         let ao0 = self.ao;
         // occupied cells of w in each region of l
         let mut per: HashMap<u32, Vec<u32>> = HashMap::new();
-        for i in 0..self.ctl.len() {
-            let z = self.ctl[i];
-            if z == 0 {
-                continue;
-            }
-            let zz = &self.g.zones[z as usize - 1];
-            if zz.k == 'o' && zz.o == w && self.g.owner[zz.r as usize] == l {
-                per.entry(zz.r).or_default().push(i as u32);
-            }
+        for i in self.zone_cells(|zz| zz.k == 'o' && zz.o == w && self.g.owner[zz.r as usize] == l) {
+            let zr = self.g.zones[self.ctl[i] as usize - 1].r;
+            per.entry(zr).or_default().push(i as u32);
         }
         for (&r, &o) in &self.g.socc {
             if o == w && self.g.owner[r as usize] == l {
@@ -1764,16 +1758,11 @@ impl Sim {
             self.annex_part(w, r, &cells);
         }
         // the rest of the occupation between the two ends: each side's land goes back to it
-        for i in 0..self.ctl.len() {
-            let z = self.ctl[i];
-            if z == 0 {
-                continue;
-            }
-            let zz = &self.g.zones[z as usize - 1];
+        for i in self.zone_cells(|zz| {
             let own = self.g.owner[zz.r as usize];
-            if zz.k == 'o' && ((zz.o == w && own == l) || (zz.o == l && own == w)) {
-                self.set_cell(i, 0);
-            }
+            zz.k == 'o' && ((zz.o == w && own == l) || (zz.o == l && own == w))
+        }) {
+            self.set_cell(i, 0);
         }
         let sl: Vec<u32> = self.g.socc.iter().filter(|(&r, &o)| (o == w && self.g.owner[r as usize] == l) || (o == l && self.g.owner[r as usize] == w)).map(|(&r, _)| r).collect();
         for r in sl {

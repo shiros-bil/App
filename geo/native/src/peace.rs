@@ -71,15 +71,7 @@ impl Sim {
         let me = self.g.player;
         let mut av = Vec::new();
         let (mut x0, mut y0, mut x1, mut y1) = (GW, GH, 0, 0);
-        for i in 0..self.ctl.len() {
-            let z = self.ctl[i];
-            if z == 0 {
-                continue;
-            }
-            let zz = &self.g.zones[z as usize - 1];
-            if zz.k != 'o' || zz.o != me || self.g.owner[zz.r as usize] != x {
-                continue;
-            }
+        for i in self.zone_cells(|zz| zz.k == 'o' && zz.o == me && self.g.owner[zz.r as usize] == x) {
             av.push(i as u32);
             let (cx, cy) = (i % GW, i / GW);
             x0 = x0.min(cx);
@@ -397,11 +389,8 @@ impl Sim {
         let x = pc.x;
         self.ao = me;
         // the enemy's occupation of our land ends with the war
-        for i in 0..self.ctl.len() {
-            let z = self.ctl[i];
-            if z != 0 && self.g.zones[z as usize - 1].k == 'o' && self.g.zones[z as usize - 1].o == x && self.g.owner[self.g.zones[z as usize - 1].r as usize] == me {
-                self.set_cell(i, 0);
-            }
+        for i in self.zone_cells(|zz| zz.k == 'o' && zz.o == x && self.g.owner[zz.r as usize] == me) {
+            self.set_cell(i, 0);
         }
         self.g.socc.retain(|&r, o| !(*o == x && self.g.owner[r as usize] == me));
         self.g.truce.push([me as i64, x as i64, self.g.day + 720]);

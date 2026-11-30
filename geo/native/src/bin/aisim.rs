@@ -27,6 +27,26 @@ fn main() {
             s.declare_ai_war(i[0], i[1]);
         }
     }
+    if let Ok(v) = std::env::var("AISIM_PWAR") {
+        let t = s.w.nations.iter().position(|n| n.iso == v).unwrap() as u16;
+        let me = s.g.player;
+        s.act("war", t as i64);
+        let q = s.terr(t)[0] as usize;
+        let qp = s.w.lp(q);
+        let mut near = s.terr(me).clone();
+        let w2 = s.w.clone();
+        near.sort_by(|a, b| { let (pa, pb) = (w2.lp(*a as usize), w2.lp(*b as usize)); (pa[0]-qp[0]).hypot(pa[1]-qp[1]).partial_cmp(&(pb[0]-qp[0]).hypot(pb[1]-qp[1])).unwrap() });
+        let nd: usize = std::env::var("AISIM_PDIVS").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+        for i in 0..nd { s.test_divs(near[i % 10], 0); }
+        s.sels = s.g.divs.iter().filter(|d| d.o == me).map(|d| d.id).collect();
+        let tt = std::time::Instant::now();
+        s.front_on_nation(qp[0], qp[1]);
+        eprintln!("front_on_nation {} divs {:?}", s.sels.len(), tt.elapsed());
+        let tt = std::time::Instant::now();
+        for fi in 0..s.g.fronts.len() { if s.g.fronts[fi].o == me { s.front_upd(fi); } }
+        eprintln!("front_upd all {:?}", tt.elapsed());
+        s.sels.clear();
+    }
     let t0 = std::time::Instant::now();
     let mut acc: std::collections::HashMap<&'static str, f64> = Default::default();
     let clock = || t0.elapsed().as_secs_f64() * 1000.0;
@@ -34,8 +54,14 @@ fn main() {
     let mut worst = 0.0f64;
     for hr in 0..days * 24 {
         let a0 = clock();
-        s.hour_step(&mut |k, dt| *acc.entry(k).or_insert(0.0) += dt, &clock);
+        let mut hp: Vec<(&'static str, f64)> = Vec::new();
+        s.hour_step(&mut |k, dt| { *acc.entry(k).or_insert(0.0) += dt; hp.push((k, dt)); }, &clock);
+        let he = clock() - a0;
+        if std::env::var("AISIM_SPIKE").is_ok() && he > 40.0 {
+            eprintln!("SPIKE {} h{} {:.0} ms {:?}", s.date_str(), hr % 24, he, hp.iter().filter(|x| x.1 > 3.0).map(|x| format!("{} {:.0}", x.0, x.1)).collect::<Vec<_>>());
+        }
         s.now_ms += 1e6;
+        if s.ao != s.g.player { eprintln!("AO LEAK {} hour {}", s.nm(s.ao), hr); s.ao = s.g.player; }
         s.step_pockets();
         let b = std::mem::take(&mut s.dbl);
         for (bx, o) in b {

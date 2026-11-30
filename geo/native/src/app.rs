@@ -972,6 +972,8 @@ impl App {
     // ---------------- commands ----------------
     pub fn cmd(&mut self, c: &str, a: i64, b: i64, sarg: &str) -> String {
         self.ui_ver += 1;
+        // every command from the screen is the player's own (never left acting as some other nation)
+        self.s.ao = self.s.g.player;
         match c {
             "new" => {
                 self.s.new_game(a as u16);
@@ -1455,6 +1457,13 @@ impl App {
                 self.pf("сглаживание", clock() - t0);
             }
             self.s.divf = self.s.h_acc.min(1.0) as f32;
+        }
+        // queued marches to front posts get their routes a few at a time, also while paused (a front laid out
+        // on pause starts moving at once when the clock runs)
+        if self.started && self.s.pc.is_none() && !self.s.rq.is_empty() {
+            let t0 = clock();
+            self.s.route_queue(5.0, &clock);
+            self.pf("маршруты", clock() - t0);
         }
         // smooth on-screen motion: ease each division's drawn position toward its interpolated sim position,
         // so uneven numbers of hour ticks per frame never show as jerks

@@ -263,6 +263,10 @@ pub struct Sim {
     pub divf: f32,
     pub caplog: Option<Vec<u32>>,
     pub route_own: bool,
+    // marches to front posts waiting for their route (worked off a few ms at a time, so laying out a big front
+    // never freezes the game): division id -> post, in order
+    pub rq: std::collections::VecDeque<u32>,
+    pub rq_t: HashMap<u32, [f32; 3]>,
     pub game_over: Option<bool>,
     pub dirty_ui: bool,
     pub lbl_dirty: bool,
@@ -324,6 +328,8 @@ impl Sim {
             divf: 0.0,
             caplog: None,
             route_own: false,
+            rq: Default::default(),
+            rq_t: Default::default(),
             game_over: None,
             dirty_ui: true,
             lbl_dirty: true,
@@ -929,12 +935,9 @@ impl Sim {
                 self.g.war.push(x);
                 // demilitarised buffer zones with this nation stop existing: the war breaks the treaty
                 let mut broke = false;
-                for i in 0..self.ctl.len() {
-                    let z = self.ctl[i];
-                    if z != 0 && self.g.zones[z as usize - 1].k == 'b' && self.g.zones[z as usize - 1].o == x {
-                        self.set_cell(i, 0);
-                        broke = true;
-                    }
+                for i in self.zone_cells(|z| z.k == 'b' && z.o == x) {
+                    self.set_cell(i, 0);
+                    broke = true;
                 }
                 if broke {
                     self.g.nat[me as usize].stab -= 3.0;
@@ -1229,6 +1232,27 @@ impl Sim {
         let y0 = ((b[1] * GH as f32 / MH).floor() as i32 - 1).max(0) as usize;
         let y1 = ((b[3] * GH as f32 / MH).ceil() as i32 + 1).min(GH as i32 - 1) as usize;
         [x0, y0, x1, y1]
+    }
+    // cells held by zones matching `f`, in map order: only the zones' own regions are scanned, never the whole
+    // map (a peace treaty or a declaration of war used to walk all 8 million cells and stall the game)
+    pub fn zone_cells(&self, f: impl Fn(&Zone) -> bool) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (zi, z) in self.g.zones.iter().enumerate() {
+            if z.c == 0 || !f(z) {
+                continue;
+            }
+            let zid = zi as u16 + 1;
+            let [x0, y0, x1, y1] = self.cell_box(z.r as usize);
+            for j in y0..=y1 {
+                for i in j * GW + x0..=j * GW + x1 {
+                    if self.ctl[i] == zid {
+                        out.push(i);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
     }
     pub fn occ_clear_region(&mut self, r: u32) {
         let [x0, y0, x1, y1] = self.cell_box(r as usize);

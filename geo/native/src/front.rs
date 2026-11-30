@@ -1730,6 +1730,7 @@ impl Sim {
         }
         let ds = self.plan_divs(&self.g.fronts[fi]);
         if ds.is_empty() {
+            self.say("На фронте с планом нет дивизий — добавьте их во фронт");
             return false;
         }
         let line = self.g.fronts[fi].line.clone();
@@ -1760,22 +1761,29 @@ impl Sim {
     }
     pub fn exec_plans(&mut self) {
         let mut n = 0;
+        let mut tried = 0;
         for fi in 0..self.g.fronts.len() {
             if self.g.fronts[fi].o != self.ao || self.g.fronts[fi].plan.is_none() || self.g.fronts[fi].exec {
                 continue;
             }
+            tried += 1;
             if self.exec_front(fi) {
                 n += 1;
             }
         }
+        // a plan that could not start has already said why (no divisions, nothing of the enemy under it)
         let msg = if n > 0 {
-            format!("Наступление: {} {}", n, if n == 1 { "фронт" } else { "фронта" })
+            Some(format!("Наступление: {} {}", n, if n == 1 { "фронт" } else { "фронта" }))
+        } else if tried > 0 {
+            None
         } else if self.g.fronts.iter().any(|f| f.o == self.ao && f.exec) {
-            "Наступление уже идёт".into()
+            Some("Наступление уже идёт".into())
         } else {
-            "Нет плана: нажмите «План» и проведите линию по территории врага".into()
+            Some("Нет плана: нажмите «План» и проведите линию по территории врага".into())
         };
-        self.toast(msg);
+        if let Some(m) = msg {
+            self.toast(m);
+        }
         if n > 0 && self.speed == 0 {
             self.speed = 1;
         }
@@ -1800,15 +1808,51 @@ impl Sim {
             d.pf = 0;
             return;
         }
-        self.route_own = true;
-        let mut ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
-        self.route_own = false;
-        if !ok {
-            ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
+        // the route itself is found a little later (route_queue), a few divisions per frame
+        let d = &mut self.g.divs[di];
+        d.path.clear();
+        d.hold = true;
+        d.pf = 0;
+        let id = d.id;
+        if self.rq_t.insert(id, p).is_none() {
+            self.rq.push_back(id);
         }
-        let _ = ok;
-        self.g.divs[di].hold = true;
-        self.g.divs[di].pf = 0;
+    }
+    // work off queued marches to front posts for up to `budget` ms
+    pub fn route_queue(&mut self, budget: f64, clock: &dyn Fn() -> f64) {
+        if self.rq.is_empty() {
+            return;
+        }
+        let t0 = clock();
+        let ao0 = self.ao;
+        while let Some(id) = self.rq.pop_front() {
+            let p = match self.rq_t.remove(&id) {
+                Some(p) => p,
+                None => continue,
+            };
+            let di = match self.div_index(id) {
+                Some(i) => i,
+                None => continue,
+            };
+            // the post changed or was dropped meanwhile (front disbanded, division given other orders)
+            let d = &self.g.divs[di];
+            if d.cv.map(|c| (c[0] - p[0]).hypot(c[1] - p[1]) > 0.05).unwrap_or(true) || !d.hold || !d.path.is_empty() {
+                continue;
+            }
+            self.ao = d.o;
+            self.route_own = true;
+            let ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
+            self.route_own = false;
+            if !ok {
+                self.order_div(di, p[0], p[1], p[2] as u32, true);
+            }
+            self.g.divs[di].hold = true;
+            self.g.divs[di].pf = 0;
+            if clock() - t0 >= budget {
+                break;
+            }
+        }
+        self.ao = ao0;
     }
     // holders following an offensive: a second line a little behind the strike group, re-laid every few
     // hours as it advances (and laid again when the next push starts)
@@ -2394,7 +2438,10 @@ impl Sim {
                             }
                             continue;
                         }
-                        if other_e == 0 && mine_e >= 3 && mine_e >= water_e {
+                        // closed in by our land (and the sea): a piece mostly ringed by us, or a thin strip left
+                        // between our land and the coast (no more than a few cells deep along our side of it)
+                        let strip = mine_e * 3 >= water_e && comp.len() <= mine_e as usize * 4;
+                        if other_e == 0 && mine_e >= 3 && (mine_e >= water_e || strip) {
                             // a pocket is a cut-off piece: the enemy must still hold much more land elsewhere
                             // (a whole small country inside our land does not just surrender)
                             let mut cnt: HashMap<u16, usize> = HashMap::new();
@@ -2473,10 +2520,11 @@ impl Sim {
         let mut owners: Vec<u16> = self.g.fronts.iter().filter(|f| f.t.is_some()).map(|f| f.o).collect();
         owners.sort();
         owners.dedup();
-        if self.g.hour % 12 == 0 {
+        if self.g.hour % 6 == 0 {
             for &o in &owners {
-                // the player every 12 hours, computer nations once a day each (staggered)
-                if o != self.g.player && (self.g.hour / 12 + o as i64) % 2 != 0 {
+                // the player every 6 hours (leftover specks are painted over soon), computer nations once a day
+                // each (staggered)
+                if o != self.g.player && (self.g.hour % 12 != 0 || (self.g.hour / 12 + o as i64) % 2 != 0) {
                     continue;
                 }
                 self.ao = o;
@@ -2547,7 +2595,7 @@ impl Sim {
                         Some(c) => c,
                         None => continue,
                     };
-                    if !dv.path.is_empty() || dv.enc || (dv.x - c[0]).hypot(dv.y - c[1]) < CFG.arrive_dist * 2.0 {
+                    if !dv.path.is_empty() || dv.enc || self.rq_t.contains_key(&dv.id) || (dv.x - c[0]).hypot(dv.y - c[1]) < CFG.arrive_dist * 2.0 {
                         continue;
                     }
                     let r = self.region_at(c[0], c[1]);
