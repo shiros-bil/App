@@ -317,7 +317,7 @@ fn audit(s: &Sim, seen: &mut std::collections::HashMap<String, u32>) {
     }
     for (&r, &o) in &s.g.socc {
         if !s.at_war(o, s.g.owner[r as usize]) {
-            bad.push(("sliver occupied without war".into(), format!("{} on {}", s.nm(o), s.nm(s.g.owner[r as usize]))));
+            bad.push(("sliver occupied without war".into(), format!("{} on {} r {} day {} hour {}", s.nm(o), s.nm(s.g.owner[r as usize]), r, s.g.day, s.g.hour)));
         }
     }
     for w in &s.g.ai_war {
@@ -338,7 +338,7 @@ fn audit(s: &Sim, seen: &mut std::collections::HashMap<String, u32>) {
     let _ = GW;
     for (k, v) in bad {
         let e = seen.entry(k.clone()).or_insert(0);
-        if *e == 0 {
+        if *e == 0 || (std::env::var("AUDIT_ALL").is_ok() && *e < 30) {
             eprintln!("AUDIT-FIRST {} {}: {}", s.date_str(), k, v);
         }
         *e += 1;

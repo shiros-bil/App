@@ -163,6 +163,19 @@ fn main() {
                 let r = app.tap(p[1].parse().unwrap(), p[2].parse().unwrap());
                 eprintln!("tap -> {} | {}", r, app.ui_json());
             }
+            // orderall <lon> <lat>: every division of the player is sent there by hand
+            "orderall" => {
+                let (lon, lat): (f32, f32) = (p[1].parse().unwrap(), p[2].parse().unwrap());
+                let (x, y) = ((lon + 180.0) / 360.0 * 2000.0, (90.0 - lat) / 180.0 * 1000.0);
+                let r = app.s.region_at(x, y);
+                let me = app.s.g.player;
+                let idx: Vec<usize> = (0..app.s.g.divs.len()).filter(|&i| app.s.g.divs[i].o == me).collect();
+                for i in idx {
+                    let ok = app.s.order_div(i, x, y, r as u32, false);
+                    eprintln!("order {} -> {}", app.s.g.divs[i].n, ok);
+                }
+                for t in app.s.toasts.drain(..) { eprintln!("toast: {}", t); }
+            }
             "kinfo" => {
                 for k in &app.s.ai.kessels {
                     eprintln!("kessel {} cells {} divs {} at {:.1},{:.1}", app.s.nm(k.o), k.cells.len(), k.divs.len(), k.x, k.y);

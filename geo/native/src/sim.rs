@@ -660,6 +660,12 @@ impl Sim {
         if self.g.socc.get(&r) == Some(&me) {
             return;
         }
+        // only a sliver of a nation we are at war with (a cached territory list can still name a province
+        // that has just become ours)
+        let own = self.g.owner[r as usize];
+        if own == me || !self.at_war(me, own) {
+            return;
+        }
         self.g.socc.insert(r, me);
         let [x0, y0, x1, y1] = self.cell_box(r as usize);
         for j in y0..=y1 {
@@ -677,13 +683,11 @@ impl Sim {
     // drop sliver occupations that no longer stand (war over / province changed hands)
     pub fn socc_clean(&mut self) {
         let before = self.g.socc.len();
-        let owner = self.g.owner.clone();
-        let war = self.g.war.clone();
-        let me = self.g.player;
-        self.g.socc.retain(|&r, &mut o| {
-            let ow = owner[r as usize];
-            ow != o && (if o == me { war.contains(&ow) } else { ow != me || war.contains(&o) })
-        });
+        // a sliver stays occupied only by a nation still at war with its owner
+        let drop: Vec<u32> = self.g.socc.iter().filter(|(&r, &o)| { let ow = self.g.owner[r as usize]; ow == o || !self.at_war(o, ow) }).map(|(&r, _)| r).collect();
+        for r in drop {
+            self.g.socc.remove(&r);
+        }
         if self.g.socc.len() != before {
             self.own_ver += 1;
         }
@@ -838,6 +842,7 @@ impl Sim {
         // occupation that no longer stands (the owner took it back, or the two are not at war any more):
         // the land simply gets its owner's colour again, with no occupation hatch left behind
         self.drop_stale_occupation();
+        self.socc_clean();
         // puppets that lost all their land are no longer puppets
         let gone: Vec<u16> = self.g.pup.keys().copied().filter(|&p| self.terr(p).is_empty()).collect();
         for p in gone {
@@ -1571,6 +1576,7 @@ impl Sim {
         self.econ_ver = self.ctl_ver;
     }
     pub fn drop_stale_occupation(&mut self) {
+        self.socc_clean();
         let stale: Vec<(usize, u32)> = self
             .g
             .zones
