@@ -43,8 +43,12 @@ pub struct AiState {
     pub split_h: HashMap<(u16, u16), i64>,
     // nations that already asked the player for peace
     pub asked: HashSet<u16>,
-    // statistics (for tests): offensives, pincers, called off, divisions destroyed in battle / in pockets
+    // statistics (for tests): offensives, pincers, called off, destroyed in battle, in pockets, pulled back
     pub st: [u32; 6],
+    // divisions pulled out of the line to recover
+    pub rest: HashSet<u32>,
+    // each nation's reserve (divisions kept off the fronts)
+    pub res: HashMap<u16, Vec<u32>>,
 }
 
 pub fn pk(a: u16, b: u16) -> u32 {
@@ -544,10 +548,12 @@ impl Sim {
         let pool = (self.g.nat[o as usize].army / 10000.0 * 0.85).max(0.0) as usize;
         let target = need.min(have + pool).min(MAX_DIVS);
         let mut made = 0;
+        // a nation at war mobilises on credit (its treasury may go into the red; debt costs stability later)
+        let credit = if sect.iter().any(|s| s.1) { self.income(o) * 0.06 } else { 0.0 };
         while have + made < target && made < DIVS_PER_PASS {
             let c = self.div_cost_of(o);
             let n = &self.g.nat[o as usize];
-            if n.money < c || n.army < 15000.0 {
+            if n.money + credit < c || n.army < 15000.0 {
                 break;
             }
             if !self.spawn_div(o) {
@@ -555,8 +561,12 @@ impl Sim {
             }
             made += 1;
         }
-        // 3) divisions without a front go where the line is thinnest
+        // 3) divisions without a front go where the line is thinnest (a reserve is held back)
         self.assign_free(o);
+        // 3b) direct orders to single divisions: worn-out ones stopped and pulled back, reserves thrown at
+        //     breakthroughs or sent deep where the enemy has nobody
+        let live: Vec<u16> = sect.iter().filter(|s| s.1).map(|s| s.0).collect();
+        self.ai_manual(o, &live);
         // 4) offensives
         self.watch_ops(o);
         for &(t, live, _) in &sect {
@@ -655,7 +665,18 @@ impl Sim {
     }
     fn assign_free(&mut self, o: u16) {
         let infront: HashSet<u32> = self.g.fronts.iter().filter(|f| f.o == o).flat_map(|f| f.divs.iter().copied()).collect();
-        let free: Vec<u32> = self.g.divs.iter().filter(|d| d.o == o && !infront.contains(&d.id) && d.path.is_empty()).map(|d| d.id).collect();
+        // recovered divisions leave the rest list
+        let ready: Vec<u32> = self.g.divs.iter().filter(|d| d.o == o && self.ai.rest.contains(&d.id) && d.org >= 0.8 && d.str_ >= 8000.0).map(|d| d.id).collect();
+        for id in ready {
+            self.ai.rest.remove(&id);
+        }
+        let total = self.g.divs.iter().filter(|d| d.o == o).count();
+        // one division in eight stays in reserve behind the line
+        let want_res = if total >= 8 { total / 8 } else { 0 };
+        let mut free: Vec<u32> = self.g.divs.iter().filter(|d| d.o == o && !infront.contains(&d.id) && d.path.is_empty() && !self.ai.rest.contains(&d.id)).map(|d| d.id).collect();
+        let keep = want_res.min(free.len());
+        let res: Vec<u32> = free.drain(..keep).collect();
+        self.ai.res.insert(o, res);
         for id in free {
             let mut best: Option<(usize, f32)> = None;
             for fi in 0..self.g.fronts.len() {
@@ -670,6 +691,113 @@ impl Sim {
             }
             if let Some((fi, _)) = best {
                 self.g.fronts[fi].divs.push(id);
+            }
+        }
+    }
+    // the commander's own hand: orders to single divisions besides the fronts
+    fn ai_manual(&mut self, o: u16, live: &[u16]) {
+        // a) worn-out divisions are stopped, taken off their front and sent to the rear to recover
+        let atk: HashSet<u32> = self.g.fronts.iter().filter(|f| f.o == o && f.exec).flat_map(|f| f.atk.iter().copied()).collect();
+        let worn: Vec<usize> = (0..self.g.divs.len())
+            .filter(|&i| {
+                let d = &self.g.divs[i];
+                d.o == o && d.org < 0.3 && d.str_ < 6000.0 && !atk.contains(&d.id) && !self.ai.rest.contains(&d.id)
+            })
+            .collect();
+        for i in worn {
+            let id = self.g.divs[i].id;
+            for f in self.g.fronts.iter_mut() {
+                if f.o == o {
+                    f.divs.retain(|&x| x != id);
+                    f.fol.retain(|&x| x != id);
+                }
+            }
+            let (x, y) = (self.g.divs[i].x, self.g.divs[i].y);
+            {
+                let d = &mut self.g.divs[i];
+                d.path.clear();
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+                d.hold = true;
+            }
+            if let Some(p) = self.back_post([x, y], 6.0) {
+                self.route_own = true;
+                self.order_div(i, p[0], p[1], p[2] as u32, true);
+                self.route_own = false;
+                self.g.divs[i].hold = true;
+            }
+            self.ai.rest.insert(id);
+            self.ai.st[5] += 1;
+        }
+        if live.is_empty() {
+            return;
+        }
+        let res: Vec<u32> = self.ai.res.get(&o).cloned().unwrap_or_default();
+        let mut idle: Vec<usize> = res.iter().filter_map(|&id| self.div_index(id)).filter(|&i| self.g.divs[i].path.is_empty() && self.g.divs[i].org > 0.6).collect();
+        if idle.is_empty() {
+            return;
+        }
+        // b) counter-attack: enemy divisions standing on our own land are hit by the nearest reserve
+        let mut threats: Vec<[f32; 2]> = Vec::new();
+        for d in &self.g.divs {
+            if !live.contains(&d.o) {
+                continue;
+            }
+            let k = self.cell_at(d.x, d.y);
+            if self.w.reg[k] != 0 && self.g.owner[self.w.reg[k] as usize - 1] == o {
+                threats.push([d.x, d.y]);
+            }
+        }
+        for q in threats.into_iter().take(3) {
+            if idle.is_empty() {
+                break;
+            }
+            let (bi, _) = idle.iter().enumerate().fold((0, f32::MAX), |b, (j, &i)| {
+                let d = wrap_d(self.g.divs[i].x, self.g.divs[i].y, q[0], q[1]);
+                if d < b.1 {
+                    (j, d)
+                } else {
+                    b
+                }
+            });
+            let i = idle.remove(bi);
+            let r = self.region_at(q[0], q[1]);
+            if r >= 0 {
+                self.order_div(i, q[0], q[1], r as u32, true);
+            }
+        }
+        // c) exploitation: where the enemy has no divisions near our line, a reserve division drives deep
+        for &t in live {
+            if idle.is_empty() {
+                break;
+            }
+            let fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t)).collect();
+            for fi in fr {
+                if idle.is_empty() || self.rand() > 0.5 {
+                    break;
+                }
+                let u = 0.2 + 0.6 * self.rand() as f32;
+                let q = match self.front_mid(fi, u) {
+                    Some(q) => q,
+                    None => continue,
+                };
+                if self.enemy_near(o, q, 10.0).1 > 0 {
+                    continue;
+                }
+                let d = match self.into_dir(o, t, q) {
+                    Some(d) => d,
+                    None => continue,
+                };
+                let depth = 6.0 + 6.0 * self.rand() as f32;
+                let tgt = [q[0] + d[0] * depth, q[1] + d[1] * depth];
+                let k = self.cell_at(tgt[0], tgt[1]);
+                if self.w.reg[k] == 0 || self.ctrl_of(k) != t {
+                    continue;
+                }
+                let i = idle.remove(0);
+                self.order_div(i, tgt[0], tgt[1], self.w.reg[k] as u32 - 1, true);
             }
         }
     }
