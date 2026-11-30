@@ -110,7 +110,7 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
         val kz = natIdx("Казахстан")
         ui { a.refreshUi() }
         gl { Native.cmd("zoomnat", kz.toLong(), 0, "") }
-        click("Отладка"); sleep(2500); shot("16_ai_war"); click("Отладка")
+        gl { Native.cmd("debug", 0, 0, "") }; sleep(2500); shot("16_ai_war"); gl { Native.cmd("debug", 0, 0, "") }
         for (i in 0 until 40) {
             r = gl { Native.cmd("aitest", 48, 0, "") }
             if (kzPeace(r) != null) break
@@ -177,6 +177,8 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             ui { var v = find(a.window.decorView, "репарации".uppercase()); while (v != null && v !is ScrollView) v = v.parent as? View; (v as? ScrollView)?.fullScroll(View.FOCUS_DOWN) }
             sleep(3000); shot("13b_terms")
             click("Подписать мир"); sleep(3000); shot("14_signed")
+            // the enemy may turn the terms down (it only signs what the war has earned): then the conference is left
+            if (ui { find(a.window.decorView, "Подписать мир") != null }) { log("terms refused by the AI"); click("Отмена") }
             click("income"); sleep(15000); shot("14b_income"); click("close")
             // computer nations at war in the real app: Russia attacks Kazakhstan; the AI must field divisions,
             // several fronts and offensives, and end the war with a treaty
