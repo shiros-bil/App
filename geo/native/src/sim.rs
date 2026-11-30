@@ -80,6 +80,9 @@ pub struct Div {
     // in battle this hour: number of enemy divisions in contact (holds the advance into enemy land)
     #[serde(skip)]
     pub eng: u8,
+    // cut off in a pocket: no supply, loses strength and organisation every hour, cannot break out alone
+    #[serde(default)]
+    pub enc: bool,
     // division's organisation / morale 0..1 (falls in battle, recovers at rest)
     #[serde(default = "one")]
     pub org: f32,

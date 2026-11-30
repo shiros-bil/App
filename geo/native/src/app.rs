@@ -2139,6 +2139,17 @@ impl App {
                 self.batch.rect(p[0] - 7.0 * dpr, p[1] + 6.0 * dpr, 14.0 * dpr * st / 10000.0, 2.0 * dpr, rgba(125, 255, 125, 1.0));
             }
         }
+        // divisions cut off in a pocket: a pulsing red mark (with the shrinking supply ring)
+        let pulse = 0.55 + 0.45 * ((self.last_ms / 260.0).sin() as f32);
+        for d in divs.iter().filter(|d| d.enc) {
+            let ip = ipos(d);
+            let (x, y) = ((ip[0] as f64 * kd as f64 + ox as f64) as f32, (ip[1] as f64 * kd as f64 + self.cam.y as f64) as f32);
+            if x < -40.0 * dpr || x > self.sw + 40.0 * dpr || y < -40.0 * dpr || y > self.sh + 40.0 * dpr {
+                continue;
+            }
+            self.batch.circle([x - 9.0 * dpr, y - 6.0 * dpr], 4.5 * dpr, rgba(0, 0, 0, 0.8), 12);
+            self.batch.circle([x - 9.0 * dpr, y - 6.0 * dpr], 3.5 * dpr, rgba(255, 40, 40, pulse), 12);
+        }
         for &([x, y], _, _, n, _) in &sprites {
             if n > 1 {
                 let t = n.to_string();

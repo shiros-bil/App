@@ -49,6 +49,8 @@ pub struct AiState {
     // treaty terms used by the AI: whole provinces, parts along the front, full annexation, buffer zones,
     // puppets, reparations, white peace
     pub pt: [u32; 7],
+    // consecutive encirclement checks per division (+ cut off, - in contact with the main land)
+    pub cut: HashMap<u32, i8>,
     // divisions pulled out of the line to recover
     pub rest: HashSet<u32>,
     // each nation's reserve (divisions kept off the fronts)
@@ -106,6 +108,9 @@ impl Sim {
             self.hmv = true;
         }
         if !self.g.divs.is_empty() {
+            if self.g.hour % 3 == 1 {
+                self.encircle_tick();
+            }
             self.combat_tick();
         }
         let t2 = clock();
@@ -264,7 +269,9 @@ impl Sim {
             .collect();
         let pw: Vec<f32> = (0..n).map(|i| self.g.divs[i].str_ * tech[i] * (0.35 + 0.65 * self.g.divs[i].org)).collect();
         // an entrenched division on its own land takes less from an attack
-        let def: Vec<f32> = (0..n).map(|i| if !atk[i] && own[i] { 0.6 } else { 1.0 }).collect();
+        // an entrenched division on its own land takes less from an attack — but not one cut off in a pocket,
+        // which takes more
+        let def: Vec<f32> = (0..n).map(|i| if self.g.divs[i].enc { 1.5 } else if !atk[i] && own[i] { 0.6 } else { 1.0 }).collect();
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut cnt = vec![0u32; n];
         for i in 0..n {
@@ -311,9 +318,32 @@ impl Sim {
             }
         }
         let mut dead: Vec<usize> = Vec::new();
+        let mut starved = 0u32;
         for i in 0..n {
             let o = self.g.divs[i].o;
             let d = &mut self.g.divs[i];
+            // a pocket: no food, fuel or ammunition — strength and order melt away within two or three days
+            if d.enc {
+                d.str_ -= 160.0;
+                d.org = (d.org - 0.035).max(0.0);
+                if d.str_ < STR_DEAD {
+                    dead.push(i);
+                    starved += 1;
+                    continue;
+                }
+                if cnt[i] > 0 {
+                    d.str_ -= dm[i];
+                    d.org = (d.org - om[i]).max(0.0);
+                    d.eng = eng[i];
+                    if d.str_ < STR_DEAD {
+                        dead.push(i);
+                        starved += 1;
+                    }
+                } else {
+                    d.eng = 0;
+                }
+                continue;
+            }
             if cnt[i] > 0 {
                 d.str_ -= dm[i];
                 d.org = (d.org - om[i]).max(0.0);
@@ -341,16 +371,20 @@ impl Sim {
             let p = self.g.player;
             let mut lost_p = 0;
             let mut kill_p = 0;
+            let mut lost_enc = 0;
             for &i in &dead {
                 let d = &self.g.divs[i];
                 if d.o == p {
                     lost_p += 1;
+                    if d.enc {
+                        lost_enc += 1;
+                    }
                 } else if self.at_war(p, d.o) {
                     kill_p += 1;
                 }
             }
             if lost_p > 0 {
-                let s = format!("Разгромлено наших дивизий: {}", lost_p);
+                let s = if lost_enc > 0 { format!("Разгромлено наших дивизий: {} (из них в котле: {})", lost_p, lost_enc) } else { format!("Разгромлено наших дивизий: {}", lost_p) };
                 self.add_log(s.clone());
                 self.toast(s);
             }
@@ -359,7 +393,8 @@ impl Sim {
                 self.add_log(s.clone());
                 self.toast(s);
             }
-            self.ai.st[3] += dead.len() as u32;
+            self.ai.st[3] += dead.len() as u32 - starved;
+            self.ai.st[4] += starved;
             self.remove_divs(dead);
         }
         // every few hours: divisions cut off on enemy-held cells (their post overrun) fall back to own land
@@ -370,7 +405,7 @@ impl Sim {
                     continue;
                 }
                 let d = &self.g.divs[i];
-                if !d.path.is_empty() || d.pf != 0 {
+                if !d.path.is_empty() || d.pf != 0 || d.enc {
                     continue;
                 }
                 let o = d.o;
@@ -433,7 +468,7 @@ impl Sim {
         let set: HashSet<u32> = cells.iter().copied().collect();
         let mut caught: Vec<usize> = Vec::new();
         for (i, d) in self.g.divs.iter().enumerate() {
-            if d.o == me || !self.at_war(me, d.o) {
+            if d.o == me || !self.at_war(me, d.o) || d.enc {
                 continue;
             }
             let k = self.cell_at(d.x, d.y) as u32;
@@ -444,20 +479,167 @@ impl Sim {
         if caught.is_empty() {
             return;
         }
+        // whether they are really cut off (or stand right next to their own land) is decided by encircle_tick
+        // a moment later: one check is advanced so the pocket starts to bite soon
+        for &i in &caught {
+            let id = self.g.divs[i].id;
+            let c = self.ai.cut.entry(id).or_insert(0);
+            *c = (*c).max(1);
+        }
+    }
+    fn encircle_msg(&mut self, caught: &[usize]) {
         let p = self.g.player;
-        let n = caught.len();
-        self.ai.st[4] += n as u32;
         let mine = caught.iter().filter(|&&i| self.g.divs[i].o == p).count();
-        if me == p {
-            let s = format!("Котёл: окружено и взято в плен дивизий противника — {}", n);
-            self.add_log(s.clone());
-            self.toast(s);
-        } else if mine > 0 {
-            let s = format!("Наши дивизии попали в котёл и сдались: {} ({})", mine, self.nm(me));
+        let theirs = caught.iter().filter(|&&i| self.g.divs[i].o != p && self.at_war(p, self.g.divs[i].o)).count();
+        if mine > 0 {
+            let s = format!("Наши дивизии в котле: {} — без снабжения они долго не продержатся, пробейте к ним коридор!", mine);
             self.add_log(s.clone());
             self.toast(s);
         }
-        self.remove_divs(caught);
+        if theirs > 0 {
+            let s = format!("Котёл: окружено дивизий противника — {}", theirs);
+            self.add_log(s.clone());
+            self.toast(s);
+        }
+    }
+    // which divisions are cut off: the land their side holds around them is a small piece surrounded only by
+    // enemies at war (and the sea). Checked every few hours; a corridor to the main land ends the encirclement.
+    pub fn encircle_tick(&mut self) {
+        const LIMIT: usize = 6000;
+        let n = self.g.divs.len();
+        if n == 0 {
+            return;
+        }
+        // cell -> component id; comp -> encircled?
+        let mut lab: HashMap<u32, u32> = HashMap::new();
+        let mut comp_enc: Vec<bool> = Vec::new();
+        let mut newly: Vec<usize> = Vec::new();
+        let mut freed: Vec<usize> = Vec::new();
+        for i in 0..n {
+            let (o, x, y) = (self.g.divs[i].o, self.g.divs[i].x, self.g.divs[i].y);
+            if self.wars_of(o).is_empty() {
+                if self.g.divs[i].enc {
+                    freed.push(i);
+                }
+                continue;
+            }
+            // the division's own land: its cell, or the nearest own cell close by
+            let k0 = self.cell_at(x, y);
+            let mut start: Option<usize> = None;
+            if self.w.reg[k0] != 0 && self.ctrl_of(k0) == o {
+                start = Some(k0);
+            } else {
+                let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+                'f: for r in 1..=3i64 {
+                    for dj in -r..=r {
+                        for di in -r..=r {
+                            let j = cj + dj;
+                            if j < 1 || j >= GH as i64 - 1 {
+                                continue;
+                            }
+                            let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                            if self.w.reg[k] != 0 && self.ctrl_of(k) == o {
+                                start = Some(k);
+                                break 'f;
+                            }
+                        }
+                    }
+                }
+            }
+            let enc = match start {
+                None => {
+                    // deep in enemy-held land with nothing of ours around: cut off, unless it is attacking
+                    let d = &self.g.divs[i];
+                    !(d.pf != 0 || d.tk.is_some() || !d.path.is_empty() && !d.hold)
+                }
+                Some(s0) => {
+                    if let Some(&c) = lab.get(&(s0 as u32)) {
+                        comp_enc[c as usize]
+                    } else {
+                        let cid = comp_enc.len() as u32;
+                        let tot: u64 = self.terr(o).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
+                        let mut st = vec![s0];
+                        lab.insert(s0 as u32, cid);
+                        let (mut cnt, mut big, mut en_e, mut wat_e, mut oth_e) = (1usize, false, 0u32, 0u32, 0u32);
+                        while let Some(k) = st.pop() {
+                            let x = k % GW;
+                            for off in [-1i64, 1, -(GW as i64), GW as i64] {
+                                let m = if x == 0 && off == -1 {
+                                    k + GW - 1
+                                } else if x == GW - 1 && off == 1 {
+                                    k + 1 - GW
+                                } else {
+                                    (k as i64 + off) as usize
+                                };
+                                if m < GW || m >= GW * (GH - 1) {
+                                    big = true;
+                                    continue;
+                                }
+                                if self.w.reg[m] == 0 {
+                                    wat_e += 1;
+                                    continue;
+                                }
+                                let c = self.ctrl_of(m);
+                                if c == o {
+                                    if lab.contains_key(&(m as u32)) {
+                                        continue;
+                                    }
+                                    lab.insert(m as u32, cid);
+                                    cnt += 1;
+                                    if cnt >= LIMIT {
+                                        big = true;
+                                        break;
+                                    }
+                                    st.push(m);
+                                } else if self.at_war(o, c) {
+                                    en_e += 1;
+                                } else {
+                                    oth_e += 1;
+                                }
+                            }
+                            if big {
+                                break;
+                            }
+                        }
+                        // a piece much smaller than the nation, closed in by enemies only (sea at most as much)
+                        let e = !big && oth_e == 0 && en_e > 0 && en_e >= wat_e && (cnt as f64) < tot as f64 * 0.5;
+                        comp_enc.push(e);
+                        e
+                    }
+                }
+            };
+            // two checks in a row (6 hours) before a division counts as cut off or as out of the pocket,
+            // so a pocket that is closed and reopened at once does not flicker
+            let id = self.g.divs[i].id;
+            let c = self.ai.cut.entry(id).or_insert(0);
+            *c = if enc { (*c).max(0) + 1 } else { (*c).min(0) - 1 };
+            *c = (*c).clamp(-3, 3);
+            let c = *c;
+            let was = self.g.divs[i].enc;
+            if !was && c >= 2 {
+                newly.push(i);
+                self.g.divs[i].enc = true;
+            } else if was && c <= -2 {
+                freed.push(i);
+            }
+        }
+        for &i in &freed {
+            self.g.divs[i].enc = false;
+        }
+        if self.ai.cut.len() > 4 * n + 64 {
+            let ids: HashSet<u32> = self.g.divs.iter().map(|d| d.id).collect();
+            self.ai.cut.retain(|k, _| ids.contains(k));
+        }
+        if !newly.is_empty() {
+            self.encircle_msg(&newly);
+        }
+        let p = self.g.player;
+        let out = freed.iter().filter(|&&i| self.g.divs[i].o == p).count();
+        if out > 0 {
+            let s = format!("Коридор пробит: из котла вышли дивизии — {}", out);
+            self.add_log(s.clone());
+            self.toast(s);
+        }
     }
 
     // ================= armies of computer nations =================
@@ -1357,7 +1539,7 @@ impl Sim {
             let sh = if self.g.socc.get(&r) == Some(&w) { 1.0 } else { cells.len() as f64 / rc };
             if sh >= 0.5 {
                 whole.insert(r);
-            } else if sh >= 0.15 && rc >= 40.0 {
+            } else if sh >= 0.12 && rc >= 20.0 {
                 part.insert(r);
             }
         }

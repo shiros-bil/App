@@ -794,7 +794,8 @@ impl Sim {
             self.ao = me;
             let mut left = hrs;
             // a division locked in battle does not advance into enemy land this hour
-            if self.g.divs[di].eng > 0 {
+            // engaged, or encircled (it can only get out through a corridor its own side opens)
+            if self.g.divs[di].eng > 0 || self.g.divs[di].enc {
                 if let Some(q) = self.g.divs[di].path.first() {
                     let k = self.cell_at(q[0], q[1]);
                     if self.w.reg[k] == 0 || self.ctrl_of(k) != me {
