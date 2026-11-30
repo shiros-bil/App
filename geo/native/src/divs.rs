@@ -159,17 +159,38 @@ impl Sim {
     pub fn bridge_c(&self, ck: usize) -> bool {
         self.road_c(ck) >= 2
     }
+    // a bridge this side may use: a major road over water whose coarse cell holds no land it may not enter
+    // (a road or railway across a foreign country is not a bridge)
+    fn bridge_ok(&self, a: &mut AStar, ck: usize) -> bool {
+        if !self.bridge_c(ck) {
+            return false;
+        }
+        let (ci, cj) = (ck % CGW, ck / CGW);
+        let mut wet = false;
+        for fj in 0..CGS {
+            for fi in 0..CGS {
+                let k = (cj * CGS + fj) * GW + ci * CGS + fi;
+                if self.w.reg[k] == 0 {
+                    wet = true;
+                } else if !self.pass_k(a, k) {
+                    return false;
+                }
+            }
+        }
+        wet
+    }
     // coarse cell has water (or impassable land) among its fine cells
     fn coarse_wet(&self, a: &mut AStar, ci: usize, cj: usize) -> bool {
         for fj in 0..CGS {
             for fi in 0..CGS {
                 let k = (cj * CGS + fj) * GW + ci * CGS + fi;
-                if self.w.reg[k] == 0 || self.is_buf(k) {
+                // water, a buffer zone or land of a country this side may not enter (so steps along a border
+                // never cut across a corner of it)
+                if !self.pass_k(a, k) {
                     return true;
                 }
             }
         }
-        let _ = a;
         false
     }
     // passable fine cell nearest to the coarse cell centre
@@ -382,7 +403,7 @@ impl Sim {
                             q += 2;
                         }
                         // a road over the water (bridge): passable when its own coarse cell carries a major road
-                        if !p && !self.bridge_c(v) {
+                        if !p && !self.bridge_ok(a, v) {
                             continue;
                         }
                     }
@@ -392,7 +413,7 @@ impl Sim {
                     if v != t0 {
                         let (ux, uy) = (ui.rem_euclid(cgw) as usize, uj as usize);
                         // along a bridge (both cells on a major road) the step needs no dry line
-                        let on_bridge = self.bridge_c(k) && self.bridge_c(v);
+                        let on_bridge = self.bridge_ok(a, k) && self.bridge_ok(a, v);
                         if !on_bridge && (self.coarse_wet(a, ux, uy) || self.coarse_wet(a, x, vj as usize)) {
                             match (self.coarse_rep(a, ux, uy), self.coarse_rep(a, x, vj as usize)) {
                                 (Some(p0), Some(p1)) => {
@@ -456,7 +477,7 @@ impl Sim {
                 let q = [(a.pi[ku] as f32 + (rp[0] as f32 + 0.5) / 256.0) * MW / CGW as f32, (cj as f32 + (rp[1] as f32 + 0.5) / 256.0) * MH / CGH as f32];
                 let fx = ((q[0] * GW as f32 / MW).floor() as i32).rem_euclid(GW as i32) as usize;
                 let fy = ((q[1] * GH as f32 / MH) as usize).min(GH - 1);
-                if self.pass_k(a, fy * GW + fx) || (bd == i32::MAX && self.bridge_c(ck)) {
+                if self.pass_k(a, fy * GW + fx) || (bd == i32::MAX && self.bridge_ok(a, ck)) {
                     best = q;
                 }
             }

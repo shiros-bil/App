@@ -1770,7 +1770,7 @@ impl Sim {
         }
         let msg = if n > 0 {
             format!("Наступление: {} {}", n, if n == 1 { "фронт" } else { "фронта" })
-        } else if self.g.fronts.iter().any(|f| f.exec) {
+        } else if self.g.fronts.iter().any(|f| f.o == self.ao && f.exec) {
             "Наступление уже идёт".into()
         } else {
             "Нет плана: нажмите «План» и проведите линию по территории врага".into()
