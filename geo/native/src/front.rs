@@ -951,7 +951,7 @@ impl Sim {
         }
         self.dirty_ui = true;
     }
-    fn order_path(&mut self, di: usize, p: &[[f32; 2]]) -> bool {
+    pub fn order_path(&mut self, di: usize, p: &[[f32; 2]]) -> bool {
         let (mut x, mut y) = (self.g.divs[di].x, self.g.divs[di].y);
         let mut out: Vec<[f32; 3]> = Vec::new();
         let step = (p.len() / 12).max(1);

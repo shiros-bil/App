@@ -87,7 +87,7 @@ fn main() {
         }
         s.toasts.clear();
     }
-    eprintln!("offensives {} pincers {} called off {} killed in battle {} in pockets {} pulled back {}", s.ai.st[0], s.ai.st[1], s.ai.st[2], s.ai.st[3], s.ai.st[4], s.ai.st[5]);
+    eprintln!("offensives {} pincers {} called off {} killed in battle {} in pockets {} pulled back {} counter-attacks {} breakthroughs {} fallback lines {}", s.ai.st[0], s.ai.st[1], s.ai.st[2], s.ai.st[3], s.ai.st[4], s.ai.st[5], s.ai.st[6], s.ai.st[7], s.ai.st[8]);
     let mut v: Vec<_> = acc.into_iter().collect();
     v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     eprintln!("time per part (ms): {:?}  worst hour {:.0} ms  total {:.1}s", v.iter().map(|x| format!("{} {:.0}", x.0, x.1)).collect::<Vec<_>>(), worst, clock() / 1000.0);

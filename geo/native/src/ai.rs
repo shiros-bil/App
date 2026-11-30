@@ -43,8 +43,9 @@ pub struct AiState {
     pub split_h: HashMap<(u16, u16), i64>,
     // nations that already asked the player for peace
     pub asked: HashSet<u16>,
-    // statistics (for tests): offensives, pincers, called off, destroyed in battle, in pockets, pulled back
-    pub st: [u32; 6],
+    // statistics (for tests): offensives, pincers, called off, destroyed in battle, in pockets, pulled back,
+    // counter-attacks, breakthroughs (spearheads), fallback lines drawn
+    pub st: [u32; 10],
     // divisions pulled out of the line to recover
     pub rest: HashSet<u32>,
     // each nation's reserve (divisions kept off the fronts)
@@ -739,6 +740,27 @@ impl Sim {
         if idle.is_empty() {
             return;
         }
+        // b0) losing ground: a defence line is drawn behind the front and manned by the reserve
+        let has_line = self.g.fronts.iter().any(|f| f.o == o && f.t.is_none());
+        if !has_line && !idle.is_empty() && self.held_frac(o) < 0.9 {
+            if let Some(fi) = (0..self.g.fronts.len()).find(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t.is_some() && self.g.fronts[fi].line.len() >= 4) {
+                let l = self.g.fronts[fi].line.clone();
+                let mut back: Vec<[f32; 2]> = Vec::new();
+                for q in l.iter().step_by((l.len() / 12).max(1)) {
+                    if let Some(p) = self.back_post(*q, 10.0) {
+                        if back.last().map(|b| (b[0] - p[0]).hypot(b[1] - p[1]) < 6.0).unwrap_or(true) {
+                            back.push([p[0], p[1]]);
+                        }
+                    }
+                }
+                if back.len() >= 2 {
+                    let n = (idle.len() / 2).max(1).min(idle.len());
+                    let ds: Vec<usize> = idle.drain(..n).collect();
+                    self.make_front_ds(ds, back, None, None);
+                    self.ai.st[8] += 1;
+                }
+            }
+        }
         // b) counter-attack: enemy divisions standing on our own land are hit by the nearest reserve
         let mut threats: Vec<[f32; 2]> = Vec::new();
         for d in &self.g.divs {
@@ -764,8 +786,8 @@ impl Sim {
             });
             let i = idle.remove(bi);
             let r = self.region_at(q[0], q[1]);
-            if r >= 0 {
-                self.order_div(i, q[0], q[1], r as u32, true);
+            if r >= 0 && self.order_div(i, q[0], q[1], r as u32, true) {
+                self.ai.st[6] += 1;
             }
         }
         // c) exploitation: where the enemy has no divisions near our line, a reserve division drives deep
@@ -796,8 +818,19 @@ impl Sim {
                 if self.w.reg[k] == 0 || self.ctrl_of(k) != t {
                     continue;
                 }
-                let i = idle.remove(0);
-                self.order_div(i, tgt[0], tgt[1], self.w.reg[k] as u32 - 1, true);
+                // a breakthrough (spearhead): one or two reserve divisions along a curved route
+                let side = (self.rand() as f32 - 0.5) * depth * 0.5;
+                let c = [q[0] + d[0] * depth * 0.5 - d[1] * side, q[1] + d[1] * depth * 0.5 + d[0] * side];
+                let path = bez(q, c, tgt, 8);
+                let n = if idle.len() >= 2 { 2 } else { 1 };
+                let mut ok = false;
+                for _ in 0..n {
+                    let i = idle.remove(0);
+                    ok |= self.order_path(i, &path);
+                }
+                if ok {
+                    self.ai.st[7] += 1;
+                }
             }
         }
     }
