@@ -81,8 +81,9 @@ impl Sim {
         if a.crowd.len() != CGW * CGH {
             a.crowd = vec![0; CGW * CGH];
         }
+        let own = self.g.divs.get(skip).map(|d| d.o).unwrap_or(self.ao);
         for (j, d) in self.g.divs.iter().enumerate() {
-            if j == skip {
+            if j == skip || d.o != own {
                 continue;
             }
             let mut last = usize::MAX;
@@ -143,7 +144,7 @@ impl Sim {
         if r == 0 {
             return false;
         }
-        if self.route_own && self.ctrl_of(k) != self.g.player {
+        if self.route_own && self.ctrl_of(k) != self.ao {
             return false;
         }
         // demilitarised buffer zones: no troops
@@ -715,18 +716,25 @@ impl Sim {
     }
 
     pub fn new_div(&mut self, r: u32, px: Option<f32>, py: Option<f32>, free: bool) -> usize {
+        let p = self.g.player;
+        self.new_div_for(p, r, px, py, free)
+    }
+    // a division of nation `o` (the player's toast / selection only for the player)
+    pub fn new_div_for(&mut self, o: u16, r: u32, px: Option<f32>, py: Option<f32>, free: bool) -> usize {
         if !free {
-            let c = self.div_cost();
-            let n = &mut self.g.nat[self.g.player as usize];
+            let c = self.div_cost_of(o);
+            let n = &mut self.g.nat[o as usize];
             n.army -= 10000.0;
             n.money -= c;
         }
         self.g.div_n += 1;
         let lp = self.w.lp(r as usize);
-        let d = Div { id: self.g.div_n, n: format!("{}-я пехотная", self.g.div_n), x: px.unwrap_or(lp[0]), y: py.unwrap_or(lp[1]), r, str_: 10000.0, ..Default::default() };
+        // numbered per nation, so each army has its own 1st, 2nd... divisions
+        let num = self.g.divs.iter().filter(|d| d.o == o).count() + 1 + self.ai.lost_n.get(&o).copied().unwrap_or(0) as usize;
+        let d = Div { id: self.g.div_n, o, n: format!("{}-я пехотная", num), x: px.unwrap_or(lp[0]), y: py.unwrap_or(lp[1]), r, str_: 10000.0, org: 1.0, ..Default::default() };
         self.g.divs.push(d);
         let i = self.g.divs.len() - 1;
-        if !free {
+        if !free && o == self.g.player {
             let id = self.g.divs[i].id;
             self.sel_div = Some(id);
             self.sels = vec![id];
@@ -743,7 +751,7 @@ impl Sim {
         for j in y0..=y1 {
             for i in x0..=x1 {
                 let k = j * GW + i;
-                if self.w.reg[k] as u32 == r + 1 && (if z != 0 { self.ctl[k] == z } else { self.ctrl_of(k) == self.g.player }) {
+                if self.w.reg[k] as u32 == r + 1 && (if z != 0 { self.ctl[k] == z } else { self.ctrl_of(k) == self.ao }) {
                     sx += i as f64;
                     sy += j as f64;
                     n += 1;
@@ -780,9 +788,20 @@ impl Sim {
 
     pub fn move_divs(&mut self, hrs: f32) -> bool {
         let mut mv = false;
-        let me = self.g.player;
+        let ao0 = self.ao;
         for di in 0..self.g.divs.len() {
+            let me = self.g.divs[di].o;
+            self.ao = me;
             let mut left = hrs;
+            // a division locked in battle does not advance into enemy land this hour
+            if self.g.divs[di].eng > 0 {
+                if let Some(q) = self.g.divs[di].path.first() {
+                    let k = self.cell_at(q[0], q[1]);
+                    if self.w.reg[k] == 0 || self.ctrl_of(k) != me {
+                        continue;
+                    }
+                }
+            }
             if self.g.divs[di].wait > 0.0 {
                 let w = self.g.divs[di].wait.min(left);
                 self.g.divs[di].wait -= w;
@@ -793,8 +812,10 @@ impl Sim {
                 let dr = self.g.divs[di].r;
                 if q[2] >= 0.0 && q[2] as u32 != dr && !self.can_enter(q[2] as u32) {
                     self.g.divs[di].path.clear();
-                    let s = format!("{}: граница закрыта", self.g.divs[di].n);
-                    self.toast(s);
+                    if me == self.g.player {
+                        let s = format!("{}: граница закрыта", self.g.divs[di].n);
+                        self.toast(s);
+                    }
                     break;
                 }
                 let spd = self.div_spd(&self.g.divs[di]);
@@ -830,8 +851,10 @@ impl Sim {
                     d.x = sx;
                     d.y = sy;
                     d.path.clear();
-                    let s = format!("{}: буферная зона, проход запрещён", self.g.divs[di].n);
-                    self.toast(s);
+                    if me == self.g.player {
+                        let s = format!("{}: буферная зона, проход запрещён", self.g.divs[di].n);
+                        self.toast(s);
+                    }
                     break;
                 }
                 let mut nr = self.region_at(nx, ny);
@@ -845,8 +868,10 @@ impl Sim {
                         if let Some(l) = last {
                             if l[2] >= 0.0 && !self.can_enter(l[2] as u32) {
                                 self.g.divs[di].path.clear();
-                                let s = format!("{}: граница закрыта", self.g.divs[di].n);
-                                self.toast(s);
+                                if me == self.g.player {
+                                    let s = format!("{}: граница закрыта", self.g.divs[di].n);
+                                    self.toast(s);
+                                }
                             }
                         }
                     } else {
@@ -878,6 +903,7 @@ impl Sim {
                 }
             }
         }
+        self.ao = ao0;
         mv
     }
 

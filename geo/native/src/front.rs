@@ -156,7 +156,7 @@ impl Sim {
             Some(a) => a,
             None => return ds.iter().map(|&d| self.g.divs[d].id).collect(),
         };
-        let me = self.g.player;
+        let me = self.ao;
         let mut start: Vec<(f32, f32)> = Vec::new();
         for (i, &c) in a.cells.iter().enumerate() {
             let k = c as usize;
@@ -263,7 +263,7 @@ impl Sim {
         s
     }
     pub fn snap_mine(&self, x: f32, y: f32, rr: i32) -> Option<[f32; 3]> {
-        let me = self.g.player;
+        let me = self.ao;
         let ci = (((x % MW) + MW) % MW * GW as f32 / MW).floor() as i32;
         let cj = (y * GH as f32 / MH).floor() as i32;
         let mut best: Option<[f32; 3]> = None;
@@ -298,7 +298,7 @@ impl Sim {
     // a holding post a little behind the front line, on our side (as real lines are held: not on the very
     // border but some way back from it). `f` scales the distance (per division, so the line looks natural).
     pub fn back_post(&self, q: [f32; 2], f: f32) -> Option<[f32; 3]> {
-        let me = self.g.player;
+        let me = self.ao;
         let k0 = self.cell_at(q[0], q[1]);
         let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
         let (mut vx, mut vy) = (0f32, 0f32);
@@ -332,7 +332,7 @@ impl Sim {
         self.snap_mine(q[0], q[1], 8).or_else(|| self.snap_mine(q[0], q[1], 20))
     }
     fn is_frontier(&self, k: usize) -> bool {
-        let me = self.g.player;
+        let me = self.ao;
         let i = k % GW;
         (i > 0 && self.w.reg[k - 1] != 0 && self.ctrl_of(k - 1) == me)
             || (i < GW - 1 && self.w.reg[k + 1] != 0 && self.ctrl_of(k + 1) == me)
@@ -391,8 +391,8 @@ impl Sim {
     }
 
     // exact border between me and nation t: ordered points + marching-squares segments
-    pub fn front_geom(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
-        let me = self.g.player;
+    // cell box of everything a nation holds (its provinces and its zones)
+    pub fn nat_box(&self, o: u16) -> Option<[usize; 4]> {
         let (mut bx0, mut by0, mut bx1, mut by1) = (GW, GH, 0usize, 0usize);
         let mut ext = |b: [usize; 4]| {
             bx0 = bx0.min(b[0]);
@@ -400,15 +400,44 @@ impl Sim {
             bx1 = bx1.max(b[2]);
             by1 = by1.max(b[3]);
         };
-        for &r in self.terr(t) {
+        for &r in self.terr(o) {
             ext(self.cell_box(r as usize));
         }
         for z in &self.g.zones {
-            if z.o == t && z.c > 0 {
+            if z.o == o && z.c > 0 {
                 ext(self.cell_box(z.r as usize));
             }
         }
         if bx1 < bx0 {
+            None
+        } else {
+            Some([bx0, by0, bx1, by1])
+        }
+    }
+    // border between the acting nation and t; remembered until the map changes
+    pub fn front_geom(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
+        let key = (self.ao, t);
+        if let Some(c) = self.geo_cache.borrow().get(&key) {
+            if c.0 == self.ctl_ver && c.1 == self.own_ver {
+                return c.2.clone();
+            }
+        }
+        let g = self.front_geom_raw(t);
+        let mut cache = self.geo_cache.borrow_mut();
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        cache.insert(key, (self.ctl_ver, self.own_ver, g.clone()));
+        g
+    }
+    fn front_geom_raw(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
+        let me = self.ao;
+        let bt = self.nat_box(t)?;
+        // only where the two can meet: the overlap of both boxes
+        let bm = self.nat_box(me)?;
+        let (bx0, by0) = (bt[0].max(bm[0].saturating_sub(4)), bt[1].max(bm[1].saturating_sub(4)));
+        let (bx1, by1) = (bt[2].min(bm[2] + 4), bt[3].min(bm[3] + 4));
+        if bx1 < bx0 || by1 < by0 {
             return None;
         }
         let (gx0, gy0, gx1, gy1) = (bx0.saturating_sub(3).max(1), by0.saturating_sub(3).max(1), (bx1 + 3).min(GW - 2), (by1 + 3).min(GH - 2));
@@ -671,13 +700,19 @@ impl Sim {
             self.toast("Сначала выберите дивизии");
             return;
         }
+        self.make_front_ds(ds, p, tn, None);
+    }
+    // a new front of the acting nation made of divisions `ds` (any previous fronts lose them)
+    pub fn make_front_ds(&mut self, ds: Vec<usize>, p: Vec<[f32; 2]>, tn: Option<u16>, ends: Option<[[f32; 2]; 2]>) {
         let ids: Vec<u32> = ds.iter().map(|&i| self.g.divs[i].id).collect();
         for f in self.g.fronts.iter_mut() {
             f.divs.retain(|id| !ids.contains(id));
         }
-        self.g.fronts.retain(|f| !f.divs.is_empty());
+        // the player's fronts left without divisions go away (computer nations keep theirs to refill)
+        let pl = self.g.player;
+        self.g.fronts.retain(|f| !f.divs.is_empty() || f.o != pl);
         self.g.fr_n += 1;
-        let f = Front { id: self.g.fr_n, divs: ids.clone(), line: p.clone(), plan: None, exec: false, t: tn, ..Default::default() };
+        let f = Front { id: self.g.fr_n, o: self.ao, divs: ids.clone(), line: p.clone(), plan: None, exec: false, t: tn, ends, ..Default::default() };
         self.g.fronts.push(f);
         let fi = self.g.fronts.len() - 1;
         if tn.is_some() {
@@ -690,6 +725,9 @@ impl Sim {
         } else {
             self.send_along(&ds, &p);
         }
+        if self.ao != self.g.player {
+            return;
+        }
         if self.speed == 0 {
             self.speed = 1;
         }
@@ -701,7 +739,7 @@ impl Sim {
         self.dirty_ui = true;
     }
     pub fn front_on_nation(&mut self, mx: f32, my: f32) {
-        let me = self.g.player;
+        let me = self.ao;
         let k0 = self.cell_at(mx, my);
         if self.w.reg[k0] == 0 {
             self.toast("Нажмите на страну");
@@ -721,7 +759,7 @@ impl Sim {
             }
         };
         if self.sels.is_empty() && self.sel_div.is_none() {
-            self.sels = self.g.divs.iter().map(|d| d.id).collect();
+            self.sels = self.g.divs.iter().filter(|d| d.o == me).map(|d| d.id).collect();
         }
         self.make_front(g.0, Some(t));
         if let Some(f) = self.g.fronts.last() {
@@ -735,7 +773,7 @@ impl Sim {
     }
     // enemy (at war with us) that owns most of the land under a drawn line
     fn line_enemy(&self, p: &[[f32; 2]]) -> Option<u16> {
-        let me = self.g.player;
+        let me = self.ao;
         let mut cnt: HashMap<u16, usize> = HashMap::new();
         let c = pl_len(p, 0.0);
         for i in 0..=60 {
@@ -780,7 +818,8 @@ impl Sim {
     // to the one whose divisions stand closest to where the arrow starts
     fn front_vs(&mut self, t: u16, p: &[[f32; 2]]) -> Option<usize> {
         let sel: Vec<u32> = self.sel_divs().iter().map(|&i| self.g.divs[i].id).collect();
-        let cands: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].t == Some(t) && (sel.is_empty() || sel.iter().any(|id| self.g.fronts[fi].divs.contains(id)))).collect();
+        let ao = self.ao;
+        let cands: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == ao && self.g.fronts[fi].t == Some(t) && (sel.is_empty() || sel.iter().any(|id| self.g.fronts[fi].divs.contains(id)))).collect();
         if !cands.is_empty() {
             if cands.len() == 1 || p.is_empty() {
                 return Some(cands[0]);
@@ -814,7 +853,7 @@ impl Sim {
             }
         };
         if sel.is_empty() {
-            self.sels = self.g.divs.iter().map(|d| d.id).collect();
+            self.sels = self.g.divs.iter().filter(|d| d.o == ao).map(|d| d.id).collect();
         }
         if self.sels.is_empty() && self.sel_div.is_none() {
             self.toast("Нет дивизий: сначала создайте их");
@@ -833,7 +872,7 @@ impl Sim {
     }
     // enemies (at war) under a drawn line, in the order the line reaches them
     fn line_enemies(&self, p: &[[f32; 2]]) -> Vec<u16> {
-        let me = self.g.player;
+        let me = self.ao;
         let c = pl_len(p, 0.0);
         let mut out: Vec<u16> = Vec::new();
         for i in 0..=120 {
@@ -867,14 +906,18 @@ impl Sim {
             self.dirty_ui = true;
             return;
         }
-        let mut t = cands.iter().copied().find(|&t| self.g.fronts.iter().any(|f| f.t == Some(t)) || self.front_geom(t).is_some()).unwrap_or(cands[0]);
+        let ao = self.ao;
+        let mut t = cands.iter().copied().find(|&t| self.g.fronts.iter().any(|f| f.o == ao && f.t == Some(t)) || self.front_geom(t).is_some()).unwrap_or(cands[0]);
         // the arrow lies wholly in an enemy we don't border (e.g. South Korea behind North Korea): it goes to
         // the front against another enemy at war that stands closest to the arrow, and the attack goes through
-        if !self.g.fronts.iter().any(|f| f.t == Some(t)) && self.front_geom(t).is_none() {
-            let me = self.g.player;
+        if !self.g.fronts.iter().any(|f| f.o == ao && f.t == Some(t)) && self.front_geom(t).is_none() {
+            let me = self.ao;
             let s0 = p[0];
             let mut best: Option<(u16, f32)> = None;
             for f in &self.g.fronts {
+                if f.o != me {
+                    continue;
+                }
                 let ft = match f.t {
                     Some(ft) if self.at_war(me, ft) => ft,
                     _ => continue,
@@ -885,7 +928,7 @@ impl Sim {
                 }
             }
             if best.is_none() {
-                for &w in &self.g.war {
+                for w in self.wars_of(me) {
                     if let Some((pts, _)) = self.front_geom(w) {
                         let d = pts.iter().map(|q| (q[0] - s0[0]).hypot(q[1] - s0[1])).fold(f32::MAX, f32::min);
                         if best.map(|b| d < b.1).unwrap_or(true) {
@@ -990,7 +1033,7 @@ impl Sim {
 
     // ---------------- plan execution ----------------
     pub fn build_area(&mut self, fi: usize) {
-        let me = self.g.player;
+        let me = self.ao;
         let f = &self.g.fronts[fi];
         let p = f.plan.clone().unwrap_or_default();
         if p.len() < 2 {
@@ -1216,8 +1259,11 @@ impl Sim {
     }
 
     pub fn plan_bubble(&mut self, di: usize) {
+        if self.g.divs[di].eng > 0 {
+            return;
+        }
         let pf = self.g.divs[di].pf;
-        let me = self.g.player;
+        let me = self.ao;
         let (cx, cy, r) = {
             let d = &mut self.g.divs[di];
             let cx = ((d.x % MW) + MW) % MW * GW as f32 / MW;
@@ -1256,12 +1302,12 @@ impl Sim {
             }
         }
         if any {
-            self.dbl.push([cx - r, cy - r, cx + r, cy + r]);
+            self.dbl.push(([cx - r, cy - r, cx + r, cy + r], me));
         }
     }
 
     fn clean_holes(&mut self, id: u32) {
-        let me = self.g.player;
+        let me = self.ao;
         let (mut x0, mut y0, mut x1, mut y1) = (GW, GH, 0usize, 0usize);
         if let Some(a) = self.parea.get(&id) {
             for &k in &a.cells {
@@ -1338,7 +1384,7 @@ impl Sim {
     }
 
     pub fn plan_tick(&mut self, fi: usize) {
-        let me = self.g.player;
+        let me = self.ao;
         let ds = self.atk_divs(&self.g.fronts[fi]);
         let id = self.g.fronts[fi].id;
         if ds.is_empty() {
@@ -1589,7 +1635,7 @@ impl Sim {
             self.g.fronts[fi].line = pl.clone();
             self.send_along(ds, &pl);
         }
-        self.toast("Наступление завершено: область захвачена");
+        self.say("Наступление завершено: область захвачена");
         self.rebalance_from(fi, false);
         self.dirty_ui = true;
     }
@@ -1598,7 +1644,7 @@ impl Sim {
     // `idle_only`: only divisions already standing at their posts leave (the daily check: whoever is still
     // marching keeps going; once reinforcements have arrived, the surplus moves on and the rest stay)
     fn rebalance_from(&mut self, fi: usize, idle_only: bool) {
-        let me = self.g.player;
+        let me = self.ao;
         let n0 = self.g.fronts[fi].divs.len();
         if n0 < 5 || self.g.fronts[fi].t.is_none() || self.g.fronts[fi].exec {
             return;
@@ -1617,7 +1663,7 @@ impl Sim {
         let mut best: Option<(usize, f32)> = None;
         for fj in 0..self.g.fronts.len() {
             let f = &self.g.fronts[fj];
-            if fj == fi || f.exec || f.line.len() < 2 {
+            if fj == fi || f.o != me || f.exec || f.line.len() < 2 {
                 continue;
             }
             let t = match f.t {
@@ -1667,45 +1713,56 @@ impl Sim {
         self.cover_front(fi, true);
         self.cover_front(fj, true);
         let t = self.g.fronts[fj].t.unwrap();
-        let s = format!("{} див. переброшены на фронт · {}", mv.len(), self.nm(t));
-        self.add_log(s.clone());
-        self.toast(s);
+        if me == self.g.player {
+            let s = format!("{} див. переброшены на фронт · {}", mv.len(), self.nm(t));
+            self.add_log(s.clone());
+            self.toast(s);
+        }
+    }
+    // start the offensive of one front (its plan must be set): false if the plan area holds no enemy land
+    pub fn exec_front(&mut self, fi: usize) -> bool {
+        if self.g.fronts[fi].plan.is_none() || self.g.fronts[fi].exec {
+            return false;
+        }
+        let ds = self.plan_divs(&self.g.fronts[fi]);
+        if ds.is_empty() {
+            return false;
+        }
+        let line = self.g.fronts[fi].line.clone();
+        self.g.fronts[fi].line0 = Some(line);
+        self.g.fronts[fi].exec = true;
+        let id = self.g.fronts[fi].id;
+        self.parea.remove(&id);
+        self.build_area(fi);
+        if self.parea.get(&id).map(|a| a.cells.is_empty()).unwrap_or(true) {
+            self.say("В области плана нет вражеской территории");
+            self.g.fronts[fi].exec = false;
+            self.parea.remove(&id);
+            return false;
+        }
+        let atk = self.pick_attackers(fi);
+        self.g.fronts[fi].atk = atk.clone();
+        let atk_idx = self.ids_to_idx(&atk);
+        for &d in &atk_idx {
+            self.g.divs[d].path.clear();
+            self.g.divs[d].tk = None;
+            self.g.divs[d].cv = None;
+        }
+        self.plan_tick(fi);
+        // holders re-spread over the rest of the front right away
+        self.g.fronts[fi].cv_s = 0;
+        self.cover_front(fi, true);
+        true
     }
     pub fn exec_plans(&mut self) {
         let mut n = 0;
         for fi in 0..self.g.fronts.len() {
-            if self.g.fronts[fi].plan.is_none() || self.g.fronts[fi].exec {
+            if self.g.fronts[fi].o != self.ao || self.g.fronts[fi].plan.is_none() || self.g.fronts[fi].exec {
                 continue;
             }
-            let ds = self.plan_divs(&self.g.fronts[fi]);
-            if ds.is_empty() {
-                continue;
+            if self.exec_front(fi) {
+                n += 1;
             }
-            let line = self.g.fronts[fi].line.clone();
-            self.g.fronts[fi].line0 = Some(line);
-            self.g.fronts[fi].exec = true;
-            let id = self.g.fronts[fi].id;
-            self.parea.remove(&id);
-            self.build_area(fi);
-            if self.parea.get(&id).map(|a| a.cells.is_empty()).unwrap_or(true) {
-                self.toast("В области плана нет вражеской территории");
-                self.g.fronts[fi].exec = false;
-                self.parea.remove(&id);
-                continue;
-            }
-            let atk = self.pick_attackers(fi);
-            self.g.fronts[fi].atk = atk.clone();
-            let atk_idx = self.ids_to_idx(&atk);
-            for &d in &atk_idx {
-                self.g.divs[d].path.clear();
-                self.g.divs[d].tk = None;
-                self.g.divs[d].cv = None;
-            }
-            self.plan_tick(fi);
-            // holders re-spread over the rest of the front right away
-            self.g.fronts[fi].cv_s = 0;
-            self.cover_front(fi, true);
-            n += 1;
         }
         let msg = if n > 0 {
             format!("Наступление: {} {}", n, if n == 1 { "фронт" } else { "фронта" })
@@ -1828,7 +1885,7 @@ impl Sim {
         }
         // 1) usable pieces of the front line: split where the line jumps, and (during an offensive) cut out
         //    the stretch the attack group is pushing through
-        let me = self.g.player;
+        let me = self.ao;
         let area = if exec { self.parea.get(&id) } else { None };
         let near_active = |q: [f32; 2]| -> bool {
             let a = match area {
@@ -2126,7 +2183,7 @@ impl Sim {
             let l = self.g.fronts[fi].line.clone();
             self.send_along(&ds, &l);
         }
-        self.toast("План отменён");
+        self.say("План отменён");
         self.dirty_ui = true;
     }
     // disband a front: its divisions stop where they are
@@ -2147,7 +2204,7 @@ impl Sim {
                 d.hold = true;
             }
         }
-        self.toast(format!("Фронт распущен: {} див. остановлены", ids.len()));
+        self.say(format!("Фронт распущен: {} див. остановлены", ids.len()));
         self.dirty_ui = true;
     }
     // stop the selected divisions: they halt and leave their fronts (so nothing sends them on again)
@@ -2171,28 +2228,30 @@ impl Sim {
             f.atk.retain(|id| !ids.contains(id));
             f.fol.retain(|id| !ids.contains(id));
         }
-        let dead: Vec<u32> = self.g.fronts.iter().filter(|f| f.divs.is_empty()).map(|f| f.id).collect();
+        let p = self.g.player;
+        let dead: Vec<u32> = self.g.fronts.iter().filter(|f| f.divs.is_empty() && f.o == p).map(|f| f.id).collect();
         for id in dead {
             self.cover.remove(&id);
             self.fseg.remove(&id);
             self.parea.remove(&id);
         }
-        self.g.fronts.retain(|f| !f.divs.is_empty());
+        self.g.fronts.retain(|f| !f.divs.is_empty() || f.o != p);
         self.toast(format!("Остановлено: {} див.", ids.len()));
         self.dirty_ui = true;
     }
     // fronts against a nation we just made peace with are disbanded (lines, plans and posts go away;
     // the divisions stay where they are). Defensive fronts against nations we never fought stay.
     pub fn drop_dead_fronts(&mut self, x: u16) {
-        let dead: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].t == Some(x)).collect();
+        let ao = self.ao;
+        let dead: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == ao && self.g.fronts[fi].t == Some(x)).collect();
         if dead.is_empty() {
             return;
         }
         for &fi in dead.iter().rev() {
             // a front still at war with someone else it borders (e.g. a plan that runs on into the next enemy)
             // is kept and turned against that enemy
-            let me = self.g.player;
-            let next = self.g.war.iter().copied().filter(|&w| w != x && self.at_war(me, w)).find(|&w| self.front_geom(w).is_some());
+            let me = self.ao;
+            let next = self.wars_of(me).into_iter().filter(|&w| w != x && self.at_war(me, w)).find(|&w| self.front_geom(w).is_some());
             if let Some(w) = next {
                 if self.g.fronts[fi].exec || self.g.fronts[fi].plan.is_some() {
                     self.g.fronts[fi].t = Some(w);
@@ -2220,8 +2279,8 @@ impl Sim {
     // encirclements: enemy land along our fronts that is cut off from the rest of the enemy (only our land,
     // or a bit of coast, around it) surrenders, as a closing wave. Islands off the coast are not pockets.
     pub fn close_pockets(&mut self) {
-        let me = self.g.player;
-        let wars: Vec<u16> = self.g.war.clone();
+        let me = self.ao;
+        let wars: Vec<u16> = self.wars_of(me);
         if wars.is_empty() {
             return;
         }
@@ -2332,52 +2391,70 @@ impl Sim {
         for comp in found {
             self.queue_pocket(me, comp);
         }
-        if n > 0 {
+        if n > 0 && me == self.g.player {
             self.toast(if n == 1 { "Котёл закрыт: окружённые войска сдаются".to_string() } else { format!("Котлы закрыты: {}", n) });
         }
     }
     pub fn cover_tick(&mut self) {
         self.socc_clean();
-        if self.g.hour % 12 == 0 && self.g.fronts.iter().any(|f| f.t.is_some()) {
-            self.close_pockets();
-        }
-        // once a day the densest front gives its surplus to a much thinner one
-        if self.g.hour % 24 == 7 && self.g.fronts.len() > 1 {
-            let mut best: Option<(usize, f32)> = None;
-            for fi in 0..self.g.fronts.len() {
-                let f = &self.g.fronts[fi];
-                if f.exec || f.t.is_none() || f.divs.len() < 5 || f.line.len() < 2 {
+        let ao0 = self.ao;
+        let mut owners: Vec<u16> = self.g.fronts.iter().filter(|f| f.t.is_some()).map(|f| f.o).collect();
+        owners.sort();
+        owners.dedup();
+        if self.g.hour % 12 == 0 {
+            for &o in &owners {
+                // the player every 12 hours, computer nations once a day each (staggered)
+                if o != self.g.player && (self.g.hour / 12 + o as i64) % 2 != 0 {
                     continue;
                 }
-                let mut l = 0.0;
-                for i in 1..f.line.len() {
-                    let d = (f.line[i][0] - f.line[i - 1][0]).hypot(f.line[i][1] - f.line[i - 1][1]);
-                    if d < 3.0 {
-                        l += d;
-                    }
-                }
-                let sp = l / f.divs.len() as f32;
-                if best.map(|b| sp < b.1).unwrap_or(true) {
-                    best = Some((fi, sp));
-                }
-            }
-            if let Some((fi, _)) = best {
-                self.rebalance_from(fi, true);
+                self.ao = o;
+                self.close_pockets();
             }
         }
+        // once a day the densest front of each nation gives its surplus to a much thinner one
+        if self.g.hour % 24 == 7 {
+            for &o in &owners {
+                let mut best: Option<(usize, f32)> = None;
+                for fi in 0..self.g.fronts.len() {
+                    let f = &self.g.fronts[fi];
+                    if f.o != o || f.exec || f.t.is_none() || f.divs.len() < 5 || f.line.len() < 2 {
+                        continue;
+                    }
+                    let mut l = 0.0;
+                    for i in 1..f.line.len() {
+                        let d = (f.line[i][0] - f.line[i - 1][0]).hypot(f.line[i][1] - f.line[i - 1][1]);
+                        if d < 3.0 {
+                            l += d;
+                        }
+                    }
+                    let sp = l / f.divs.len() as f32;
+                    if best.map(|b| sp < b.1).unwrap_or(true) {
+                        best = Some((fi, sp));
+                    }
+                }
+                if let Some((fi, _)) = best {
+                    self.ao = o;
+                    self.rebalance_from(fi, true);
+                }
+            }
+        }
+        self.ao = ao0;
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {
             if self.g.fronts[fi].t.is_none() {
                 continue;
             }
+            self.ao = self.g.fronts[fi].o;
             let ds = self.hold_divs(&self.g.fronts[fi]);
             let mut sig: i64 = ds.len() as i64;
             for &d in &ds {
                 sig = sig.wrapping_mul(31).wrapping_add(self.g.divs[d].id as i64);
             }
             let f = &self.g.fronts[fi];
-            if f.cv_v != self.ctl_ver || f.cv_s != sig || now - f.cv_t > CFG.cover_safety_h {
-                if now - f.cv_t < CFG.cover_h && f.cv_s == sig {
+            // computer nations re-lay their lines less often than the player's (same rules, half the cost)
+            let (ch, cs) = if f.o == self.g.player { (CFG.cover_h, CFG.cover_safety_h) } else { (CFG.cover_h * 2, CFG.cover_safety_h * 2) };
+            if f.cv_v != self.ctl_ver || f.cv_s != sig || now - f.cv_t > cs {
+                if now - f.cv_t < ch && (f.cv_s == sig || f.o != self.g.player) {
                     continue;
                 }
                 let cv = self.ctl_ver;
@@ -2401,5 +2478,6 @@ impl Sim {
                 }
             }
         }
+        self.ao = ao0;
     }
 }

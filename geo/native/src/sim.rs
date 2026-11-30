@@ -28,9 +28,19 @@ pub struct Zone {
     pub g: u32,
 }
 
+pub fn one() -> f32 {
+    1.0
+}
+pub fn no_owner() -> u16 {
+    u16::MAX
+}
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Div {
     pub id: u32,
+    // owning nation (u16::MAX in old saves = the player)
+    #[serde(default = "no_owner")]
+    pub o: u16,
     pub n: String,
     pub x: f32,
     pub y: f32,
@@ -67,6 +77,12 @@ pub struct Div {
     pub ox: f32,
     #[serde(skip)]
     pub oy: f32,
+    // in battle this hour: number of enemy divisions in contact (holds the advance into enemy land)
+    #[serde(skip)]
+    pub eng: u8,
+    // division's organisation / morale 0..1 (falls in battle, recovers at rest)
+    #[serde(default = "one")]
+    pub org: f32,
     // on-screen position, eased toward the simulated one every frame (0,0 = not placed yet)
     #[serde(skip)]
     pub vx: f32,
@@ -77,6 +93,8 @@ pub struct Div {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Front {
     pub id: u32,
+    #[serde(default = "no_owner")]
+    pub o: u16,
     pub divs: Vec<u32>,
     pub line: Vec<[f32; 2]>,
     pub plan: Option<Vec<[f32; 2]>>,
@@ -166,6 +184,15 @@ pub struct Game {
     pub reps: Vec<Rep>,
     #[serde(default)]
     pub ctl: Vec<u32>,
+    // day each war between computer nations began: key a*65536+b (a < b)
+    #[serde(default)]
+    pub aw_t: HashMap<u32, i64>,
+    // truces after a peace: [a, b, until day] — no new war between them before that
+    #[serde(default)]
+    pub truce: Vec<[i64; 3]>,
+    // a nation massing troops on a border before it attacks: [nation, target, day the war is due]
+    #[serde(default)]
+    pub prep: Vec<[i64; 3]>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -220,8 +247,8 @@ pub struct Sim {
     pub own_ver: u64,
     pub econ_ver: u64,
     pub chr: HashMap<u32, [usize; 4]>,
-    pub dbl: Vec<[f32; 4]>,
-    pub osq: Vec<[f32; 4]>,
+    pub dbl: Vec<([f32; 4], u16)>,
+    pub osq: Vec<([f32; 4], u16)>,
     pub anq: Vec<Pocket>,
     pub toasts: Vec<String>,
     pub rng: u64,
@@ -248,6 +275,10 @@ pub struct Sim {
     pub spears: Vec<(Vec<[f32; 2]>, f64)>,
     pub pc: Option<crate::peace::Peace>,
     pub zone_full: bool,
+    // the nation whose divisions / fronts are being handled right now (the player outside AI turns)
+    pub ao: u16,
+    pub ai: crate::ai::AiState,
+    pub geo_cache: std::cell::RefCell<HashMap<(u16, u16), (u64, u64, Option<(Vec<[f32; 2]>, Vec<f32>)>)>>,
 }
 
 #[derive(Clone, Default)]
@@ -305,6 +336,9 @@ impl Sim {
             spears: Vec::new(),
             pc: None,
             zone_full: false,
+            ao: 0,
+            ai: Default::default(),
+            geo_cache: Default::default(),
         }
     }
     pub fn seed(&mut self, s: u64) {
@@ -317,6 +351,26 @@ impl Sim {
         x ^= x << 17;
         self.rng = x;
         (x >> 11) as f64 / (1u64 << 53) as f64
+    }
+    // a toast only when the player is the one acting (AI turns stay silent)
+    pub fn say(&mut self, s: impl Into<String>) {
+        if self.ao == self.g.player {
+            self.toasts.push(s.into());
+        }
+    }
+    // everyone nation `o` is at war with
+    pub fn wars_of(&self, o: u16) -> Vec<u16> {
+        let p = self.g.player;
+        if o == p {
+            return self.g.war.clone();
+        }
+        let mut v: Vec<u16> = self.g.ai_war.iter().filter_map(|w| if w[0] == o { Some(w[1]) } else if w[1] == o { Some(w[0]) } else { None }).collect();
+        if self.g.war.contains(&o) {
+            v.push(p);
+        }
+        v.sort();
+        v.dedup();
+        v
     }
     pub fn toast(&mut self, s: impl Into<String>) {
         self.toasts.push(s.into());
@@ -445,6 +499,18 @@ impl Sim {
 
     pub fn start_game(&mut self) {
         self.own_ver += 1;
+        let p = self.g.player;
+        self.ao = p;
+        for d in self.g.divs.iter_mut() {
+            if d.o == u16::MAX {
+                d.o = p;
+            }
+        }
+        for f in self.g.fronts.iter_mut() {
+            if f.o == u16::MAX {
+                f.o = p;
+            }
+        }
         self.rn = self.w.regions.iter().map(|r| r.name.clone()).collect();
         self.occ_init_game();
         self.recalc();
@@ -538,8 +604,15 @@ impl Sim {
     }
     pub fn can_enter(&self, r: u32) -> bool {
         let o = self.g.owner[r as usize];
-        let me = self.g.player;
-        o == me || self.g.allies.contains(&o) || self.at_war(me, o)
+        let me = self.ao;
+        if o == me || self.at_war(me, o) {
+            return true;
+        }
+        if me == self.g.player {
+            self.g.allies.contains(&o) || self.is_pup_of(o, me)
+        } else {
+            self.is_pup_of(o, me) || self.is_pup_of(me, o)
+        }
     }
 
     pub fn rec_cost(&self) -> f64 {
@@ -555,7 +628,10 @@ impl Sim {
         self.income(self.g.player) * 0.05 + 40.0
     }
     pub fn div_cost(&self) -> f64 {
-        self.income(self.g.player) * 0.004 + 8.0
+        self.div_cost_of(self.g.player)
+    }
+    pub fn div_cost_of(&self, o: u16) -> f64 {
+        self.income(o) * 0.004 + 8.0
     }
 
     // occupy a sliver province: its few cells become an occupation zone and the whole polygon is drawn as
@@ -667,6 +743,9 @@ impl Sim {
                 }
             }
             self.g.capit.push(x);
+            // its army lays down its arms
+            let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == x).collect();
+            self.remove_divs(idx);
             self.own_ver += 1;
             let s = format!("{}: капитуляция! Вся оставшаяся территория под вашим контролем — условия мира можно продиктовать на мирной конференции.", self.nm(x));
             self.add_log(s.clone());
@@ -1067,7 +1146,10 @@ impl Sim {
         let cx = x * GW as f32 / MW;
         let cy = y * GH as f32 / MH;
         let mut found = false;
-        for b in self.dbl.iter_mut() {
+        for (b, bo) in self.dbl.iter_mut() {
+            if *bo != me {
+                continue;
+            }
             if cx > b[0] - 24.0 && cx < b[2] + 24.0 && cy > b[1] - 24.0 && cy < b[3] + 24.0 && b[2] - b[0] < 120.0 && b[3] - b[1] < 120.0 {
                 b[0] = b[0].min(cx);
                 b[1] = b[1].min(cy);
@@ -1078,7 +1160,7 @@ impl Sim {
             }
         }
         if !found {
-            self.dbl.push([cx, cy, cx, cy]);
+            self.dbl.push(([cx, cy, cx, cy], me));
         }
         let rx = ry / ((90.0 - y / MH * 180.0) * std::f32::consts::PI / 180.0).cos().max(0.2);
         let j0 = ((cy - ry).floor() as i32).max(0);
@@ -1150,8 +1232,12 @@ impl Sim {
     }
     pub fn occ_smooth(&mut self, me: u16) {
         let l = std::mem::take(&mut self.dbl);
-        for b in l {
-            self.occ_smooth_box(me, b);
+        for (b, o) in l {
+            if o == me {
+                self.occ_smooth_box(me, b);
+            } else {
+                self.dbl.push((b, o));
+            }
         }
     }
     fn cand(&self, me: u16, i: usize) -> bool {
@@ -1312,6 +1398,8 @@ impl Sim {
         }
         // the wave crosses the pocket at a steady visual pace: bigger pockets take a bit longer
         let dur = (700.0 + (maxd as f64 + 1.0) * 45.0).clamp(900.0, 3200.0);
+        // enemy divisions caught inside surrender
+        self.pocket_divs(me, &order);
         self.anq.push(Pocket { me, c: order, d: dist, i: 0, t0: self.now_ms, dur });
     }
     pub fn step_pockets(&mut self) {

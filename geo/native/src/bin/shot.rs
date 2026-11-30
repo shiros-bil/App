@@ -138,6 +138,16 @@ fn main() {
                 app.frame(now);
                 eprintln!("cam {:?}", app.cam);
             }
+            "aiwar" => {
+                let a = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let b = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
+                app.s.declare_ai_war(a, b);
+            }
+            "log" => {
+                for l in app.s.g.log.iter().take(p.get(1).and_then(|v| v.parse().ok()).unwrap_or(8)) {
+                    eprintln!("log: {}", l);
+                }
+            }
             "war" => {
                 let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap();
                 app.cmd("war", i as i64, 0, "");
@@ -169,8 +179,10 @@ fn main() {
                     now += 1.0;
                     app.s.now_ms = now;
                     app.s.step_pockets();
-                    let me = app.s.g.player;
-                    app.s.occ_smooth(me);
+                    let b = std::mem::take(&mut app.s.dbl);
+                    for (bx, o) in b {
+                        app.s.occ_smooth_box(o, bx);
+                    }
                 }
                 eprintln!("{} ticks {:?}", nn, t.elapsed());
             }
@@ -408,8 +420,10 @@ fn main() {
                     now += 1.0;
                     app.s.now_ms = now;
                     app.s.step_pockets();
-                    let me = app.s.g.player;
-                    app.s.occ_smooth(me);
+                    let b = std::mem::take(&mut app.s.dbl);
+                    for (bx, o) in b {
+                        app.s.occ_smooth_box(o, bx);
+                    }
                     for (d, b) in app.s.g.divs.iter().zip(before.iter()) {
                         if d.id != b.0 { continue; }
                         if let (Some(a), Some(c)) = (b.1, d.cv) { if (a[0] - c[0]).hypot(a[1] - c[1]) > 0.3 { jumps += 1; } }

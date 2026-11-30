@@ -1,5 +1,6 @@
 // GeoPolit native core: JNI bridge for the Kotlin Android app.
 pub mod app;
+pub mod ai;
 pub mod batch;
 pub mod colors;
 pub mod content;

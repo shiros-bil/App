@@ -1,0 +1,94 @@
+// Headless check of the computer nations: runs the world for a number of days without graphics and prints
+// the wars, armies, battles and peace treaties. usage: aisim <assets_dir> <player iso> <days> [seed]
+use geopolit::sim::Sim;
+use geopolit::world;
+use std::sync::Arc;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let dir = args.get(1).cloned().unwrap_or("../src/main/assets".into());
+    let iso = args.get(2).cloned().unwrap_or("is".into());
+    let days: i64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(365);
+    let seed: u64 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(7);
+    let rd = |n: &str| std::fs::read(format!("{}/{}", dir, n)).expect(n);
+    let (n, l, m, h, w, mr, c) = (rd("nations.json"), rd("world_lo.json"), rd("world_mid.json"), rd("world.json"), rd("water.json"), rd("marine.json"), rd("cities.json"));
+    let rg = std::fs::read(format!("{}/roadgrid.bin", dir)).unwrap_or_default();
+    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg };
+    let wd = Arc::new(world::load(&a, &|_| {}));
+    let p = wd.nations.iter().position(|x| x.iso == iso).unwrap_or(0) as u16;
+    let mut s = Sim::new(wd);
+    s.seed(seed);
+    s.new_game(p);
+    // AISIM_WAR=de,dk: that war starts on day one
+    if let Ok(v) = std::env::var("AISIM_WAR") {
+        let i: Vec<u16> = v.split(',').filter_map(|x| s.w.nations.iter().position(|n| n.iso == x).map(|i| i as u16)).collect();
+        if i.len() == 2 {
+            eprintln!("forced war {} -> {}: mil {:.0} vs {:.0}", s.nm(i[0]), s.nm(i[1]), s.mil(i[0]), s.mil(i[1]));
+            s.declare_ai_war(i[0], i[1]);
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let mut acc: std::collections::HashMap<&'static str, f64> = Default::default();
+    let clock = || t0.elapsed().as_secs_f64() * 1000.0;
+    let mut top: Option<String> = s.g.log.first().cloned();
+    let mut worst = 0.0f64;
+    for hr in 0..days * 24 {
+        let a0 = clock();
+        s.hour_step(&mut |k, dt| *acc.entry(k).or_insert(0.0) += dt, &clock);
+        s.now_ms += 1e6;
+        s.step_pockets();
+        let b = std::mem::take(&mut s.dbl);
+        for (bx, o) in b {
+            s.occ_smooth_box(o, bx);
+        }
+        worst = worst.max(clock() - a0);
+        // the log is kept newest first
+        if s.g.log.first() != top.as_ref() {
+            let k = s.g.log.iter().position(|e| Some(e) == top.as_ref()).unwrap_or(s.g.log.len());
+            for e in s.g.log.iter().take(k).rev() {
+                println!("{}", e);
+            }
+            top = s.g.log.first().cloned();
+        }
+        if let Ok(v) = std::env::var("AISIM_WATCH") {
+            if hr % 24 == 0 {
+                let mut out = vec![s.date_str()];
+                for x in v.split(',') {
+                    if let Some(i) = s.w.nations.iter().position(|n| n.iso == x) {
+                        let i = i as u16;
+                        let ds: Vec<&geopolit::sim::Div> = s.g.divs.iter().filter(|d| d.o == i).collect();
+                        let st: f32 = ds.iter().map(|d| d.str_).sum();
+                        let org: f32 = ds.iter().map(|d| d.org).sum::<f32>() / ds.len().max(1) as f32;
+                        let fr = s.g.fronts.iter().filter(|f| f.o == i).count();
+                        let ex = s.g.fronts.iter().filter(|f| f.o == i && f.exec).count();
+                        out.push(format!("{} divs {} str {:.0}k org {:.2} fronts {}/{} army {:.0}k occ {:.3}", x, ds.len(), st / 1000.0, org, ex, fr, s.g.nat[i as usize].army / 1000.0, 1.0 - s.held_frac(i)));
+                    }
+                }
+                eprintln!("{}", out.join(" | "));
+            }
+        }
+        if hr % (24 * 30) == 0 {
+            let mut per: std::collections::BTreeMap<u16, usize> = Default::default();
+            for d in &s.g.divs {
+                *per.entry(d.o).or_insert(0) += 1;
+            }
+            let top: Vec<String> = per.iter().map(|(o, n)| format!("{}:{}", s.nm(*o), n)).collect();
+            eprintln!(
+                "== {} wars ai {} player {} prep {} fronts {} divs {} [{}] {:.0} ms",
+                s.date_str(),
+                s.g.ai_war.len(),
+                s.g.war.len(),
+                s.g.prep.len(),
+                s.g.fronts.len(),
+                s.g.divs.len(),
+                top.join(" "),
+                clock()
+            );
+        }
+        s.toasts.clear();
+    }
+    eprintln!("offensives {} pincers {} called off {} killed in battle {} in pockets {}", s.ai.st[0], s.ai.st[1], s.ai.st[2], s.ai.st[3], s.ai.st[4]);
+    let mut v: Vec<_> = acc.into_iter().collect();
+    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    eprintln!("time per part (ms): {:?}  worst hour {:.0} ms  total {:.1}s", v.iter().map(|x| format!("{} {:.0}", x.0, x.1)).collect::<Vec<_>>(), worst, clock() / 1000.0);
+}

@@ -463,7 +463,11 @@ impl App {
         let ww = MW * k;
         let mut b = None;
         let mut bd = 14.0 * self.dpr;
+        let p = self.s.g.player;
         for d in &self.s.g.divs {
+            if d.o != p {
+                continue;
+            }
             let mut c = -1;
             while (c as f32) <= (self.sw / ww).ceil() + 1.0 {
                 let x = d.x * k + self.cam.x + c as f32 * ww;
@@ -508,6 +512,9 @@ impl App {
         let mut best: Option<(u32, f32)> = None;
         let lim = 14.0 * self.dpr;
         for f in &self.s.g.fronts {
+            if f.o != self.s.g.player {
+                continue;
+            }
             let l = &f.line;
             for i in 1..l.len() {
                 let (a, b) = (self.scr_near(l[i - 1], x), self.scr_near(l[i], x));
@@ -874,7 +881,7 @@ impl App {
             let member = |n: u16| {
                 let occ = if n == me { occ_me } else { occ_foe };
                 json!({"name":s.nm(n),"flag":self.flag(n),"part":"100%",
-                  "divs": if n == me { s.g.divs.len().to_string() } else { "—".to_string() },
+                  "divs": s.g.divs.iter().filter(|d| d.o == n).count().to_string(),
                   "army":fmt_n(s.g.nat[n as usize].army),"cap":cap(occ),"capit": n != me && s.g.capit.contains(&n)})
             };
             let title = match (adj(ra), adj(ba)) {
@@ -908,11 +915,12 @@ impl App {
         format!("{:02}:{:02}", hh, if self.s.speed >= 3 { 0 } else { mm - mm % 10 })
     }
     pub fn ftb_json(&self) -> Value {
-        if !self.started || self.s.g.divs.is_empty() {
+        let p = self.s.g.player;
+        if !self.started || !self.s.g.divs.iter().any(|d| d.o == p) {
             return Value::Null;
         }
         let n = if !self.s.sels.is_empty() { self.s.sels.len() } else if self.s.sel_div.is_some() { 1 } else { 0 };
-        let ready = self.s.g.fronts.iter().any(|f| f.plan.is_some() && !f.exec);
+        let ready = self.s.g.fronts.iter().any(|f| f.o == p && f.plan.is_some() && !f.exec);
         let moving = self.s.sel_divs().iter().filter(|&&d| !self.s.g.divs[d].path.is_empty() || self.s.g.fronts.iter().any(|f| f.divs.contains(&self.s.g.divs[d].id))).count();
         let front = self.sel_front.and_then(|id| self.s.g.fronts.iter().find(|f| f.id == id)).map(|f| {
             let name = match f.t { Some(t) => format!("Фронт · {}", self.s.nm(t)), None => "Фронт".to_string() };
@@ -1046,11 +1054,13 @@ impl App {
             "close" => self.close_panel(),
             "scr" => return self.scr_point(a as u16, b),
             "selall" => {
-                if self.s.sels.len() == self.s.g.divs.len() && !self.s.sels.is_empty() {
+                let p = self.s.g.player;
+                let mine: Vec<u32> = self.s.g.divs.iter().filter(|d| d.o == p).map(|d| d.id).collect();
+                if self.s.sels.len() == mine.len() && !self.s.sels.is_empty() {
                     self.s.sels.clear();
                     self.s.sel_div = None;
                 } else {
-                    self.s.sels = self.s.g.divs.iter().map(|d| d.id).collect();
+                    self.s.sels = mine;
                 }
             }
             "draw" if sarg != "spear" => {
@@ -1108,7 +1118,10 @@ impl App {
             }
             "fsel" => self.sel_front = None,
             // select the first front (used by the automatic UI test)
-            "fpick" => self.sel_front = self.s.g.fronts.first().map(|f| f.id),
+            "fpick" => {
+                let p = self.s.g.player;
+                self.sel_front = self.s.g.fronts.iter().find(|f| f.o == p).map(|f| f.id)
+            }
             "stop" => {
                 self.s.stop_selected();
                 self.sel_front = None;
@@ -1327,39 +1340,9 @@ impl App {
             d.oy = d.y;
         }
         let t0 = clock();
-        let mv = !self.s.g.divs.is_empty() && self.s.move_divs(1.0);
-        self.s.g.hour += 1;
+        let mv = self.s.hour_step(&mut |k, dt| *self.pf_acc.entry(k).or_insert(0.0) += dt, &clock);
         self.pf_ticks += 1;
-        let t1 = clock();
-        self.pf("движение", t1 - t0);
-        if mv {
-            self.s.hmv = true;
-        }
-        if !self.s.g.fronts.is_empty() {
-            let mut fi = 0;
-            while fi < self.s.g.fronts.len() {
-                if self.s.g.fronts[fi].exec {
-                    if self.s.g.fronts[fi].plan.is_some() {
-                        self.s.plan_tick(fi);
-                    } else {
-                        self.s.g.fronts[fi].exec = false;
-                    }
-                }
-                fi += 1;
-            }
-            let t2 = clock();
-            self.pf("план", t2 - t1);
-            self.s.cover_tick();
-            self.pf("бреши", clock() - t2);
-        }
-        if self.s.g.hour % 6 == 3 && !self.s.g.war.is_empty() {
-            self.s.capit_check();
-        }
-        if self.s.g.hour % 24 == 0 {
-            let t3 = clock();
-            self.s.day_tick();
-            self.pf("экономика", clock() - t3);
-        }
+        self.pf("всего", clock() - t0);
         mv
     }
     pub fn step(&mut self, now: f64) {
@@ -1413,10 +1396,9 @@ impl App {
             }
             if !self.s.osq.is_empty() {
                 let t0 = clock();
-                let me = self.s.g.player;
                 while !self.s.osq.is_empty() && clock() - t0 < 3.0 {
-                    let b = self.s.osq.remove(0);
-                    self.s.occ_smooth_box(me, b);
+                    let (b, o) = self.s.osq.remove(0);
+                    self.s.occ_smooth_box(o, b);
                 }
                 self.pf("сглаживание", clock() - t0);
             }
@@ -1466,8 +1448,9 @@ impl App {
         if now - self.fl_t > 150.0 {
             self.fl_t = now;
             let t0 = clock();
+            let p = self.s.g.player;
             for fi in 0..self.s.g.fronts.len() {
-                if self.s.g.fronts[fi].t.is_some() && self.s.g.fronts[fi].v != self.s.ctl_ver {
+                if self.s.g.fronts[fi].o == p && self.s.g.fronts[fi].t.is_some() && self.s.g.fronts[fi].v != self.s.ctl_ver {
                     self.s.front_upd(fi);
                     break; // one front per pass keeps the cost per frame small
                 }
@@ -1928,8 +1911,26 @@ impl App {
     }
     fn draw_fronts(&mut self, ox: f32, kd: f32) {
         let dpr = self.dpr;
-        let fronts = self.s.g.fronts.clone();
+        let me = self.s.g.player;
+        let fronts: Vec<crate::sim::Front> = self.s.g.fronts.iter().filter(|f| f.o == me || self.debug).cloned().collect();
         for f in &fronts {
+            if f.o != me {
+                // a computer nation's front and plan (debug view): thin, in its colour
+                let nd = &self.w.nations[f.o as usize];
+                let c = nat_color(f.o as usize, &nd.iso, &nd.e);
+                let p: Vec<[f32; 2]> = f.line.iter().map(|q| self.m2s(*q, ox, kd)).collect();
+                self.batch.polyline(&p, 2.0 * dpr, rgba(c[0], c[1], c[2], 0.9));
+                if let Some(pl) = &f.plan {
+                    let p: Vec<[f32; 2]> = pl.iter().map(|q| self.m2s(*q, ox, kd)).collect();
+                    let cc = if f.exec { rgba(255, 140, 40, 1.0) } else { rgba(255, 220, 120, 1.0) };
+                    self.batch.polyline(&p, 5.0 * dpr, rgba(0, 0, 0, 0.6));
+                    self.batch.dashed(&p, 2.5 * dpr, cc, 8.0 * dpr, 5.0 * dpr);
+                    if p.len() >= 2 {
+                        self.batch.arrow(p[p.len() - 2], p[p.len() - 1], 10.0 * dpr, cc);
+                    }
+                }
+                continue;
+            }
             if let (Some(sg), Some(_)) = (self.s.fseg.get(&f.id).cloned(), f.t) {
                 for pass in 0..2 {
                     let (w, c) = if pass == 0 { (7.0, rgba(0, 0, 0, 0.6)) } else { (3.5, rgba(232, 67, 58, 1.0)) };
@@ -2003,9 +2004,15 @@ impl App {
         }
         let dpr = self.dpr;
         let me = self.s.g.player;
-        let nd = &self.w.nations[me as usize];
-        let col = nat_color(me as usize, &nd.iso, &nd.e);
-        let colf = rgba(col[0], col[1], col[2], 1.0);
+        let mut cols: std::collections::HashMap<u16, Col> = std::collections::HashMap::new();
+        for d in &self.s.g.divs {
+            cols.entry(d.o).or_insert_with(|| {
+                let nd = &self.w.nations[d.o as usize];
+                let c = nat_color(d.o as usize, &nd.iso, &nd.e);
+                rgba(c[0], c[1], c[2], 1.0)
+            });
+        }
+        let foe: std::collections::HashSet<u16> = self.s.g.war.iter().copied().collect();
         let (vx0, vx1, vy0, vy1) = (-ox / kd - 2.0, (self.sw - ox) / kd + 2.0, -self.cam.y / kd - 2.0, (self.sh - self.cam.y) / kd + 2.0);
         let divf = self.s.divf;
         let ipos = |d: &crate::sim::Div| -> [f32; 2] {
@@ -2065,7 +2072,7 @@ impl App {
         // and each stack is drawn at its members' mean position (highlighted if any member is selected).
         let cm = (15.0 * dpr / kd).log2().ceil().exp2();
         let mut cells: std::collections::HashMap<(i32, i32), usize> = std::collections::HashMap::new();
-        let mut sprites: Vec<([f32; 2], bool, f32, u32)> = Vec::new();
+        let mut sprites: Vec<([f32; 2], bool, f32, u32, u16)> = Vec::new();
         for d in divs {
             let ip = ipos(d);
             let (x, y) = ((ip[0] as f64 * kd as f64 + ox as f64) as f32, (ip[1] as f64 * kd as f64 + self.cam.y as f64) as f32);
@@ -2075,7 +2082,7 @@ impl App {
             let is_s = sel == Some(d.id) || sels.contains(&d.id);
             let solo = sel == Some(d.id);
             if !solo {
-                let key = ((ip[0] / cm).floor() as i32, (ip[1] / cm).floor() as i32);
+                let key = ((ip[0] / cm).floor() as i32 * 4096 + d.o as i32, (ip[1] / cm).floor() as i32);
                 if let Some(&si) = cells.get(&key) {
                     let s = &mut sprites[si];
                     s.0[0] += x;
@@ -2087,15 +2094,17 @@ impl App {
                 }
                 cells.insert(key, sprites.len());
             }
-            sprites.push(([x, y], is_s, d.str_, 1));
+            sprites.push(([x, y], is_s, d.str_, 1, d.o));
         }
-        let sprites: Vec<([f32; 2], bool, f32, u32)> = sprites.into_iter().map(|(p, s, st, n)| ([p[0] / n as f32, p[1] / n as f32], s, st, n)).collect();
-        for &(p, is_s, st, _) in &sprites {
+        let sprites: Vec<([f32; 2], bool, f32, u32, u16)> = sprites.into_iter().map(|(p, s, st, n, o)| ([p[0] / n as f32, p[1] / n as f32], s, st, n, o)).collect();
+        for &(p, is_s, st, _, o) in &sprites {
             let (w, h) = (14.0 * dpr, 9.0 * dpr);
             let (x0, y0) = (p[0] - w / 2.0, p[1] - h / 2.0);
-            self.batch.rect(x0 - 1.5 * dpr, y0 - 1.5 * dpr, w + 3.0 * dpr, h + 3.0 * dpr, rgba(0, 0, 0, 0.6));
-            self.batch.rect(x0, y0, w, h, colf);
-            let oc = if is_s { rgba(255, 225, 74, 1.0) } else { rgba(255, 255, 255, 1.0) };
+            // our divisions: white frame; enemies at war with us: red frame; other nations: dark frame
+            let fr = if o == me { rgba(0, 0, 0, 0.6) } else if foe.contains(&o) { rgba(200, 20, 20, 0.95) } else { rgba(20, 20, 20, 0.8) };
+            self.batch.rect(x0 - 1.5 * dpr, y0 - 1.5 * dpr, w + 3.0 * dpr, h + 3.0 * dpr, fr);
+            self.batch.rect(x0, y0, w, h, cols[&o]);
+            let oc = if is_s { rgba(255, 225, 74, 1.0) } else if o == me { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.9) };
             self.batch.rect_line(x0, y0, w, h, if is_s { 1.6 * dpr } else { 1.0 * dpr }, oc);
             self.batch.line([x0 + 2.0 * dpr, y0 + 1.5 * dpr], [x0 + w - 2.0 * dpr, y0 + h - 1.5 * dpr], dpr, rgba(0, 0, 0, 0.85));
             self.batch.line([x0 + w - 2.0 * dpr, y0 + 1.5 * dpr], [x0 + 2.0 * dpr, y0 + h - 1.5 * dpr], dpr, rgba(0, 0, 0, 0.85));
@@ -2104,7 +2113,7 @@ impl App {
                 self.batch.rect(p[0] - 7.0 * dpr, p[1] + 6.0 * dpr, 14.0 * dpr * st / 10000.0, 2.0 * dpr, rgba(125, 255, 125, 1.0));
             }
         }
-        for &([x, y], _, _, n) in &sprites {
+        for &([x, y], _, _, n, _) in &sprites {
             if n > 1 {
                 let t = n.to_string();
                 let w = (t.len() as f32 * 6.0 + 5.0) * dpr;

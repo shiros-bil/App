@@ -1,0 +1,1511 @@
+// Computer nations: when to go to war (never against a stronger neighbour, never all at once), their armies
+// (divisions, several fronts per war, offensive plans aimed at a weak spot or as pincers to encircle enemy
+// divisions, stopping failed attacks), battles between divisions, encirclements, and peace treaties whose new
+// borders follow provinces and the line of the front instead of straight cuts.
+use crate::front::{pl_at, pl_len};
+use crate::sim::{fmt, Rep, Sim, Zone, CAPIT_SHARE};
+use crate::topo::MW;
+use crate::world::{GH, GW};
+use std::collections::{HashMap, HashSet};
+
+// ---------------- tuning ----------------
+// contact distance between hostile divisions (map units, ~20 km each)
+const CONTACT: f32 = 1.6;
+// strength lost per hour per unit of enemy power in contact
+const K_STR: f32 = 0.006;
+// organisation lost per hour at even odds
+const K_ORG: f32 = 0.017;
+// below this organisation a division is broken: it cannot hold back an attacker nor push itself
+const ORG_BROKEN: f32 = 0.22;
+// a division under this strength is destroyed
+const STR_DEAD: f32 = 1500.0;
+// a nation never declares war unless its military is this many times the target's
+const WAR_RATIO: f64 = 1.6;
+const WAR_RATIO_PLAYER: f64 = 2.0;
+// no new war between two nations for this many days after a peace
+const TRUCE_DAYS: i64 = 720;
+// most divisions a computer nation fields
+const MAX_DIVS: usize = 140;
+// most new divisions per army pass (every 6 hours) — no endless spam
+const DIVS_PER_PASS: usize = 5;
+
+#[derive(Default)]
+pub struct AiState {
+    // divisions a nation lost (keeps division numbers growing)
+    pub lost_n: HashMap<u16, u32>,
+    // running offensives: front id -> (start hour, attack strength at start)
+    pub ops: HashMap<u32, (i64, f32)>,
+    // front id -> hour before which it starts no new offensive (rest after an attack)
+    pub cool: HashMap<u32, i64>,
+    // war key -> (score, day it last changed)
+    pub ws: HashMap<u32, (f64, i64)>,
+    // last time a nation's fronts were re-cut into sectors
+    pub split_h: HashMap<(u16, u16), i64>,
+    // nations that already asked the player for peace
+    pub asked: HashSet<u16>,
+    // statistics (for tests): offensives, pincers, called off, divisions destroyed in battle / in pockets
+    pub st: [u32; 6],
+}
+
+pub fn pk(a: u16, b: u16) -> u32 {
+    let (a, b) = if a < b { (a, b) } else { (b, a) };
+    a as u32 * 65536 + b as u32
+}
+
+fn bez(a: [f32; 2], c: [f32; 2], b: [f32; 2], n: usize) -> Vec<[f32; 2]> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let u = 1.0 - t;
+            [u * u * a[0] + 2.0 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2.0 * u * t * c[1] + t * t * b[1]]
+        })
+        .collect()
+}
+
+// length of a border polyline, jumps between separate pieces not counted
+fn flen(l: &[[f32; 2]]) -> f32 {
+    let mut s = 0.0;
+    for i in 1..l.len() {
+        let d = (l[i][0] - l[i - 1][0]).hypot(l[i][1] - l[i - 1][1]);
+        if d < 3.0 {
+            s += d;
+        }
+    }
+    s
+}
+
+fn wrap_d(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let mut dx = (ax - bx).abs();
+    if dx > MW / 2.0 {
+        dx = MW - dx;
+    }
+    dx.hypot(ay - by)
+}
+
+impl Sim {
+    // ================= one game hour =================
+    pub fn hour_step(&mut self, pf: &mut dyn FnMut(&'static str, f64), clock: &dyn Fn() -> f64) -> bool {
+        for d in self.g.divs.iter_mut() {
+            d.ox = d.x;
+            d.oy = d.y;
+        }
+        let t0 = clock();
+        let mv = !self.g.divs.is_empty() && self.move_divs(1.0);
+        self.g.hour += 1;
+        let t1 = clock();
+        pf("движение", t1 - t0);
+        if mv {
+            self.hmv = true;
+        }
+        if !self.g.divs.is_empty() {
+            self.combat_tick();
+        }
+        let t2 = clock();
+        pf("бои", t2 - t1);
+        if !self.g.fronts.is_empty() {
+            let mut fi = 0;
+            while fi < self.g.fronts.len() {
+                if self.g.fronts[fi].exec {
+                    if self.g.fronts[fi].plan.is_some() {
+                        self.ao = self.g.fronts[fi].o;
+                        self.plan_tick(fi);
+                    } else {
+                        self.g.fronts[fi].exec = false;
+                    }
+                }
+                fi += 1;
+            }
+            self.ao = self.g.player;
+            let t3 = clock();
+            pf("план", t3 - t2);
+            self.cover_tick();
+            pf("бреши", clock() - t3);
+        }
+        self.ao = self.g.player;
+        if self.g.hour % 6 == 3 && !self.g.war.is_empty() {
+            self.capit_check();
+        }
+        let t4 = clock();
+        self.ai_armies();
+        self.ao = self.g.player;
+        pf("ИИ армии", clock() - t4);
+        if self.g.hour % 24 == 0 {
+            let t5 = clock();
+            self.day_tick();
+            self.ai_diplomacy();
+            self.ai_peace();
+            self.ao = self.g.player;
+            pf("экономика", clock() - t5);
+        }
+        mv
+    }
+
+    // ================= strength =================
+    // military power: soldiers in reserve plus those in divisions, times technology
+    pub fn mil(&self, o: u16) -> f64 {
+        let n = &self.g.nat[o as usize];
+        let ds: f64 = self.g.divs.iter().filter(|d| d.o == o).map(|d| d.str_ as f64 * (0.4 + 0.6 * d.org as f64)).sum();
+        (n.army.max(0.0) + ds) * n.tech
+    }
+    // power of a nation with its overlord / puppets standing behind it
+    fn bloc_mil(&self, o: u16) -> f64 {
+        let mut m = self.mil(o);
+        if let Some(&ov) = self.g.pup.get(&o) {
+            m += self.mil(ov);
+        }
+        for (&p, &ov) in &self.g.pup {
+            if ov == o {
+                m += self.mil(p) * 0.5;
+            }
+        }
+        if o == self.g.player {
+            for &a in &self.g.allies {
+                m += self.mil(a) * 0.4;
+            }
+        }
+        m
+    }
+    // temperament 0.15..1: how readily a nation fights (fixed per nation)
+    pub fn aggr(&self, o: u16) -> f64 {
+        let mut h = (o as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+        h ^= h >> 32;
+        0.15 + 0.85 * ((h % 1000) as f64 / 1000.0)
+    }
+    // share of x's land occupied by `by`
+    pub fn occ_share(&self, by: u16, x: u16) -> f64 {
+        let tot: u64 = self.terr(x).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
+        if tot == 0 {
+            return 0.0;
+        }
+        let mut occ = 0u64;
+        for z in &self.g.zones {
+            if z.k == 'o' && z.o == by && self.g.owner[z.r as usize] == x {
+                occ += z.c as u64;
+            }
+        }
+        for (&r, &o) in &self.g.socc {
+            if o == by && self.g.owner[r as usize] == x {
+                occ += self.w.rc[r as usize] as u64;
+            }
+        }
+        (occ as f64 / tot as f64).min(1.0)
+    }
+    // share of x's land it still holds against all its enemies
+    pub fn held_frac(&self, x: u16) -> f64 {
+        let mut f = 1.0;
+        for e in self.wars_of(x) {
+            f -= self.occ_share(e, x);
+        }
+        f.max(0.0)
+    }
+    // nations that own land next to x's
+    pub fn neighbours(&self, x: u16) -> Vec<u16> {
+        let mut v: HashSet<u16> = HashSet::new();
+        for &r in self.terr(x) {
+            for &n in &self.w.nb[r as usize] {
+                let o = self.g.owner[n as usize];
+                if o != x {
+                    v.insert(o);
+                }
+            }
+        }
+        let mut v: Vec<u16> = v.into_iter().collect();
+        v.sort();
+        v
+    }
+    fn truce(&self, a: u16, b: u16) -> bool {
+        let d = self.g.day;
+        self.g.truce.iter().any(|t| ((t[0] == a as i64 && t[1] == b as i64) || (t[0] == b as i64 && t[1] == a as i64)) && t[2] > d)
+    }
+
+    // ================= battles =================
+    // a division pushing into enemy land (on its own orders or in an offensive)
+    fn attacking(&self, i: usize) -> bool {
+        let d = &self.g.divs[i];
+        if (d.pf != 0 && !d.path.is_empty()) || d.tk.is_some() {
+            return true;
+        }
+        if d.hold || d.path.is_empty() {
+            return false;
+        }
+        let q = d.path[0];
+        let k = self.cell_at(q[0], q[1]);
+        self.w.reg[k] != 0 && self.ctrl_of(k) != d.o
+    }
+    pub fn combat_tick(&mut self) {
+        let n = self.g.divs.len();
+        let cs = 2.0f32;
+        let gx = (MW / cs) as i32;
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, d) in self.g.divs.iter().enumerate() {
+            let k = (((d.x.rem_euclid(MW)) / cs) as i32, (d.y / cs) as i32);
+            grid.entry(k).or_default().push(i);
+        }
+        let atk: Vec<bool> = (0..n).map(|i| self.attacking(i)).collect();
+        let tech: Vec<f32> = self.g.divs.iter().map(|d| self.g.nat[d.o as usize].tech as f32).collect();
+        let own: Vec<bool> = self
+            .g
+            .divs
+            .iter()
+            .map(|d| {
+                let k = self.cell_at(d.x, d.y);
+                self.w.reg[k] != 0 && self.ctrl_of(k) == d.o
+            })
+            .collect();
+        let pw: Vec<f32> = (0..n).map(|i| self.g.divs[i].str_ * tech[i] * (0.35 + 0.65 * self.g.divs[i].org)).collect();
+        // an entrenched division on its own land takes less from an attack
+        let def: Vec<f32> = (0..n).map(|i| if !atk[i] && own[i] { 0.6 } else { 1.0 }).collect();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut cnt = vec![0u32; n];
+        for i in 0..n {
+            let d = &self.g.divs[i];
+            let (ci, cj) = (((d.x.rem_euclid(MW)) / cs) as i32, (d.y / cs) as i32);
+            for dj in -1..=1 {
+                for di in -1..=1 {
+                    let key = ((ci + di).rem_euclid(gx), cj + dj);
+                    if let Some(v) = grid.get(&key) {
+                        for &j in v {
+                            if j <= i {
+                                continue;
+                            }
+                            let e = &self.g.divs[j];
+                            if e.o == d.o || !(atk[i] || atk[j]) {
+                                continue;
+                            }
+                            if wrap_d(d.x, d.y, e.x, e.y) > CONTACT || !self.at_war(d.o, e.o) {
+                                continue;
+                            }
+                            pairs.push((i, j));
+                            cnt[i] += 1;
+                            cnt[j] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let mut dm = vec![0f32; n];
+        let mut om = vec![0f32; n];
+        let mut eng = vec![0u8; n];
+        for &(i, j) in &pairs {
+            let (ai, aj) = (pw[i] / cnt[i] as f32, pw[j] / cnt[j] as f32);
+            dm[j] += ai * K_STR * def[j];
+            dm[i] += aj * K_STR * def[i];
+            om[j] += (ai / pw[j].max(1.0)).min(3.0) * K_ORG * def[j];
+            om[i] += (aj / pw[i].max(1.0)).min(3.0) * K_ORG * def[i];
+            // a broken division no longer holds anyone back
+            if self.g.divs[j].org >= ORG_BROKEN {
+                eng[i] = eng[i].saturating_add(1);
+            }
+            if self.g.divs[i].org >= ORG_BROKEN {
+                eng[j] = eng[j].saturating_add(1);
+            }
+        }
+        let mut dead: Vec<usize> = Vec::new();
+        for i in 0..n {
+            let o = self.g.divs[i].o;
+            let d = &mut self.g.divs[i];
+            if cnt[i] > 0 {
+                d.str_ -= dm[i];
+                d.org = (d.org - om[i]).max(0.0);
+                d.eng = eng[i];
+                // a broken attacker stops pushing
+                if atk[i] && d.org < ORG_BROKEN {
+                    d.eng = d.eng.max(1);
+                }
+                if d.str_ < STR_DEAD {
+                    dead.push(i);
+                }
+            } else {
+                d.eng = if atk[i] && d.org < ORG_BROKEN { 1 } else { 0 };
+                d.org = (d.org + 0.012).min(1.0);
+                // reinforcements from the reserve while resting on own land
+                if own[i] && d.str_ < 10000.0 {
+                    let a = &mut self.g.nat[o as usize].army;
+                    let add = (10000.0 - d.str_).min(70.0).min(a.max(0.0) as f32);
+                    d.str_ += add;
+                    *a -= add as f64;
+                }
+            }
+        }
+        if !dead.is_empty() {
+            let p = self.g.player;
+            let mut lost_p = 0;
+            let mut kill_p = 0;
+            for &i in &dead {
+                let d = &self.g.divs[i];
+                if d.o == p {
+                    lost_p += 1;
+                } else if self.at_war(p, d.o) {
+                    kill_p += 1;
+                }
+            }
+            if lost_p > 0 {
+                let s = format!("Разгромлено наших дивизий: {}", lost_p);
+                self.add_log(s.clone());
+                self.toast(s);
+            }
+            if kill_p > 0 {
+                let s = format!("Разгромлено дивизий противника: {}", kill_p);
+                self.add_log(s.clone());
+                self.toast(s);
+            }
+            self.ai.st[3] += dead.len() as u32;
+            self.remove_divs(dead);
+        }
+        // every few hours: divisions cut off on enemy-held cells (their post overrun) fall back to own land
+        if self.g.hour % 4 == 0 {
+            let ao0 = self.ao;
+            for i in 0..self.g.divs.len() {
+                if self.attacking(i) {
+                    continue;
+                }
+                let d = &self.g.divs[i];
+                if !d.path.is_empty() || d.pf != 0 {
+                    continue;
+                }
+                let o = d.o;
+                let (x, y) = (d.x, d.y);
+                let k = self.cell_at(x, y);
+                if self.w.reg[k] == 0 || self.ctrl_of(k) == o {
+                    continue;
+                }
+                self.ao = o;
+                if let Some(p) = self.snap_mine(x, y, 24) {
+                    self.route_own = true;
+                    let ok = self.order_div(i, p[0], p[1], p[2] as u32, true);
+                    self.route_own = false;
+                    if !ok && !self.order_div(i, p[0], p[1], p[2] as u32, true) {
+                        // no way back over land it may enter (e.g. the war is over): it is shipped home
+                        let ow = self.ctrl_of(k);
+                        if !self.at_war(o, ow) {
+                            let d = &mut self.g.divs[i];
+                            d.x = p[0];
+                            d.y = p[1];
+                            d.vx = 0.0;
+                            d.vy = 0.0;
+                            d.r = p[2] as u32;
+                        }
+                    }
+                    self.g.divs[i].cv = None;
+                }
+            }
+            self.ao = ao0;
+        }
+    }
+    // take divisions off the map (destroyed or disbanded): fronts and selection forget them
+    pub fn remove_divs(&mut self, mut idx: Vec<usize>) {
+        idx.sort();
+        idx.dedup();
+        let ids: HashSet<u32> = idx.iter().map(|&i| self.g.divs[i].id).collect();
+        for &i in &idx {
+            let o = self.g.divs[i].o;
+            *self.ai.lost_n.entry(o).or_insert(0) += 1;
+        }
+        for &i in idx.iter().rev() {
+            self.g.divs.remove(i);
+        }
+        for f in self.g.fronts.iter_mut() {
+            f.divs.retain(|id| !ids.contains(id));
+            f.atk.retain(|id| !ids.contains(id));
+            f.fol.retain(|id| !ids.contains(id));
+        }
+        self.sels.retain(|id| !ids.contains(id));
+        if self.sel_div.map(|id| ids.contains(&id)).unwrap_or(false) {
+            self.sel_div = None;
+        }
+        self.dirty_ui = true;
+    }
+    // an encirclement closed by `me`: enemy divisions standing inside it surrender
+    pub fn pocket_divs(&mut self, me: u16, cells: &[u32]) {
+        if self.g.divs.is_empty() || cells.is_empty() {
+            return;
+        }
+        let set: HashSet<u32> = cells.iter().copied().collect();
+        let mut caught: Vec<usize> = Vec::new();
+        for (i, d) in self.g.divs.iter().enumerate() {
+            if d.o == me || !self.at_war(me, d.o) {
+                continue;
+            }
+            let k = self.cell_at(d.x, d.y) as u32;
+            if set.contains(&k) {
+                caught.push(i);
+            }
+        }
+        if caught.is_empty() {
+            return;
+        }
+        let p = self.g.player;
+        let n = caught.len();
+        self.ai.st[4] += n as u32;
+        let mine = caught.iter().filter(|&&i| self.g.divs[i].o == p).count();
+        if me == p {
+            let s = format!("Котёл: окружено и взято в плен дивизий противника — {}", n);
+            self.add_log(s.clone());
+            self.toast(s);
+        } else if mine > 0 {
+            let s = format!("Наши дивизии попали в котёл и сдались: {} ({})", mine, self.nm(me));
+            self.add_log(s.clone());
+            self.toast(s);
+        }
+        self.remove_divs(caught);
+    }
+
+    // ================= armies of computer nations =================
+    fn ai_armies(&mut self) {
+        let p = self.g.player;
+        let h = self.g.hour;
+        let mut set: HashSet<u16> = HashSet::new();
+        for w in &self.g.ai_war {
+            set.insert(w[0]);
+            set.insert(w[1]);
+        }
+        for &x in &self.g.war {
+            set.insert(x);
+        }
+        for pr in &self.g.prep {
+            set.insert(pr[0] as u16);
+            set.insert(pr[1] as u16);
+        }
+        for d in &self.g.divs {
+            set.insert(d.o);
+        }
+        set.remove(&p);
+        let mut v: Vec<u16> = set.into_iter().collect();
+        v.sort();
+        for o in v {
+            // every nation thinks once per 8 hours, spread over the hours
+            if (h + o as i64) % 8 != 0 {
+                continue;
+            }
+            if self.terr(o).is_empty() {
+                let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == o).collect();
+                if !idx.is_empty() {
+                    self.remove_divs(idx);
+                }
+                continue;
+            }
+            self.ai_army(o);
+        }
+        self.ao = p;
+    }
+    // enemies a nation fights or is about to attack (with whether the war is on)
+    fn foes(&self, o: u16) -> Vec<(u16, bool)> {
+        let mut v: Vec<(u16, bool)> = self.wars_of(o).into_iter().map(|x| (x, true)).collect();
+        for pr in &self.g.prep {
+            if pr[0] as u16 == o && !v.iter().any(|x| x.0 == pr[1] as u16) {
+                v.push((pr[1] as u16, false));
+            }
+            // the target sees the troops massing and mans its border too
+            if pr[1] as u16 == o && !v.iter().any(|x| x.0 == pr[0] as u16) {
+                v.push((pr[0] as u16, false));
+            }
+        }
+        v
+    }
+    fn ai_army(&mut self, o: u16) {
+        self.ao = o;
+        let foes = self.foes(o);
+        if foes.is_empty() {
+            self.ai_demob(o);
+            return;
+        }
+        // 1) fronts: the border with every enemy, cut into sectors (several fronts on a long border)
+        let mut sect: Vec<(u16, bool, f32)> = Vec::new();
+        for &(t, live) in &foes {
+            let g = match self.front_geom(t) {
+                Some(g) => g,
+                None => {
+                    // no common border left: fronts against it are pointless
+                    let dead: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t) && !self.g.fronts[fi].exec).collect();
+                    for fi in dead.into_iter().rev() {
+                        self.drop_front_quiet(fi);
+                    }
+                    continue;
+                }
+            };
+            let len = flen(&g.0);
+            if len < 0.5 {
+                continue;
+            }
+            self.ensure_sectors(o, t, &g.0, len);
+            sect.push((t, live, len));
+        }
+        if sect.is_empty() {
+            return;
+        }
+        // 2) how many divisions: enough to man the borders, scaled by the enemy's strength, within the reserve
+        let total: f32 = sect.iter().map(|s| s.2).sum();
+        // enough to man every border, and more than the enemy brings (as far as the reserve allows)
+        let en: usize = self.g.divs.iter().filter(|d| sect.iter().any(|s| s.0 == d.o)).count();
+        let need = ((total / 1.1 + 2.0) as usize).max((en as f32 * 1.3) as usize + 2);
+        let have = self.g.divs.iter().filter(|d| d.o == o).count();
+        let pool = (self.g.nat[o as usize].army / 10000.0 * 0.85).max(0.0) as usize;
+        let target = need.min(have + pool).min(MAX_DIVS);
+        let mut made = 0;
+        while have + made < target && made < DIVS_PER_PASS {
+            let c = self.div_cost_of(o);
+            let n = &self.g.nat[o as usize];
+            if n.money < c || n.army < 15000.0 {
+                break;
+            }
+            if !self.spawn_div(o) {
+                break;
+            }
+            made += 1;
+        }
+        // 3) divisions without a front go where the line is thinnest
+        self.assign_free(o);
+        // 4) offensives
+        self.watch_ops(o);
+        for &(t, live, _) in &sect {
+            if live {
+                self.plan_offensives(o, t);
+            }
+        }
+    }
+    fn drop_front_quiet(&mut self, fi: usize) {
+        let f = self.g.fronts.remove(fi);
+        self.cover.remove(&f.id);
+        self.fseg.remove(&f.id);
+        self.parea.remove(&f.id);
+        self.ai.ops.remove(&f.id);
+        let ids: HashSet<u32> = f.divs.iter().copied().collect();
+        for d in self.g.divs.iter_mut() {
+            if ids.contains(&d.id) {
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+                d.role = 0;
+            }
+        }
+    }
+    // keep k fronts against t, each holding one stretch of the border
+    fn ensure_sectors(&mut self, o: u16, t: u16, pts: &[[f32; 2]], len: f32) {
+        let k = ((len / 16.0).round() as usize).clamp(1, 4);
+        let mut fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t)).collect();
+        let busy = fr.iter().any(|&fi| self.g.fronts[fi].exec || self.g.fronts[fi].plan.is_some());
+        let last = self.ai.split_h.get(&(o, t)).copied().unwrap_or(-99999);
+        if fr.len() == k && (busy || self.g.hour - last < 24 * 12) {
+            return;
+        }
+        if busy && !fr.is_empty() {
+            return;
+        }
+        self.ai.split_h.insert((o, t), self.g.hour);
+        // sector ends at equal distances along the border
+        let c = pl_len(pts, 3.0);
+        let ends: Vec<[f32; 2]> = (0..=k).map(|i| pl_at(pts, &c, i as f32 / k as f32)).collect();
+        while fr.len() > k {
+            let fi = fr.pop().unwrap();
+            let ids = self.g.fronts[fi].divs.clone();
+            self.drop_front_quiet(fi);
+            fr = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t)).collect();
+            if let Some(&f0) = fr.first() {
+                self.g.fronts[f0].divs.extend(ids);
+                self.g.fronts[f0].cv_s = 0;
+            }
+        }
+        while fr.len() < k {
+            self.make_front_ds(Vec::new(), pts.to_vec(), Some(t), None);
+            fr.push(self.g.fronts.len() - 1);
+        }
+        for (i, &fi) in fr.iter().enumerate() {
+            self.g.fronts[fi].ends = if k == 1 { None } else { Some([ends[i], ends[i + 1]]) };
+            self.g.fronts[fi].cv_s = 0;
+            self.g.fronts[fi].v = 0;
+            let ds = self.plan_divs(&self.g.fronts[fi]);
+            for d in ds {
+                self.g.divs[d].cv = None;
+            }
+            self.front_upd(fi);
+        }
+    }
+    // a new division of o in its own land behind the front that needs it most
+    fn spawn_div(&mut self, o: u16) -> bool {
+        let mut best: Option<(usize, f32)> = None;
+        for fi in 0..self.g.fronts.len() {
+            let f = &self.g.fronts[fi];
+            if f.o != o || f.t.is_none() || f.line.is_empty() {
+                continue;
+            }
+            let s = flen(&f.line).max(1.0) / (f.divs.len() as f32 + 1.0);
+            if best.map(|b| s > b.1).unwrap_or(true) {
+                best = Some((fi, s));
+            }
+        }
+        let fi = match best {
+            Some(b) => b.0,
+            None => return false,
+        };
+        let l = self.g.fronts[fi].line.clone();
+        let c = pl_len(&l, 3.0);
+        let u = self.rand() as f32;
+        let q = pl_at(&l, &c, u);
+        let p = match self.back_post(q, 4.0).or_else(|| self.snap_mine(q[0], q[1], 30)) {
+            Some(p) => p,
+            None => return false,
+        };
+        let i = self.new_div_for(o, p[2] as u32, Some(p[0]), Some(p[1]), false);
+        let id = self.g.divs[i].id;
+        self.g.fronts[fi].divs.push(id);
+        true
+    }
+    fn assign_free(&mut self, o: u16) {
+        let infront: HashSet<u32> = self.g.fronts.iter().filter(|f| f.o == o).flat_map(|f| f.divs.iter().copied()).collect();
+        let free: Vec<u32> = self.g.divs.iter().filter(|d| d.o == o && !infront.contains(&d.id) && d.path.is_empty()).map(|d| d.id).collect();
+        for id in free {
+            let mut best: Option<(usize, f32)> = None;
+            for fi in 0..self.g.fronts.len() {
+                let f = &self.g.fronts[fi];
+                if f.o != o || f.t.is_none() {
+                    continue;
+                }
+                let s = flen(&f.line).max(1.0) / (f.divs.len() as f32 + 1.0);
+                if best.map(|b| s > b.1).unwrap_or(true) {
+                    best = Some((fi, s));
+                }
+            }
+            if let Some((fi, _)) = best {
+                self.g.fronts[fi].divs.push(id);
+            }
+        }
+    }
+    // peace: the army goes home a few divisions at a time (back into the reserve)
+    fn ai_demob(&mut self, o: u16) {
+        let fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o).collect();
+        for fi in fr.into_iter().rev() {
+            self.drop_front_quiet(fi);
+        }
+        let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == o).take(3).collect();
+        if idx.is_empty() {
+            return;
+        }
+        let back: f64 = idx.iter().map(|&i| self.g.divs[i].str_ as f64).sum();
+        self.g.nat[o as usize].army += back;
+        let n = idx.len() as u32;
+        self.remove_divs(idx);
+        if let Some(l) = self.ai.lost_n.get_mut(&o) {
+            *l = l.saturating_sub(n);
+        }
+    }
+    // power of the enemy's divisions within r map units of a point
+    fn enemy_near(&self, o: u16, q: [f32; 2], r: f32) -> (f32, usize) {
+        let mut s = 0.0;
+        let mut n = 0;
+        for d in &self.g.divs {
+            if d.o != o && self.at_war(o, d.o) && wrap_d(d.x, d.y, q[0], q[1]) < r {
+                s += d.str_ * (0.35 + 0.65 * d.org) * self.g.nat[d.o as usize].tech as f32;
+                n += 1;
+            }
+        }
+        (s, n)
+    }
+    // direction from our land into t's land at a border point (unit vector, map units)
+    fn into_dir(&self, me: u16, t: u16, q: [f32; 2]) -> Option<[f32; 2]> {
+        let k0 = self.cell_at(q[0], q[1]);
+        let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+        let (mut vx, mut vy) = (0f32, 0f32);
+        let r = 10i64;
+        for dj in (-r..=r).step_by(2) {
+            for di in (-r..=r).step_by(2) {
+                let j = cj + dj;
+                if j < 0 || j >= GH as i64 || di * di + dj * dj > r * r || (di == 0 && dj == 0) {
+                    continue;
+                }
+                let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                if self.w.reg[k] == 0 {
+                    continue;
+                }
+                let c = self.ctrl_of(k);
+                let w = if c == t { 1.0 } else if c == me { -1.0 } else { 0.0 };
+                let l = ((di * di + dj * dj) as f32).sqrt();
+                vx += w * di as f32 / l;
+                vy += w * dj as f32 / l;
+            }
+        }
+        let l = vx.hypot(vy);
+        if l < 1.0 {
+            // fall back to the heart of the enemy (its biggest region)
+            let r = self.terr(t).iter().copied().max_by_key(|&r| self.w.rc[r as usize])?;
+            let lp = self.w.lp(r as usize);
+            let (dx, dy) = (lp[0] - q[0], lp[1] - q[1]);
+            let l = dx.hypot(dy).max(1e-3);
+            return Some([dx / l, dy / l]);
+        }
+        Some([vx / l, vy / l])
+    }
+    // the arrow is cut back until it ends on enemy land we are at war with
+    fn clip_arrow(&self, me: u16, mut p: Vec<[f32; 2]>) -> Option<Vec<[f32; 2]>> {
+        while p.len() >= 3 {
+            let e = *p.last().unwrap();
+            let k = self.cell_at(e[0], e[1]);
+            if self.w.reg[k] != 0 {
+                let c = self.ctrl_of(k);
+                if c != me && self.at_war(me, c) && !self.is_buf(k) {
+                    return Some(p);
+                }
+            }
+            p.pop();
+        }
+        None
+    }
+    fn front_str(&self, fi: usize) -> (f32, usize) {
+        let ds = self.plan_divs(&self.g.fronts[fi]);
+        let s: f32 = ds.iter().map(|&d| self.g.divs[d].str_ * (0.35 + 0.65 * self.g.divs[d].org)).sum();
+        (s * self.g.nat[self.g.fronts[fi].o as usize].tech as f32, ds.len())
+    }
+    fn front_mid(&self, fi: usize, t: f32) -> Option<[f32; 2]> {
+        let l = &self.g.fronts[fi].line;
+        if l.len() < 2 {
+            return l.first().copied();
+        }
+        let c = pl_len(l, 3.0);
+        Some(pl_at(l, &c, t))
+    }
+    fn plan_offensives(&mut self, o: u16, t: u16) {
+        let h = self.g.hour;
+        let fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t)).collect();
+        let a = self.aggr(o) as f32;
+        let ready = |s: &Sim, fi: usize| -> bool {
+            let f = &s.g.fronts[fi];
+            !f.exec && f.plan.is_none() && f.line.len() >= 2 && s.ai.cool.get(&f.id).map(|&c| h >= c).unwrap_or(true)
+        };
+        // superiority of each sector against the enemy divisions in front of it
+        let mut sup: Vec<(usize, f32, usize)> = Vec::new();
+        for &fi in &fr {
+            if !ready(self, fi) {
+                continue;
+            }
+            let (ms, mn) = self.front_str(fi);
+            if mn < 3 {
+                continue;
+            }
+            let l = self.g.fronts[fi].line.clone();
+            let mut es = 0.0;
+            let mut seen: HashSet<u32> = HashSet::new();
+            for q in l.iter().step_by(4) {
+                for d in &self.g.divs {
+                    if d.o != o && self.at_war(o, d.o) && !seen.contains(&d.id) && wrap_d(d.x, d.y, q[0], q[1]) < 6.0 {
+                        seen.insert(d.id);
+                        es += d.str_ * (0.35 + 0.65 * d.org) * self.g.nat[d.o as usize].tech as f32;
+                    }
+                }
+            }
+            let ratio = ms / es.max(1.0);
+            sup.push((fi, ratio, seen.len()));
+        }
+        let need = 1.6 - 0.45 * a;
+        let mut used: HashSet<usize> = HashSet::new();
+        // pincers: two neighbouring sectors both strong enough close in behind the enemy where they meet
+        for w in 0..sup.len() {
+            for v in w + 1..sup.len() {
+                let (fa, ra, _) = sup[w];
+                let (fb, rb, _) = sup[v];
+                if used.contains(&fa) || used.contains(&fb) || ra < need || rb < need {
+                    continue;
+                }
+                let (ea, eb) = match (self.g.fronts[fa].ends, self.g.fronts[fb].ends) {
+                    (Some(x), Some(y)) => (x, y),
+                    _ => continue,
+                };
+                // the shared corner of the two sectors
+                let mut j = None;
+                for p in ea {
+                    for q in eb {
+                        if wrap_d(p[0], p[1], q[0], q[1]) < 2.0 {
+                            j = Some([(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]);
+                        }
+                    }
+                }
+                let j = match j {
+                    Some(j) => j,
+                    None => continue,
+                };
+                let (_, en) = self.enemy_near(o, j, 14.0);
+                if en < 2 || self.rand() > 0.75 {
+                    continue;
+                }
+                if self.pincer(o, t, fa, fb, j) {
+                    used.insert(fa);
+                    used.insert(fb);
+                }
+            }
+        }
+        // single thrusts at the weakest spot of a sector
+        for &(fi, ratio, en) in &sup {
+            if used.contains(&fi) {
+                continue;
+            }
+            let go = ratio >= need || (en == 0 && ratio > 0.0);
+            if !go || self.rand() as f32 > 0.35 + 0.5 * a {
+                continue;
+            }
+            if self.thrust(o, t, fi) {
+                used.insert(fi);
+            }
+        }
+    }
+    fn start_op(&mut self, fi: usize, plan: Vec<[f32; 2]>) -> bool {
+        self.g.fronts[fi].plan = Some(plan);
+        self.g.fronts[fi].exec = false;
+        self.g.fronts[fi].atk.clear();
+        self.g.fronts[fi].fol.clear();
+        if !self.exec_front(fi) {
+            self.g.fronts[fi].plan = None;
+            let id = self.g.fronts[fi].id;
+            self.ai.cool.insert(id, self.g.hour + 24);
+            return false;
+        }
+        let id = self.g.fronts[fi].id;
+        let s: f32 = self.atk_divs(&self.g.fronts[fi]).iter().map(|&d| self.g.divs[d].str_).sum();
+        self.ai.ops.insert(id, (self.g.hour, s));
+        self.ai.st[0] += 1;
+        true
+    }
+    fn thrust(&mut self, o: u16, t: u16, fi: usize) -> bool {
+        let len = flen(&self.g.fronts[fi].line);
+        // the weakest of a few points along the sector
+        let mut best: Option<([f32; 2], f32)> = None;
+        for i in 0..5 {
+            let u = 0.15 + 0.7 * i as f32 / 4.0;
+            if let Some(q) = self.front_mid(fi, u) {
+                let (s, _) = self.enemy_near(o, q, 5.0);
+                let s = s + self.rand() as f32 * 500.0;
+                if best.map(|b| s < b.1).unwrap_or(true) {
+                    best = Some((q, s));
+                }
+            }
+        }
+        let q = match best {
+            Some(b) => b.0,
+            None => return false,
+        };
+        let d = match self.into_dir(o, t, q) {
+            Some(d) => d,
+            None => return false,
+        };
+        let depth = (len * 0.45).clamp(6.0, 22.0) * (0.8 + 0.4 * self.rand() as f32);
+        let side = (self.rand() as f32 - 0.5) * 0.7 * depth;
+        let a = [q[0] - d[0] * 0.4, q[1] - d[1] * 0.4];
+        let b = [q[0] + d[0] * depth + -d[1] * side * 0.4, q[1] + d[1] * depth + d[0] * side * 0.4];
+        let c = [q[0] + d[0] * depth * 0.5 + -d[1] * side, q[1] + d[1] * depth * 0.5 + d[0] * side];
+        let p = match self.clip_arrow(o, bez(a, c, b, 10)) {
+            Some(p) => p,
+            None => return false,
+        };
+        self.start_op(fi, p)
+    }
+    fn pincer(&mut self, o: u16, t: u16, fa: usize, fb: usize, j: [f32; 2]) -> bool {
+        let d = match self.into_dir(o, t, j) {
+            Some(d) => d,
+            None => return false,
+        };
+        let (ca, cb) = match (self.front_mid(fa, 0.5), self.front_mid(fb, 0.5)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return false,
+        };
+        let w = wrap_d(ca[0], ca[1], cb[0], cb[1]);
+        let depth = (w * 0.45).clamp(5.0, 20.0);
+        let tgt = [j[0] + d[0] * depth, j[1] + d[1] * depth];
+        let arm = |s: [f32; 2]| -> Vec<[f32; 2]> {
+            let m = [(s[0] + tgt[0]) / 2.0 + d[0] * depth * 0.35, (s[1] + tgt[1]) / 2.0 + d[1] * depth * 0.35];
+            bez(s, m, tgt, 10)
+        };
+        let (pa, pb) = match (self.clip_arrow(o, arm(ca)), self.clip_arrow(o, arm(cb))) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return false,
+        };
+        let ok_a = self.start_op(fa, pa);
+        let ok_b = self.start_op(fb, pb);
+        if ok_a && ok_b {
+            self.ai.st[1] += 1;
+        }
+        ok_a || ok_b
+    }
+    // offensives that bleed out or stall are called off (the attack group goes back to holding the line)
+    fn watch_ops(&mut self, o: u16) {
+        let h = self.g.hour;
+        for fi in 0..self.g.fronts.len() {
+            let f = &self.g.fronts[fi];
+            if f.o != o {
+                continue;
+            }
+            let id = f.id;
+            if !f.exec {
+                if self.ai.ops.remove(&id).is_some() {
+                    // the offensive reached its goal: the troops rest a few days
+                    self.ai.cool.insert(id, h + 24 * 3);
+                }
+                continue;
+            }
+            let (h0, s0) = match self.ai.ops.get(&id) {
+                Some(&x) => x,
+                None => {
+                    let s: f32 = self.atk_divs(f).iter().map(|&d| self.g.divs[d].str_).sum();
+                    self.ai.ops.insert(id, (h, s));
+                    continue;
+                }
+            };
+            let ad = self.atk_divs(f);
+            let s: f32 = ad.iter().map(|&d| self.g.divs[d].str_).sum();
+            let org = if ad.is_empty() { 0.0 } else { ad.iter().map(|&d| self.g.divs[d].org).sum::<f32>() / ad.len() as f32 };
+            let bled = s < s0 * 0.55;
+            let broken = org < 0.3 && h - h0 > 36;
+            let long = h - h0 > 24 * 28;
+            if ad.is_empty() || bled || broken || long {
+                self.cancel_plan(fi);
+                self.ai.st[2] += 1;
+                self.ai.ops.remove(&id);
+                self.ai.cool.insert(id, h + 24 * if bled || broken { 6 } else { 2 });
+            }
+        }
+    }
+
+    // ================= war declarations =================
+    fn ai_diplomacy(&mut self) {
+        let p = self.g.player;
+        let day = self.g.day;
+        self.g.truce.retain(|t| t[2] > day);
+        // troops massed: the war begins (if the attacker is still strong enough)
+        let due: Vec<[i64; 3]> = self.g.prep.iter().filter(|x| x[2] <= day).cloned().collect();
+        self.g.prep.retain(|x| x[2] > day);
+        for pr in due {
+            let (o, n) = (pr[0] as u16, pr[1] as u16);
+            if self.terr(o).is_empty() || self.terr(n).is_empty() || self.at_war(o, n) {
+                continue;
+            }
+            let need = if n == p { WAR_RATIO_PLAYER } else { WAR_RATIO } * 0.8;
+            if self.bloc_mil(o) >= self.bloc_mil(n) * need && self.wars_of(o).is_empty() {
+                self.declare_ai_war(o, n);
+            } else if n == p {
+                let s = format!("{} отводит войска от границы.", self.nm(o));
+                self.add_log(s);
+            }
+        }
+        if day < 30 {
+            return;
+        }
+        let ns = self.nations();
+        let live = self.g.ai_war.len() + self.g.war.iter().filter(|x| !self.g.war_me.contains(x)).count();
+        let maxw = 3 + ns.len() / 70;
+        if live + self.g.prep.len() >= maxw {
+            return;
+        }
+        for _ in 0..4 {
+            if ns.is_empty() {
+                break;
+            }
+            let o = ns[((self.rand() * ns.len() as f64) as usize).min(ns.len() - 1)];
+            if o == p || self.g.pup.contains_key(&o) || !self.wars_of(o).is_empty() || self.g.prep.iter().any(|x| x[0] == o as i64 || x[1] == o as i64) {
+                continue;
+            }
+            let a = self.aggr(o);
+            let n = &self.g.nat[o as usize];
+            if n.stab < 35.0 || n.money <= 0.0 || self.rand() > 0.01 + 0.035 * a {
+                continue;
+            }
+            let mo = self.bloc_mil(o);
+            let mut best: Option<(u16, f64)> = None;
+            for t in self.neighbours(o) {
+                if self.truce(o, t) || self.g.pup.contains_key(&t) || self.is_pup_of(o, t) || self.terr(t).is_empty() {
+                    continue;
+                }
+                // microstates and tiny enclaves are left alone
+                let cells: u64 = self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
+                if cells < 25 {
+                    continue;
+                }
+                if self.g.pup.values().any(|&ov| ov == o) && self.is_pup_of(t, o) {
+                    continue;
+                }
+                if t == p {
+                    // the player: only a much stronger, hostile neighbour, not in the first months, not piling on
+                    let rel = self.g.rel.get(&o).copied().unwrap_or(0.0);
+                    if day < 120 || self.g.war.len() >= 2 || (rel > -25.0 && a < 0.7) || self.g.allies.contains(&o) {
+                        continue;
+                    }
+                }
+                let mt = self.bloc_mil(t);
+                let need = if t == p { WAR_RATIO_PLAYER } else { WAR_RATIO };
+                // never against someone stronger; only with a clear edge
+                if mt <= 0.0 || mo < mt * need {
+                    continue;
+                }
+                // a nation already fighting someone else is a tempting but not a sure target
+                let busy = if self.wars_of(t).is_empty() { 1.0 } else { 1.3 };
+                let rel = if t == p { self.g.rel.get(&o).copied().unwrap_or(0.0) } else { 0.0 };
+                let sc = (mo / mt).min(4.0) * busy * (1.0 + (-rel).max(0.0) / 100.0) * (0.6 + self.rand());
+                if best.map(|b| sc > b.1).unwrap_or(true) {
+                    best = Some((t, sc));
+                }
+            }
+            if let Some((t, _)) = best {
+                let d = day + 8 + (self.rand() * 10.0) as i64;
+                self.g.prep.push([o as i64, t as i64, d]);
+                if t == p {
+                    let s = format!("Разведка: {} стягивает войска к нашей границе!", self.nm(o));
+                    self.add_log(s.clone());
+                    self.toast(s);
+                } else {
+                    let s = format!("{} стягивает войска к границе: {}.", self.nm(o), self.nm(t));
+                    self.add_log(s);
+                }
+                break;
+            }
+        }
+    }
+    pub fn declare_ai_war(&mut self, o: u16, n: u16) {
+        let p = self.g.player;
+        // demilitarised zones between them stop existing
+        let mut broke = false;
+        for i in 0..self.ctl.len() {
+            let z = self.ctl[i];
+            if z == 0 {
+                continue;
+            }
+            let zz = &self.g.zones[z as usize - 1];
+            if zz.k == 'b' && ((zz.o == o && (zz.m == n as i64 || zz.m < 0)) || (zz.o == n && (zz.m == o as i64 || zz.m < 0))) {
+                self.set_cell(i, 0);
+                broke = true;
+            }
+        }
+        if broke {
+            self.zone_full = true;
+        }
+        if n == p {
+            if !self.g.war.contains(&o) {
+                self.g.war.push(o);
+            }
+            self.g.war_t.insert(o, self.g.day);
+            self.g.rel.insert(o, -100.0);
+            self.g.allies.retain(|&a| a != o);
+            let s = format!("{} объявляет вам войну!", self.nm(o));
+            self.add_log(s.clone());
+            self.toast(s);
+        } else {
+            self.g.ai_war.push([o, n]);
+            self.g.aw_t.insert(pk(o, n), self.g.day);
+            let s = format!("{} объявляет войну: {}.", self.nm(o), self.nm(n));
+            self.add_log(s.clone());
+            self.toast(s);
+        }
+        self.own_ver += 1;
+        self.dirty_ui = true;
+    }
+
+    // ================= peace =================
+    fn ai_peace(&mut self) {
+        let p = self.g.player;
+        let day = self.g.day;
+        let wars = self.g.ai_war.clone();
+        for w in wars {
+            let (a, b) = (w[0], w[1]);
+            if !self.g.ai_war.contains(&w) || self.terr(a).is_empty() || self.terr(b).is_empty() {
+                continue;
+            }
+            if self.held_frac(b) < CAPIT_SHARE {
+                self.sign_peace(a, b, true);
+                continue;
+            }
+            if self.held_frac(a) < CAPIT_SHARE {
+                self.sign_peace(b, a, true);
+                continue;
+            }
+            let key = pk(a, b);
+            let start = *self.g.aw_t.entry(key).or_insert(day);
+            let dur = day - start;
+            let sc = self.occ_share(a, b) - self.occ_share(b, a);
+            let e = self.ai.ws.entry(key).or_insert((sc, day));
+            if (sc - e.0).abs() > 0.02 {
+                *e = (sc, day);
+            }
+            let stall = day - e.1;
+            if dur < 40 {
+                continue;
+            }
+            let (win, los) = if sc >= 0.0 { (a, b) } else { (b, a) };
+            let m = sc.abs();
+            let goal = 0.18 + 0.25 * self.aggr(win);
+            let exhausted = self.mil(los) < self.mil(win) * 0.25 && m > 0.04;
+            if (m >= goal && self.rand() < 0.25) || exhausted || (stall > 75 && dur > 120 && self.rand() < 0.3) {
+                self.sign_peace(win, los, false);
+            }
+        }
+        // wars with the player: the player capitulates, or a beaten enemy asks for peace
+        for x in self.g.war.clone() {
+            if self.terr(x).is_empty() {
+                continue;
+            }
+            if self.held_frac(p) < CAPIT_SHARE {
+                self.sign_peace(x, p, true);
+                continue;
+            }
+            let lost = self.occ_share(p, x);
+            if lost > 0.25 && self.mil(x) < self.mil(p) * 0.7 && !self.ai.asked.contains(&x) && !self.g.capit.contains(&x) {
+                self.ai.asked.insert(x);
+                let s = format!("{} просит мира — откройте мирную конференцию.", self.nm(x));
+                self.add_log(s.clone());
+                self.toast(s);
+            }
+        }
+    }
+    // whether x accepts the player's terms (share of its land demanded, puppet, reparation step 0..10)
+    pub fn ai_accepts(&self, x: u16, demand_cells: usize, puppet: bool, rep_step: i64) -> bool {
+        if self.g.capit.contains(&x) {
+            return true;
+        }
+        let p = self.g.player;
+        let tot: u64 = self.terr(x).iter().map(|&r| self.w.rc[r as usize] as u64).sum::<u64>().max(1);
+        let score = self.occ_share(p, x) - self.occ_share(x, p) + 0.15 * ((self.mil(p) - self.mil(x)) / (self.mil(p) + self.mil(x)).max(1.0));
+        let demand = demand_cells as f64 / tot as f64 + if puppet { 0.25 } else { 0.0 } + rep_step as f64 * 0.015;
+        demand <= score.max(0.0) + 0.03 || (demand == 0.0 && score > -0.05)
+    }
+    // treaty dictated by the winner `w` to the loser `l` (computer nations, or the player beaten by one)
+    pub fn sign_peace(&mut self, w: u16, l: u16, total: bool) {
+        let p = self.g.player;
+        let ao0 = self.ao;
+        // occupied cells of w in each region of l
+        let mut per: HashMap<u32, Vec<u32>> = HashMap::new();
+        for i in 0..self.ctl.len() {
+            let z = self.ctl[i];
+            if z == 0 {
+                continue;
+            }
+            let zz = &self.g.zones[z as usize - 1];
+            if zz.k == 'o' && zz.o == w && self.g.owner[zz.r as usize] == l {
+                per.entry(zz.r).or_default().push(i as u32);
+            }
+        }
+        for (&r, &o) in &self.g.socc {
+            if o == w && self.g.owner[r as usize] == l {
+                per.entry(r).or_default();
+            }
+        }
+        // whole provinces where most of the land is held (the border then follows the province), the front
+        // line itself inside big provinces held in part, nothing where only a raid passed
+        let mut whole: HashSet<u32> = HashSet::new();
+        let mut part: HashSet<u32> = HashSet::new();
+        for (&r, cells) in &per {
+            let rc = self.w.rc[r as usize].max(1) as f64;
+            let sh = if self.g.socc.get(&r) == Some(&w) { 1.0 } else { cells.len() as f64 / rc };
+            if sh >= 0.5 {
+                whole.insert(r);
+            } else if sh >= 0.15 && rc >= 40.0 {
+                part.insert(r);
+            }
+        }
+        // only land connected to the winner's own: no islands of conquest deep in the enemy
+        let mut keep: HashSet<u32> = HashSet::new();
+        let mut q: Vec<u32> = Vec::new();
+        for &r in whole.iter().chain(part.iter()) {
+            if self.w.nb[r as usize].iter().any(|&n| self.g.owner[n as usize] == w) {
+                keep.insert(r);
+                q.push(r);
+            }
+        }
+        while let Some(r) = q.pop() {
+            for &n in &self.w.nb[r as usize] {
+                if (whole.contains(&n) || part.contains(&n)) && keep.insert(n) {
+                    q.push(n);
+                }
+            }
+        }
+        whole.retain(|r| keep.contains(r));
+        part.retain(|r| keep.contains(r) && !whole.contains(r));
+        // a crushed small nation is swallowed whole
+        let remain: Vec<u32> = self.terr(l).iter().copied().filter(|r| !whole.contains(r)).collect();
+        let annex_all = total && l != p && (remain.len() <= 2 || self.income(l) < self.income(w) * 0.05) && self.rand() < 0.25 + 0.4 * self.aggr(w);
+        if annex_all {
+            whole.extend(remain.iter().copied());
+            part.clear();
+        }
+        let mut whole_v: Vec<u32> = whole.iter().copied().collect();
+        whole_v.sort();
+        for &r in &whole_v {
+            self.g.owner[r as usize] = w;
+            self.occ_clear_region(r);
+        }
+        let mut part_v: Vec<u32> = part.iter().copied().collect();
+        part_v.sort();
+        self.ao = w;
+        for &r in &part_v {
+            let cells = per.get(&r).cloned().unwrap_or_default();
+            self.annex_part(w, r, &cells);
+        }
+        // the rest of the occupation between the two ends: each side's land goes back to it
+        for i in 0..self.ctl.len() {
+            let z = self.ctl[i];
+            if z == 0 {
+                continue;
+            }
+            let zz = &self.g.zones[z as usize - 1];
+            let own = self.g.owner[zz.r as usize];
+            if zz.k == 'o' && ((zz.o == w && own == l) || (zz.o == l && own == w)) {
+                self.set_cell(i, 0);
+            }
+        }
+        let sl: Vec<u32> = self.g.socc.iter().filter(|(&r, &o)| (o == w && self.g.owner[r as usize] == l) || (o == l && self.g.owner[r as usize] == w)).map(|(&r, _)| r).collect();
+        for r in sl {
+            if self.g.socc.get(&r) == Some(&w) && self.sliver_surrounded(w, r) {
+                self.g.owner[r as usize] = w;
+                self.occ_clear_region(r);
+            }
+            self.g.socc.remove(&r);
+        }
+        self.recalc();
+        let gone = self.terr(l).is_empty();
+        let mut extra: Vec<String> = Vec::new();
+        // a demilitarised strip on the loser's side of the new border (more likely after a stalemate)
+        if !gone && self.rand() < if total { 0.25 } else { 0.4 } {
+            if self.buffer_strip(w, l) > 0 {
+                extra.push("демилитаризованная зона".into());
+            }
+        }
+        if !gone && total && l != p && !annex_all && !self.g.pup.contains_key(&w) && self.rand() < 0.6 {
+            self.g.pup.insert(l, w);
+            self.g.ai_war.retain(|x| x[0] != l && x[1] != l || x.contains(&w));
+            if w == p && !self.g.allies.contains(&l) {
+                self.g.allies.push(l);
+            }
+            extra.push(format!("{} — марионетка", self.nm(l)));
+        }
+        if !gone {
+            // what the loser can pay, never more than a fair part of what the winner earns itself
+            let m = (self.rep_cap(l) * if total { 0.6 } else { 0.3 }).min(self.gross_daily(w) * 30.0 * 0.25);
+            if m >= 1.0 && (total || (part_v.len() + whole_v.len() > 0 && self.rand() < 0.5)) {
+                let n = if total { 18 } else { 10 };
+                self.g.reps.push(Rep { from: l, to: w, m, n });
+                extra.push(format!("репарации ${}/мес на {} мес.", fmt(m), n));
+            }
+        }
+        // the war ends
+        self.g.ai_war.retain(|x| !(x.contains(&w) && x.contains(&l)));
+        self.g.aw_t.remove(&pk(w, l));
+        self.ai.ws.remove(&pk(w, l));
+        if w == p || l == p {
+            let x = if w == p { l } else { w };
+            self.g.war.retain(|&y| y != x);
+            self.g.war_me.retain(|&y| y != x);
+            self.g.war_t.remove(&x);
+            self.g.capit.retain(|&y| y != x);
+            self.ai.asked.remove(&x);
+            self.g.rel.insert(x, -30.0);
+        }
+        self.g.truce.push([w as i64, l as i64, self.g.day + TRUCE_DAYS]);
+        self.ao = w;
+        self.drop_dead_fronts(l);
+        self.ao = l;
+        self.drop_dead_fronts(w);
+        // divisions left on the other side's land go home
+        for di in 0..self.g.divs.len() {
+            let o = self.g.divs[di].o;
+            if o != w && o != l {
+                continue;
+            }
+            self.ao = o;
+            let k = self.cell_at(self.g.divs[di].x, self.g.divs[di].y);
+            if self.w.reg[k] != 0 && self.ctrl_of(k) == o {
+                continue;
+            }
+            let (dx, dy) = (self.g.divs[di].x, self.g.divs[di].y);
+            let to = self.snap_mine(dx, dy, 40).or_else(|| {
+                let r = self.terr(o).iter().copied().min_by(|&a, &b| {
+                    let (la, lb) = (self.w.lp(a as usize), self.w.lp(b as usize));
+                    ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
+                })?;
+                let lp = self.w.lp(r as usize);
+                Some([lp[0], lp[1], r as f32])
+            });
+            if let Some(t) = to {
+                let d = &mut self.g.divs[di];
+                d.x = t[0];
+                d.y = t[1];
+                d.vx = 0.0;
+                d.vy = 0.0;
+                d.r = t[2] as u32;
+                d.path.clear();
+                d.cv = None;
+            }
+        }
+        self.ao = ao0;
+        if gone {
+            let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == l).collect();
+            self.remove_divs(idx);
+            self.g.ai_war.retain(|x| !x.contains(&l));
+            self.g.war.retain(|&y| y != l);
+            self.g.pup.remove(&l);
+            if l == p {
+                self.game_over = Some(false);
+            }
+        }
+        let n = whole_v.len();
+        let mut s = if gone {
+            format!("{} полностью присоединяет: {}", self.nm(w), self.nm(l))
+        } else if n + part_v.len() > 0 {
+            let mut s = format!("Мир: {} — {}. {} получает регионов: {}", self.nm(w), self.nm(l), self.nm(w), n);
+            if !part_v.is_empty() {
+                s += &format!(", части ещё {}", part_v.len());
+            }
+            s
+        } else {
+            format!("Белый мир: {} — {}", self.nm(w), self.nm(l))
+        };
+        if !extra.is_empty() {
+            s = format!("{}; {}", s, extra.join(", "));
+        }
+        s.push('.');
+        if l == p {
+            s = format!("Капитуляция! {}", s);
+        }
+        self.add_log(s.clone());
+        self.toast(s);
+        self.recalc();
+        self.zone_full = true;
+        self.own_ver += 1;
+        self.dirty_ui = true;
+    }
+    // part of a province passes to w along the front line: the occupied cells, smoothed into a natural
+    // curve (no ragged teeth or straight cuts), holes filled
+    fn annex_part(&mut self, w: u16, r: u32, cells: &[u32]) {
+        if cells.is_empty() {
+            return;
+        }
+        let [x0, y0, x1, y1] = self.cell_box(r as usize);
+        let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+        let r1 = (r + 1) as u16;
+        let mut m = vec![0u8; bw * bh];
+        for &c in cells {
+            let (i, j) = (c as usize % GW, c as usize / GW);
+            if i >= x0 && i <= x1 && j >= y0 && j <= y1 {
+                m[(j - y0) * bw + i - x0] = 1;
+            }
+        }
+        // the winner's own land around counts as "in" (the new border runs on smoothly from it)
+        let outside = |s: &Sim, k: usize| -> u8 {
+            if s.w.reg[k] == 0 {
+                2
+            } else if s.ctrl_of(k) == w {
+                1
+            } else {
+                0
+            }
+        };
+        for _ in 0..3 {
+            let mut nm = m.clone();
+            for j in 0..bh {
+                for i in 0..bw {
+                    let k = (y0 + j) * GW + x0 + i;
+                    if self.w.reg[k] != r1 {
+                        continue;
+                    }
+                    let (mut inn, mut land) = (0, 0);
+                    for dj in -1i64..=1 {
+                        for di in -1i64..=1 {
+                            if di == 0 && dj == 0 {
+                                continue;
+                            }
+                            let (ii, jj) = (i as i64 + di, j as i64 + dj);
+                            if ii < 0 || jj < 0 || ii >= bw as i64 || jj >= bh as i64 {
+                                continue;
+                            }
+                            let kk = (y0 + jj as usize) * GW + x0 + ii as usize;
+                            let v = if self.w.reg[kk] == r1 { m[jj as usize * bw + ii as usize] } else { outside(self, kk) };
+                            if v == 2 {
+                                continue;
+                            }
+                            land += 1;
+                            if v == 1 {
+                                inn += 1;
+                            }
+                        }
+                    }
+                    let li = j * bw + i;
+                    if m[li] == 1 && land > 0 && inn * 8 < land * 3 {
+                        nm[li] = 0;
+                    } else if m[li] == 0 && land > 0 && inn * 8 >= land * 5 {
+                        nm[li] = 1;
+                    }
+                }
+            }
+            m = nm;
+        }
+        let gid = {
+            self.g.gid += 1;
+            self.g.gid
+        };
+        let name = self.auto_name(w, r);
+        self.g.zones.push(Zone { r, o: w, k: 'a', c: 0, n: name, m: -1, g: gid });
+        let zid = self.g.zones.len() as u16;
+        let mut any = false;
+        for j in 0..bh {
+            for i in 0..bw {
+                let k = (y0 + j) * GW + x0 + i;
+                if self.w.reg[k] == r1 && m[j * bw + i] == 1 {
+                    self.set_cell(k, zid);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.fill_holes(r, zid);
+            // nearly all of it ends up annexed: the whole province changes hands
+            if self.g.zones[zid as usize - 1].c as f64 >= self.w.rc[r as usize] as f64 * 0.9 {
+                self.g.owner[r as usize] = w;
+                self.occ_clear_region(r);
+            }
+        }
+    }
+    // the loser's land within a few cells of the new border with w becomes a demilitarised zone
+    fn buffer_strip(&mut self, w: u16, l: u16) -> usize {
+        let regs: Vec<u32> = self.terr(l).iter().copied().filter(|&r| self.w.nb[r as usize].iter().any(|&n| self.g.owner[n as usize] == w)).collect();
+        let mut made = 0;
+        let depth = 3i64;
+        for r in regs {
+            let [x0, y0, x1, y1] = self.cell_box(r as usize);
+            let r1 = (r + 1) as u16;
+            let mut cells: Vec<usize> = Vec::new();
+            for j in y0..=y1 {
+                for i in x0..=x1 {
+                    let k = j * GW + i;
+                    if self.w.reg[k] != r1 || self.ctl[k] != 0 {
+                        continue;
+                    }
+                    let mut near = false;
+                    'o: for dj in -depth..=depth {
+                        for di in -depth..=depth {
+                            if di * di + dj * dj > depth * depth {
+                                continue;
+                            }
+                            let jj = j as i64 + dj;
+                            if jj < 0 || jj >= GH as i64 {
+                                continue;
+                            }
+                            let kk = jj as usize * GW + (i as i64 + di).rem_euclid(GW as i64) as usize;
+                            if self.w.reg[kk] != 0 && self.ctrl_of(kk) == w {
+                                near = true;
+                                break 'o;
+                            }
+                        }
+                    }
+                    if near {
+                        cells.push(k);
+                    }
+                }
+            }
+            // a strip that would swallow most of a small province is not drawn there
+            if cells.len() < 4 || cells.len() as f64 > self.w.rc[r as usize] as f64 * 0.6 {
+                continue;
+            }
+            self.g.zones.push(Zone { r, o: l, k: 'b', c: 0, n: "Буферная зона".into(), m: w as i64, g: 0 });
+            let zid = self.g.zones.len() as u16;
+            for k in cells {
+                self.set_cell(k, zid);
+            }
+            made += 1;
+        }
+        made
+    }
+}

@@ -311,8 +311,8 @@ impl Sim {
             }
         }
     }
-    fn fill_holes(&mut self, r: u32, zid: u16) {
-        let me = self.g.player;
+    pub fn fill_holes(&mut self, r: u32, zid: u16) {
+        let me = self.ao;
         let [x0, y0, x1, y1] = self.cell_box(r as usize);
         let w = x1 - x0 + 1;
         let h = y1 - y0 + 1;
@@ -374,12 +374,38 @@ impl Sim {
         }
     }
     pub fn pc_sign(&mut self) {
+        // the enemy only signs terms that match how the war went
+        if let Some(pc) = self.pc.as_ref() {
+            let x = pc.x;
+            let dem = pc.av.iter().filter(|&&i| pc.ps[i as usize] != 0).count();
+            let (pup, rs) = (pc.puppet, pc.rep_step);
+            if self.g.war.contains(&x) && !self.ai_accepts(x, dem, pup, rs) {
+                let s = if dem == 0 && !pup && rs == 0 {
+                    format!("{} отвергает белый мир: она выигрывает войну.", self.nm(x))
+                } else {
+                    format!("{} отвергает условия: требования больше, чем вы добились на фронте.", self.nm(x))
+                };
+                self.toast(s);
+                return;
+            }
+        }
         let mut pc = match self.pc.take() {
             Some(p) => p,
             None => return,
         };
         let me = self.g.player;
         let x = pc.x;
+        self.ao = me;
+        // the enemy's occupation of our land ends with the war
+        for i in 0..self.ctl.len() {
+            let z = self.ctl[i];
+            if z != 0 && self.g.zones[z as usize - 1].k == 'o' && self.g.zones[z as usize - 1].o == x && self.g.owner[self.g.zones[z as usize - 1].r as usize] == me {
+                self.set_cell(i, 0);
+            }
+        }
+        self.g.socc.retain(|&r, o| !(*o == x && self.g.owner[r as usize] == me));
+        self.g.truce.push([me as i64, x as i64, self.g.day + 720]);
+        self.ai.asked.remove(&x);
         let (mut got, mut _whole) = (0, 0);
         let mut bufs = 0;
         let mut sel1: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -491,8 +517,15 @@ impl Sim {
         self.socc_clean();
         self.drop_dead_fronts(x);
         self.g.rel.insert(x, if self.is_pup_of(x, me) { 100.0 } else { -20.0 });
+        // the enemy's fronts against us are disbanded as well
+        self.ao = x;
+        self.drop_dead_fronts(me);
+        self.ao = me;
         let terr_me: Vec<u32> = self.terr(me).clone();
         for di in 0..self.g.divs.len() {
+            if self.g.divs[di].o != me {
+                continue;
+            }
             let r = self.g.divs[di].r;
             if self.can_enter(r) {
                 continue;
