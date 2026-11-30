@@ -337,6 +337,28 @@ impl Sim {
         }
         self.snap_mine(q[0], q[1], 8).or_else(|| self.snap_mine(q[0], q[1], 20))
     }
+    // a frontier cell on a broad stretch of the line: at least a third of the land around it (7x7) is ours
+    fn solid_front(&self, me: u16, k: usize) -> bool {
+        let (ci, cj) = ((k % GW) as i64, (k / GW) as i64);
+        let (mut land, mut mine) = (0, 0);
+        for dj in -3i64..=3 {
+            let j = cj + dj;
+            if j < 0 || j >= GH as i64 {
+                continue;
+            }
+            for di in -3i64..=3 {
+                let q = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                if self.w.reg[q] == 0 {
+                    continue;
+                }
+                land += 1;
+                if self.ctrl_of(q) == me {
+                    mine += 1;
+                }
+            }
+        }
+        land > 0 && mine * 3 >= land
+    }
     fn is_frontier(&self, k: usize) -> bool {
         let me = self.ao;
         let i = k % GW;
@@ -1578,8 +1600,12 @@ impl Sim {
             }
             let (dx, dy) = (self.g.divs[di].x * GW as f32 / MW, self.g.divs[di].y * GH as f32 / MH);
             let (mut bk, mut bd, mut bi) = (-1i64, f32::MAX, u32::MAX);
-            for pass in 0..2 {
-                let lst = if pass == 0 { &ll[lane] } else { &fa };
+            // the advance takes the front line forward as a whole: first only 'solid' frontier cells (with plenty
+            // of our land around them), so an attacker never keeps biting the tip of its own thin corridor and
+            // drags a long finger deep into the enemy; a tip only when nothing else is left
+            for pass in 0..4 {
+                let lst = if pass % 2 == 0 { &ll[lane] } else { &fa };
+                let need_solid = pass < 2;
                 for &ii in lst.iter() {
                     if a.fr[ii as usize] == 0 {
                         continue;
@@ -1591,7 +1617,7 @@ impl Sim {
                         ex = GW as f32 - ex;
                     }
                     let dd = ex * ex + (y - dy) * (y - dy);
-                    if dd < bd || (dd == bd && ii < bi) {
+                    if (dd < bd || (dd == bd && ii < bi)) && (!need_solid || self.solid_front(me, k)) {
                         bd = dd;
                         bk = k as i64;
                         bi = ii;

@@ -902,7 +902,20 @@ impl Sim {
                     let (k0, k1) = (self.cell_at(sx, sy), self.cell_at(nx, ny));
                     if self.w.reg[k0] != 0 && self.w.reg[k1] != 0 && self.ctrl_of(k0) == me {
                         let c = self.ctrl_of(k1);
-                        if c != me && self.at_war(me, c) {
+                        // clipping a corner of a border cell is fine (our land touches it); walking into the
+                        // enemy's land beyond the border is not
+                        let deep = || {
+                            let (x, y) = ((k1 % GW) as i64, (k1 / GW) as i64);
+                            ![(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)].iter().any(|&(dx, dy)| {
+                                let yy = y + dy;
+                                if yy < 0 || yy >= GH as i64 {
+                                    return false;
+                                }
+                                let n = yy as usize * GW + (x + dx).rem_euclid(GW as i64) as usize;
+                                self.w.reg[n] != 0 && self.ctrl_of(n) == me
+                            })
+                        };
+                        if c != me && self.at_war(me, c) && deep() {
                             let (id, cv) = {
                                 let d = &mut self.g.divs[di];
                                 d.x = sx;
@@ -911,9 +924,22 @@ impl Sim {
                                 (d.id, d.cv)
                             };
                             if let Some(cv) = cv {
-                                let r = self.region_at(cv[0], cv[1]);
-                                if r >= 0 && self.rq_t.insert(id, [cv[0], cv[1], r as f32]).is_none() {
-                                    self.rq.push_back(id);
+                                let kc = self.cell_at(cv[0], cv[1]);
+                                let lost = self.w.reg[kc] == 0 || {
+                                    let c = self.ctrl_of(kc);
+                                    c != me && self.at_war(me, c)
+                                };
+                                if lost {
+                                    // the post itself is in the enemy's hands now: the front hands out a new one
+                                    self.g.divs[di].cv = None;
+                                    if let Some(fi) = self.g.fronts.iter().position(|f| f.divs.contains(&id)) {
+                                        self.g.fronts[fi].cv_s = 0;
+                                    }
+                                } else {
+                                    let r = self.region_at(cv[0], cv[1]);
+                                    if r >= 0 && self.rq_t.insert(id, [cv[0], cv[1], r as f32]).is_none() {
+                                        self.rq.push_back(id);
+                                    }
                                 }
                             }
                             break;
@@ -939,16 +965,27 @@ impl Sim {
                 if nr >= 0 && nr as u32 != self.g.divs[di].r {
                     let nr = nr as u32;
                     if !self.can_enter(nr) {
-                        let last = self.g.divs[di].path.last().copied();
-                        if let Some(l) = last {
-                            if l[2] >= 0.0 && !self.can_enter(l[2] as u32) {
-                                self.g.divs[di].path.clear();
-                                if me == self.g.player {
-                                    let s = format!("{}: граница закрыта", self.g.divs[di].n);
-                                    self.toast(s);
+                        // never a step onto land of a nation we may not enter, even to cut a corner on the way to
+                        // somewhere we may go: the division stays on this side and is routed again
+                        let (id, cv, hold) = {
+                            let d = &mut self.g.divs[di];
+                            d.x = sx;
+                            d.y = sy;
+                            d.path.clear();
+                            (d.id, d.cv, d.hold)
+                        };
+                        if hold {
+                            if let Some(cv) = cv {
+                                let r = self.region_at(cv[0], cv[1]);
+                                if r >= 0 && self.rq_t.insert(id, [cv[0], cv[1], r as f32]).is_none() {
+                                    self.rq.push_back(id);
                                 }
                             }
+                        } else if me == self.g.player {
+                            let s = format!("{}: граница закрыта", self.g.divs[di].n);
+                            self.toast(s);
                         }
+                        break;
                     } else {
                         self.g.divs[di].r = nr;
                         let o = self.g.owner[nr as usize];

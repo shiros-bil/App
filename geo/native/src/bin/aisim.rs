@@ -188,6 +188,19 @@ fn main() {
                 let left = s.parea.get(&f.id).map(|a| a.left).unwrap_or(0);
                 eprintln!("PLAN atk {} hold {} area-left {} atk-org {:.2} atk-moving {} atk-eng {}", ad.len(), f.divs.len() - ad.len(), left, ad.iter().map(|&d| s.g.divs[d].org).sum::<f32>() / ad.len().max(1) as f32, ad.iter().filter(|&&d| !s.g.divs[d].path.is_empty()).count(), ad.iter().filter(|&&d| s.g.divs[d].eng > 0).count());
             }
+            if std::env::var("DIAG2").is_ok() && hr / 24 == 60 {
+                for d in ds.iter().filter(|d| s.rq_t.contains_key(&d.id) || d.cv.map(|c| (c[0]-d.x).hypot(c[1]-d.y) > 1.0).unwrap_or(false) && d.path.is_empty()).take(8) {
+                    let c = d.cv.unwrap_or([0.0, 0.0]);
+                    let kc = s.cell_at(c[0], c[1]);
+                    eprintln!("  IDLE {} at {:.2},{:.2} cv {:.2},{:.2} cv-own {} dist {:.2} inq {} bad {:?} los {}", d.n, d.x, d.y, c[0], c[1], s.w.reg[kc] != 0 && s.ctrl_of(kc) == me, (c[0]-d.x).hypot(c[1]-d.y), s.rq_t.contains_key(&d.id), s.rq_bad.get(&d.id).map(|b| s.g.hour - b.1), 0);
+                }
+                for d in ds.iter().filter(|d| !d.path.is_empty()).take(12) {
+                    let q = d.path[0];
+                    let k = s.cell_at(q[0], q[1]);
+                    let kc = s.cell_at(d.x, d.y);
+                    eprintln!("  MOV {} at {:.2},{:.2} eng {} enc {} hold {} pf {} wait {:.1} path {} next {:.2},{:.2} next-own {} here-own {} dist-cv {:.2} spd {:.2}", d.n, d.x, d.y, d.eng, d.enc, d.hold, d.pf, d.wait, d.path.len(), q[0], q[1], s.w.reg[k] != 0 && s.ctrl_of(k) == me, s.w.reg[kc] != 0 && s.ctrl_of(kc) == me, d.cv.map(|c| (c[0]-d.x).hypot(c[1]-d.y)).unwrap_or(-1.0), s.div_spd(d));
+                }
+            }
             eprintln!("DIAG {} divs {} in-front {} no-post {} moving {} far-idle {} at-post {} rq {} fronts {:?}", s.date_str(), ds.len(), ds.iter().filter(|d| infr.contains(&d.id)).count(), nocv, moving, far, arrived, s.rq.len(), s.g.fronts.iter().filter(|f| f.o == me).map(|f| (f.divs.len(), f.line.len(), f.exec)).collect::<Vec<_>>());
         }
         if std::env::var("AUDIT").is_ok() && hr % 24 == 12 {
