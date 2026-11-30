@@ -275,6 +275,58 @@ impl Sim {
     }
     // border of zone `id` against land held by someone else: contour of "held by the zone's holder" (water
     // counts as held, so no coast line), kept only next to the zone's own cells
+    // the edge of an annexed zone inside its province, traced on the very field the map fill uses (ff, the
+    // 0.5 level between cell centres, as the GPU's linear filter does), so the line sits exactly on the colour
+    // change, pixel for pixel
+    pub fn zone_edge_ff(&self, zt: &ZoneTex, id: u16) -> Vec<f32> {
+        let z = &self.g.zones[id as usize - 1];
+        let r1 = (z.r + 1) as u16;
+        let [x0, y0, x1, y1] = self.cell_box(z.r as usize);
+        let (x0, y0, x1, y1) = (x0.max(1), y0.max(1), x1.min(GW - 2), y1.min(GH - 2));
+        let sx = MW / GW as f32;
+        let mut out = Vec::new();
+        let near_own = |i: usize, j: usize| {
+            for b in -2i64..=2 {
+                for a in -2i64..=2 {
+                    let (ii, jj) = (i as i64 + a, j as i64 + b);
+                    if ii >= 0 && jj >= 0 && (ii as usize) < GW && (jj as usize) < GH && (zt.zid[jj as usize * GW + ii as usize] & 32767) == id {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        for j in y0..y1 {
+            for i in x0..x1 {
+                let ks = [j * GW + i, j * GW + i + 1, (j + 1) * GW + i + 1, (j + 1) * GW + i];
+                if ks.iter().any(|&k| self.w.reg[k] != r1) {
+                    continue;
+                }
+                let v: Vec<f32> = ks.iter().map(|&k| zt.ff[k] as f32 / 255.0).collect();
+                let ins: Vec<bool> = v.iter().map(|&x| x > 0.5).collect();
+                if ins.iter().all(|&b| b) || ins.iter().all(|&b| !b) || !near_own(i, j) {
+                    continue;
+                }
+                let cs = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let mut cr: Vec<[f32; 2]> = Vec::new();
+                for k in 0..4 {
+                    let n = (k + 1) & 3;
+                    if ins[k] != ins[n] {
+                        let t = (0.5 - v[k]) / (v[n] - v[k]);
+                        let xi = cs[k].0 as f32 + (cs[n].0 as f32 - cs[k].0 as f32) * t;
+                        let yj = cs[k].1 as f32 + (cs[n].1 as f32 - cs[k].1 as f32) * t;
+                        cr.push([(xi + 0.5) * sx, (yj + 0.5) * sx]);
+                    }
+                }
+                let mut k = 0;
+                while k + 1 < cr.len() {
+                    out.extend_from_slice(&[cr[k][0], cr[k][1], cr[k + 1][0], cr[k + 1][1]]);
+                    k += 2;
+                }
+            }
+        }
+        out
+    }
     pub fn zone_border_lines(&self, id: u16) -> Vec<f32> {
         let z = &self.g.zones[id as usize - 1];
         let o = z.o;
@@ -371,7 +423,7 @@ impl Sim {
                 // only annexed land (peace treaty) gets a border line; occupation shows by hatch + front line
                 if z.r == r && z.c > 0 && z.k == 'a' {
                     let id = (i + 1) as u16;
-                    let segs = self.zone_border_lines(id);
+                    let segs = self.zone_edge_ff(zt, id);
                     zt.cut.insert(id, (r, segs));
                 }
             }

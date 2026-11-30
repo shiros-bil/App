@@ -87,6 +87,16 @@ fn zlk() -> String {
         "uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;uniform int uZon;\n\
 uvec4 zoneNear(vec2 m,int reg,int st,bool real){{ivec2 ci=ivec2(clamp(m*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));\n\
   for(int k=0;k<9;k++){{ivec2 o=ivec2(k%3-1,k/3-1);uint zr=texelFetch(uZid,clamp(ci+o*st,ivec2(0),ivec2({gw},{gh})),0).r,z=zr&32767u;if(real&&zr>=32768u)continue;\n\
+    if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==reg)return f;}}}}return uvec4(99999u);}}\n\
+// the zone the map fill shows at m for province reg (same rule as the fill shader): 99999 if none
+uvec4 zoneAt(vec2 m,int reg){{if(texture(uZf,m/vec2(2000.,1000.)).r<=.5)return uvec4(99999u);\n\
+  vec2 pp=m*vec2({sx:.4},{sy:.4})-.5;ivec2 c0=ivec2(floor(pp));vec2 fr=fract(pp);uvec4 best=uvec4(99999u);float bw=-1.;\n\
+  for(int q=0;q<4;q++){{uint zq=texelFetch(uZid,clamp(c0+ivec2(q%2,q/2),ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(zq==0u)continue;float sw=0.;\n\
+    for(int r=0;r<4;r++){{uint zr=texelFetch(uZid,clamp(c0+ivec2(r%2,r/2),ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(zr==zq)sw+=(r%2==1?fr.x:1.-fr.x)*(r/2==1?fr.y:1.-fr.y);}}\n\
+    if(sw>bw){{uvec4 f=texelFetch(uZin,ivec2(int(zq)%4096,int(zq)/4096),0);if(int(f.r)==reg){{bw=sw;best=f;}}}}}}\n\
+  if(best.r!=99999u)return best;\n\
+  ivec2 ci=ivec2(clamp(m*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));\n\
+  for(int k=0;k<9;k++){{ivec2 o=ivec2(k%3-1,k/3-1);if(k==0)o=ivec2(0);else if(k==4)o=ivec2(-1);uint z=texelFetch(uZid,clamp(ci+o,ivec2(0),ivec2({gw},{gh})),0).r&32767u;\n\
     if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==reg)return f;}}}}return uvec4(99999u);}}\n",
         sx = sx,
         sy = sy,
@@ -253,8 +263,9 @@ void main(){{int l=int(aLR.x+.5),r=int(aLR.y+.5);uvec4 ol=texelFetch(uOwn,rid(l)
                 "#version 300 es\nprecision highp float;precision highp int;\nin vec4 vC;in vec2 vM;in float vY;flat in ivec2 vLR;flat in uvec4 vO;flat in int vMode;uniform float uWR,uAR;out vec4 o;\n{z}\n\
 void main(){{if(vMode==0){{o=vC;return;}}\n\
   uint oL=vO.x,oR=vO.y,gL=vO.z,gR=vO.w;\n\
-  uvec4 f=zoneNear(vM,vLR.x,1,false);if(f.r==99999u)f=zoneNear(vM,vLR.x,3,false);if(f.r!=99999u){{oL=f.b;gL=f.a&2147483647u;}}\n\
-  f=zoneNear(vM,vLR.y,1,false);if(f.r==99999u)f=zoneNear(vM,vLR.y,3,false);if(f.r!=99999u){{oR=f.b;gR=f.a&2147483647u;}}\n\
+  // the owner on each side exactly as the fill paints it at this point: the line runs where the colours change
+  uvec4 f=zoneAt(vM,vLR.x);if(f.r!=99999u){{oL=f.b;gL=f.a&2147483647u;}}\n\
+  f=zoneAt(vM,vLR.y);if(f.r!=99999u){{oR=f.b;gR=f.a&2147483647u;}}\n\
   if(gL!=0u&&gL==gR)discard;\n\
   // inside one nation (also where land changed hands): exactly as thin and light as any internal border
   if(oL==oR){{if(uWR<=0.||abs(vY)>uWR)discard;o=vec4(0.,0.,0.,uAR);return;}}\n\

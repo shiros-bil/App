@@ -814,6 +814,9 @@ impl Sim {
                 }
             }
         }
+        // occupation that no longer stands (the owner took it back, or the two are not at war any more):
+        // the land simply gets its owner's colour again, with no occupation hatch left behind
+        self.drop_stale_occupation();
         // puppets that lost all their land are no longer puppets
         let gone: Vec<u16> = self.g.pup.keys().copied().filter(|&p| self.terr(p).is_empty()).collect();
         for p in gone {
@@ -1301,6 +1304,50 @@ impl Sim {
                 }
             }
         }
+        // thin strips (2-3 cells) of enemy land left between two pieces we hold close up: a cell whose 5x5
+        // neighbourhood is mostly ours is taken
+        for _pass in 0..2 {
+            let mut fl = Vec::new();
+            for j in y0.max(2)..=y1.min(GH - 3) {
+                for i in x0.max(2)..=x1.min(GW - 3) {
+                    let k = j * GW + i;
+                    if !self.cand(me, k) {
+                        continue;
+                    }
+                    let (mut land, mut mine) = (0, 0);
+                    for dj in -2i64..=2 {
+                        for di in -2i64..=2 {
+                            if di == 0 && dj == 0 {
+                                continue;
+                            }
+                            let q = ((j as i64 + dj) as usize) * GW + (i as i64 + di) as usize;
+                            if self.w.reg[q] == 0 {
+                                continue;
+                            }
+                            land += 1;
+                            if self.mine(me, q) {
+                                mine += 1;
+                            }
+                        }
+                    }
+                    if land >= 8 && mine * 100 >= land * 68 {
+                        fl.push(k);
+                    }
+                }
+            }
+            if fl.is_empty() {
+                break;
+            }
+            for k in fl {
+                let r = self.w.reg[k] as u32 - 1;
+                if self.g.owner[r as usize] == me {
+                    self.set_cell(k, 0);
+                } else {
+                    let z = self.zone_for(r, me);
+                    self.set_cell(k, z);
+                }
+            }
+        }
         let w = x1 - x0 + 1;
         let h = y1 - y0 + 1;
         let mut vis = vec![0u8; w * h];
@@ -1401,7 +1448,7 @@ impl Sim {
             }
         }
         // the wave crosses the pocket at a steady visual pace: bigger pockets take a bit longer
-        let dur = (700.0 + (maxd as f64 + 1.0) * 45.0).clamp(900.0, 3200.0);
+        let dur = (1200.0 + (maxd as f64 + 1.0) * 70.0).clamp(1500.0, 5000.0);
         // enemy divisions caught inside surrender
         self.pocket_divs(me, &order);
         self.anq.push(Pocket { me, c: order, d: dist, i: 0, t0: self.now_ms, dur });
@@ -1462,6 +1509,36 @@ impl Sim {
             self.zp[z.o as usize] += p;
         }
         self.econ_ver = self.ctl_ver;
+    }
+    pub fn drop_stale_occupation(&mut self) {
+        let stale: Vec<(usize, u32)> = self
+            .g
+            .zones
+            .iter()
+            .enumerate()
+            .filter(|(_, z)| {
+                let own = self.g.owner[z.r as usize];
+                z.c > 0 && ((z.k == 'o' && (z.o == own || !self.at_war(z.o, own))) || (z.k == 'a' && z.o == own))
+            })
+            .map(|(i, z)| (i, z.r))
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for (i, r) in stale {
+            let id = (i + 1) as u16;
+            let [x0, y0, x1, y1] = self.cell_box(r as usize);
+            for j in y0..=y1 {
+                for k in j * GW + x0..=j * GW + x1 {
+                    if self.ctl[k] == id {
+                        self.set_cell(k, 0);
+                    }
+                }
+            }
+        }
+        self.zone_econ();
+        self.zone_full = true;
+        self.own_ver += 1;
     }
     pub fn region_zoned(&self, r: u32) -> bool {
         self.g.zones.iter().any(|z| z.r == r && z.c > 0)

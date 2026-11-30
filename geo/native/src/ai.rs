@@ -599,7 +599,7 @@ impl Sim {
                 start = Some(k0);
             } else {
                 let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
-                'f: for r in 1..=3i64 {
+                'f: for r in 1..=12i64 {
                     for dj in -r..=r {
                         for di in -r..=r {
                             let j = cj + dj;
@@ -632,14 +632,14 @@ impl Sim {
                         let (mut cnt, mut big, mut en_e, mut wat_e, mut oth_e) = (1usize, false, 0u32, 0u32, 0u32);
                         while let Some(k) = st.pop() {
                             let x = k % GW;
-                            for off in [-1i64, 1, -(GW as i64), GW as i64] {
-                                let m = if x == 0 && off == -1 {
-                                    k + GW - 1
-                                } else if x == GW - 1 && off == 1 {
-                                    k + 1 - GW
-                                } else {
-                                    (k as i64 + off) as usize
-                                };
+                            // 8-connected: land touching only at a corner still links up
+                            for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                                let y = (k / GW) as i64 + dy;
+                                if y < 0 || y >= GH as i64 {
+                                    big = true;
+                                    continue;
+                                }
+                                let m = y as usize * GW + (x as i64 + dx).rem_euclid(GW as i64) as usize;
                                 if m < GW || m >= GW * (GH - 1) {
                                     big = true;
                                     continue;
@@ -650,7 +650,13 @@ impl Sim {
                                 }
                                 let c = self.ctrl_of(m);
                                 if c == o {
-                                    if get(&lab, m).is_some() {
+                                    if let Some(other) = get(&lab, m) {
+                                        // touching land already walked from another division: connected to it,
+                                        // so it shares its fate (an open, big area means no pocket here)
+                                        if other != cid && !comp_enc[other as usize] {
+                                            big = true;
+                                            break;
+                                        }
                                         continue;
                                     }
                                     lab[m] = stamp | cid;
@@ -676,6 +682,7 @@ impl Sim {
                         }
                         // a piece much smaller than the nation, closed in by enemies only (sea at most as much)
                         let e = !big && oth_e == 0 && en_e > 0 && en_e >= wat_e && (cnt as f64) < tot as f64 * 0.5;
+
                         comp_enc.push(e);
                         e
                     }

@@ -1469,11 +1469,12 @@ impl App {
             zt.anx_t = now;
             self.zt = zt;
             self.z_flush_t = now;
-        } else if !self.s.chr.is_empty() && now - self.z_flush_t > 30.0 {
+        } else if !self.s.chr.is_empty() && now - self.z_flush_t > 15.0 {
+            // captured land shows up every frame in small portions (smooth, no jumps)
             self.z_flush_t = now;
             let t0 = clock();
             let mut zt = std::mem::take(&mut self.zt);
-            self.s.zone_flush(&mut zt, false, 4.0, &clock);
+            self.s.zone_flush(&mut zt, false, 2.5, &clock);
             if now - zt.anx_t > 6000.0 {
                 zt.anx_t = now;
                 self.s.anx_lines(&mut zt);

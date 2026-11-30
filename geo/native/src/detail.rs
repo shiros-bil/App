@@ -166,15 +166,21 @@ fn decode_roads(b: &[u8], org_q: (i64, i64), q: i64) -> RoadTile {
         let (mut x, mut y) = (org_q.0, org_q.1);
         for _ in 0..nl {
             let np = r.v();
-            let mut prev: Option<[f32; 2]> = None;
+            let mut pts: Vec<[f32; 2]> = Vec::with_capacity(np as usize);
             for _ in 0..np {
                 x += r.z();
                 y += r.z();
-                let p = [((x - org_q.0) as f64 * inv) as f32, ((y - org_q.1) as f64 * inv) as f32];
-                if let Some(a) = prev {
-                    segs.push([a[0], a[1], p[0], p[1], c as f32]);
-                }
-                prev = Some(p);
+                pts.push([((x - org_q.0) as f64 * inv) as f32, ((y - org_q.1) as f64 * inv) as f32]);
+            }
+            // stubs of a couple of km (sidings, yard tracks, cut-off road ends) are dropped: on the map they
+            // are only loose dashes
+            let len: f32 = pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+            let min = if c == 6 { 0.14 } else { 0.06 };
+            if len < min {
+                continue;
+            }
+            for w in pts.windows(2) {
+                segs.push([w[0][0], w[0][1], w[1][0], w[1][1], c as f32]);
             }
         }
         rng[c] = (st, segs.len() as u32 - st);

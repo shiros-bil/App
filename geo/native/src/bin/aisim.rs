@@ -67,6 +67,30 @@ fn main() {
                 eprintln!("{}", out.join(" | "));
             }
         }
+        if hr % 24 == 5 {
+            // audit: a division marked as cut off whose side's land around it reaches far (>20000 cells) is a
+            // false encirclement
+            for d in s.g.divs.iter().filter(|d| d.enc) {
+                let k0 = s.cell_at(d.x, d.y);
+                if s.w.reg[k0] == 0 || s.ctrl_of(k0) != d.o {
+                    continue;
+                }
+                let mut seen = std::collections::HashSet::new();
+                let mut st = vec![k0];
+                seen.insert(k0);
+                while let Some(k) = st.pop() {
+                    if seen.len() > 20000 { break; }
+                    let gw = geopolit::world::GW;
+                    for n in [k - 1, k + 1, k - gw, k + gw, k - gw - 1, k - gw + 1, k + gw - 1, k + gw + 1] {
+                        if n < gw || n >= gw * (geopolit::world::GH - 1) { continue; }
+                        if s.w.reg[n] != 0 && s.ctrl_of(n) == d.o && seen.insert(n) { st.push(n); }
+                    }
+                }
+                if seen.len() > 20000 {
+                    eprintln!("FALSE ENC {} {} ({}) at {:.1},{:.1}", s.date_str(), d.n, s.nm(d.o), d.x, d.y);
+                }
+            }
+        }
         if hr % (24 * 30) == 0 {
             let mut per: std::collections::BTreeMap<u16, usize> = Default::default();
             for d in &s.g.divs {

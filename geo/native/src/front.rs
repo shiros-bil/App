@@ -1167,7 +1167,13 @@ impl Sim {
                 bar.insert(k + GW);
             }
         }
-        let ok = |k: usize| !bar.contains(&k) && en(k) && dist2(((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy) <= dmax2;
+        // the reach of the plan wavers smoothly along its edge (no ruler-straight limit to the advance)
+        let seed = self.g.fronts[fi].id as f32 * 1.37;
+        let wob = |k: usize| -> f32 {
+            let (x, y) = ((k % GW) as f32, (k / GW) as f32);
+            1.0 + 0.16 * (x * 0.071 + seed).sin() * (y * 0.053 - seed).cos() + 0.1 * (x * 0.19 + y * 0.13 + seed * 2.0).sin()
+        };
+        let ok = |k: usize| !bar.contains(&k) && en(k) && dist2(((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy) <= dmax2 * wob(k) * wob(k);
         let mut sd: HashMap<usize, i32> = HashMap::new();
         let mut side_k = |k: usize| -> i32 {
             *sd.entry(k).or_insert_with(|| side(((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy))
@@ -1884,26 +1890,18 @@ impl Sim {
         // 1) usable pieces of the front line: split where the line jumps, and (during an offensive) cut out
         //    the stretch the attack group is pushing through
         let me = self.ao;
-        let area = if exec { self.parea.get(&id) } else { None };
+        // during an offensive only the stretch right where the strike group is pushing is left to it; the rest
+        // of the line, the flanks of the breach included, stays manned (no holes for the enemy to walk into)
+        let atk_pos: Vec<[f32; 2]> = if exec { self.atk_divs(&self.g.fronts[fi]).iter().map(|&d| [self.g.divs[d].x, self.g.divs[d].y]).collect() } else { Vec::new() };
+        let _ = me;
         let near_active = |q: [f32; 2]| -> bool {
-            let a = match area {
-                Some(a) => a,
-                None => return false,
-            };
-            let (ci, cj) = ((q[0].rem_euclid(MW) * GW as f32 / MW) as i64, (q[1] * GH as f32 / MH) as i64);
-            for dj in -5i64..=5 {
-                for di in -5i64..=5 {
-                    let j = cj + dj;
-                    if j < 0 || j >= GH as i64 {
-                        continue;
-                    }
-                    let k = (j as usize) * GW + (ci + di).rem_euclid(GW as i64) as usize;
-                    if a.set.contains(&(k as u32)) && self.ctrl_of(k) != me {
-                        return true;
-                    }
+            atk_pos.iter().any(|a| {
+                let mut dx = (a[0] - q[0]).abs();
+                if dx > MW / 2.0 {
+                    dx = MW - dx;
                 }
-            }
-            false
+                dx.hypot(a[1] - q[1]) < 1.6
+            })
         };
         let mut pieces: Vec<Vec<[f32; 2]>> = Vec::new();
         let mut cur: Vec<[f32; 2]> = Vec::new();
