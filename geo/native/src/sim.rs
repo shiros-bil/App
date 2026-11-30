@@ -269,6 +269,10 @@ pub struct Sim {
     // never freezes the game): division id -> post, in order
     pub rq: std::collections::VecDeque<u32>,
     pub rq_t: HashMap<u32, [f32; 3]>,
+    // posts found unreachable: division id -> (post, hour); not tried again for a day
+    pub rq_bad: HashMap<u32, ([f32; 2], i64)>,
+    // most A* steps for a route (smaller for background marches to posts, so a hopeless one fails fast)
+    pub astar_cap: usize,
     pub game_over: Option<bool>,
     pub dirty_ui: bool,
     pub lbl_dirty: bool,
@@ -337,6 +341,8 @@ impl Sim {
             route_safe: false,
             rq: Default::default(),
             rq_t: Default::default(),
+            rq_bad: Default::default(),
+            astar_cap: 400_000,
             game_over: None,
             dirty_ui: true,
             lbl_dirty: true,

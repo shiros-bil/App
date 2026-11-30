@@ -1844,6 +1844,18 @@ impl Sim {
                 }
             }
         }
+        // a post this division found no way to a little while ago is not routed again (it would fail again,
+        // every pass): it holds where it is until the line changes or a day has gone by
+        if let Some(&(bp, bh)) = self.rq_bad.get(&self.g.divs[di].id) {
+            if h - bh < 24 && (bp[0] - p[0]).hypot(bp[1] - p[1]) < 1.0 {
+                let d = &mut self.g.divs[di];
+                d.cv = Some([p[0], p[1]]);
+                d.cv_t = h;
+                d.hold = true;
+                d.pf = 0;
+                return;
+            }
+        }
         let d = &mut self.g.divs[di];
         d.cv = Some([p[0], p[1]]);
         d.cv_t = h;
@@ -1870,6 +1882,10 @@ impl Sim {
         }
         let t0 = clock();
         let ao0 = self.ao;
+        if self.rq_bad.len() > 256 {
+            let h = self.g.hour;
+            self.rq_bad.retain(|_, v| h - v.1 < 24);
+        }
         while let Some(id) = self.rq.pop_front() {
             let p = match self.rq_t.remove(&id) {
                 Some(p) => p,
@@ -1886,6 +1902,7 @@ impl Sim {
             }
             self.ao = d.o;
             let ta = clock();
+            self.astar_cap = 120_000;
             self.route_own = true;
             let mut ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
             self.route_own = false;
@@ -1899,8 +1916,11 @@ impl Sim {
                 ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
                 self.route_safe = false;
             }
+            self.astar_cap = 400_000;
             if !ok {
                 // no way there: the post is given up; the front hands out a reachable one on its next pass
+                let h = self.g.hour;
+                self.rq_bad.insert(id, ([p[0], p[1]], h));
                 let d = &mut self.g.divs[di];
                 d.cv = None;
                 if let Some(fi) = self.g.fronts.iter().position(|f| f.divs.contains(&id)) {
@@ -2755,7 +2775,8 @@ impl Sim {
                         Some(c) => c,
                         None => continue,
                     };
-                    if !dv.path.is_empty() || dv.enc || self.rq_t.contains_key(&dv.id) || (dv.x - c[0]).hypot(dv.y - c[1]) < CFG.arrive_dist * 2.0 {
+                    let bad = self.rq_bad.get(&dv.id).map(|&(bp, bh)| self.g.hour - bh < 24 && (bp[0] - c[0]).hypot(bp[1] - c[1]) < 1.0).unwrap_or(false);
+                    if !dv.path.is_empty() || dv.enc || bad || self.rq_t.contains_key(&dv.id) || (dv.x - c[0]).hypot(dv.y - c[1]) < CFG.arrive_dist * 2.0 {
                         continue;
                     }
                     let r = self.region_at(c[0], c[1]);

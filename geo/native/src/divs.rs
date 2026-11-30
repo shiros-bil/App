@@ -345,7 +345,7 @@ impl Sim {
         push!(((ti - si) as f64).hypot((tj - sj) as f64) * hmin, s0);
         let mut it = 0;
         let mut found = false;
-        while hn > 0 && it < 400000 {
+        while hn > 0 && it < self.astar_cap {
             it += 1;
             // pop
             let k = a.hk[0] as usize;
