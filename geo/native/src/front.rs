@@ -117,15 +117,13 @@ fn lane_of(t: f32, n: usize) -> usize {
 
 impl Sim {
     pub fn plan_divs(&self, f: &Front) -> Vec<usize> {
-        let mut m: HashMap<u32, usize> = HashMap::with_capacity(self.g.divs.len());
-        for (i, d) in self.g.divs.iter().enumerate() {
-            m.insert(d.id, i);
-        }
-        f.divs.iter().filter_map(|id| m.get(id).copied()).collect()
+        f.divs.iter().filter_map(|&id| self.div_index(id)).collect()
     }
     fn ids_to_idx(&self, ids: &[u32]) -> Vec<usize> {
-        let set: HashSet<u32> = ids.iter().copied().collect();
-        self.g.divs.iter().enumerate().filter(|(_, d)| set.contains(&d.id)).map(|(i, _)| i).collect()
+        let mut v: Vec<usize> = ids.iter().filter_map(|&id| self.div_index(id)).collect();
+        v.sort();
+        v.dedup();
+        v
     }
     // divisions attacking with the plan (all of the front's if no group was chosen)
     pub fn atk_divs(&self, f: &Front) -> Vec<usize> {
@@ -403,7 +401,9 @@ impl Sim {
     pub fn front_geom(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
         let key = (self.ao, t);
         if let Some(c) = self.geo_cache.borrow().get(&key) {
-            if c.0 == self.ctl_ver && c.1 == self.own_ver {
+            // the player's fronts always follow the map exactly; computer nations may use a line up to two
+            // hours old while the map keeps changing (same rules, far fewer rebuilds)
+            if c.1 == self.own_ver && (c.0 == self.ctl_ver || (self.ao != self.g.player && self.g.hour - c.3 < 2)) {
                 return c.2.clone();
             }
         }
@@ -412,7 +412,7 @@ impl Sim {
         if cache.len() > 256 {
             cache.clear();
         }
-        cache.insert(key, (self.ctl_ver, self.own_ver, g.clone()));
+        cache.insert(key, (self.ctl_ver, self.own_ver, g.clone(), self.g.hour));
         g
     }
     fn front_geom_raw(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
@@ -430,31 +430,42 @@ impl Sim {
         let mut bins: HashMap<usize, [f32; 2]> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
         // tiny enemy specks left inside our land are not a front (pockets take them); memo of component size
-        let mut big: HashMap<usize, bool> = HashMap::new();
+        // (0 unknown, 1 small, 2 big) in a flat array over the box and its rim
+        let (mx0, my0) = (gx0 - 1, gy0 - 1);
+        let (mw, mh) = (gx1 + 1 - mx0 + 1, gy1 + 1 - my0 + 1);
+        let mut memo = vec![0u8; mw * mh];
+        let mi = |k: usize| -> Option<usize> {
+            let (i, j) = (k % GW, k / GW);
+            if i >= mx0 && j >= my0 && i - mx0 < mw && j - my0 < mh {
+                Some((j - my0) * mw + i - mx0)
+            } else {
+                None
+            }
+        };
         let mut real_t = |k: usize, s: &Sim| -> bool {
             if s.w.reg[k] == 0 || s.ctrl_of(k) != t {
                 return false;
             }
-            if let Some(&b) = big.get(&k) {
-                return b;
+            if let Some(m) = mi(k) {
+                if memo[m] != 0 {
+                    return memo[m] == 2;
+                }
             }
-            let mut q = vec![k];
-            let mut seen: HashSet<usize> = HashSet::new();
-            seen.insert(k);
+            let mut q: Vec<usize> = Vec::with_capacity(26);
+            q.push(k);
             let mut h = 0;
             let mut is_big = false;
             while h < q.len() && !is_big {
                 let c = q[h];
                 h += 1;
                 for n in [c - 1, c + 1, c - GW, c + GW] {
-                    if n < GW || n + GW >= GW * GH || seen.contains(&n) || s.w.reg[n] == 0 || s.ctrl_of(n) != t {
+                    if n < GW || n + GW >= GW * GH || q.contains(&n) || s.w.reg[n] == 0 || s.ctrl_of(n) != t {
                         continue;
                     }
-                    if big.get(&n) == Some(&true) {
+                    if mi(n).map(|m| memo[m] == 2).unwrap_or(false) {
                         is_big = true;
                         break;
                     }
-                    seen.insert(n);
                     q.push(n);
                     if q.len() >= 25 {
                         is_big = true;
@@ -462,8 +473,10 @@ impl Sim {
                     }
                 }
             }
-            for c in seen {
-                big.insert(c, is_big);
+            for &c in &q {
+                if let Some(m) = mi(c) {
+                    memo[m] = if is_big { 2 } else { 1 };
+                }
             }
             is_big
         };
@@ -2282,20 +2295,40 @@ impl Sim {
         let mut st_map: HashMap<u32, u8> = HashMap::new();
         let mut found: Vec<Vec<u32>> = Vec::new();
         for &t in &wars {
-            let pts = match self.front_geom(t) {
-                Some(g) => g.0,
-                None => continue,
-            };
-            for q in pts.iter().step_by(2) {
-                let k0 = self.cell_at(q[0], q[1]);
-                let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
-                for dj in -1i64..=1 {
-                    for di in -1i64..=1 {
-                        let j = cj + dj;
-                        if j < 1 || j >= GH as i64 - 1 {
-                            continue;
+            // seeds: enemy cells along the front, plus small enemy specks inside our land that are no part of
+            // any front (leftovers an advance walked around): every enemy cell next to our land in our box
+            let mut seeds: Vec<usize> = Vec::new();
+            if let Some(g) = self.front_geom(t) {
+                for q in g.0.iter().step_by(2) {
+                    let k0 = self.cell_at(q[0], q[1]);
+                    let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+                    for dj in -1i64..=1 {
+                        for di in -1i64..=1 {
+                            let j = cj + dj;
+                            if j >= 1 && j < GH as i64 - 1 {
+                                seeds.push(j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize);
+                            }
                         }
-                        let s0 = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                    }
+                }
+            }
+            if let (Some(bt), Some(bm)) = (self.nat_box(t), self.nat_box(me)) {
+                let (x0, y0) = (bt[0].max(bm[0]).max(1), bt[1].max(bm[1]).max(1));
+                let (x1, y1) = (bt[2].min(bm[2]).min(GW - 2), bt[3].min(bm[3]).min(GH - 2));
+                if x1 >= x0 && y1 >= y0 && (x1 - x0 + 1) * (y1 - y0 + 1) <= 3_000_000 {
+                    for j in (y0..=y1).step_by(2) {
+                        for i in (x0..=x1).step_by(2) {
+                            let k = j * GW + i;
+                            if self.w.reg[k] != 0 && self.ctrl_of(k) == t && [k - 1, k + 1, k - GW, k + GW].iter().any(|&n| self.w.reg[n] != 0 && self.ctrl_of(n) == me) {
+                                seeds.push(k);
+                            }
+                        }
+                    }
+                }
+            }
+            {
+                {
+                    for s0 in seeds {
                         if st_map.contains_key(&(s0 as u32)) || pending.contains(&(s0 as u32)) || !en(self, s0) {
                             continue;
                         }
@@ -2471,6 +2504,20 @@ impl Sim {
                 if let Some((fi, _)) = best {
                     self.ao = o;
                     self.rebalance_from(fi, true);
+                }
+            }
+        }
+        // tiny enemy provinces (municipalities with hardly any map cells) closed in by our land are taken
+        if self.g.hour % 12 == 6 {
+            for &o in &owners {
+                self.ao = o;
+                for t in self.wars_of(o) {
+                    let sl: Vec<u32> = self.terr(t).iter().copied().filter(|&r| self.w.rc[r as usize] < 4 && self.g.socc.get(&r) != Some(&o)).collect();
+                    for r in sl {
+                        if self.w.nb[r as usize].iter().all(|&n| { let c = self.g.owner[n as usize]; c == o || (c == t && self.g.socc.get(&n) == Some(&o)) }) || self.sliver_surrounded(o, r) {
+                            self.occupy_sliver(o, r);
+                        }
+                    }
                 }
             }
         }

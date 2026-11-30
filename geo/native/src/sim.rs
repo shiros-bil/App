@@ -281,7 +281,7 @@ pub struct Sim {
     // the nation whose divisions / fronts are being handled right now (the player outside AI turns)
     pub ao: u16,
     pub ai: crate::ai::AiState,
-    pub geo_cache: std::cell::RefCell<HashMap<(u16, u16), (u64, u64, Option<(Vec<[f32; 2]>, Vec<f32>)>)>>,
+    pub geo_cache: std::cell::RefCell<HashMap<(u16, u16), (u64, u64, Option<(Vec<[f32; 2]>, Vec<f32>)>, i64)>>,
 }
 
 #[derive(Clone, Default)]
@@ -504,6 +504,7 @@ impl Sim {
         self.own_ver += 1;
         let p = self.g.player;
         self.ao = p;
+        self.g.divs.sort_by_key(|d| d.id);
         for d in self.g.divs.iter_mut() {
             if d.o == u16::MAX {
                 d.o = p;

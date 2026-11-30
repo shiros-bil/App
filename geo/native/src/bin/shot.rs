@@ -143,6 +143,13 @@ fn main() {
                 let b = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
                 app.s.declare_ai_war(a, b);
             }
+            "aipeace" => {
+                let a = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let b = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
+                app.s.ai.force_buf = true;
+                app.s.sign_peace(a, b, false);
+                app.s.ai.force_buf = false;
+            }
             "log" => {
                 for l in app.s.g.log.iter().take(p.get(1).and_then(|v| v.parse().ok()).unwrap_or(8)) {
                     eprintln!("log: {}", l);
@@ -562,6 +569,11 @@ fn main() {
                 let dr = app.s.g.divs[di].r;
                 let ok = app.s.order_div(di, c[0], c[1], r as u32, false);
                 eprintln!("order {} -> {} path {} toasts {:?} | from reg {} nb {:?}", id, ok, app.s.g.divs[di].path.len(), app.s.toasts, dr, app.w.nb[dr as usize]);
+            }
+            "saveload" => {
+                let j = app.cmd("save", 0, 0, "");
+                let r = app.cmd("load", 0, 0, &j);
+                eprintln!("saveload {} bytes -> {}", j.len(), r);
             }
             "idle" => {
                 let me = app.s.g.player;

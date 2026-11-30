@@ -67,6 +67,9 @@ pub struct App {
     pub pf_acc: std::collections::HashMap<&'static str, f64>,
     pub pf_frames: u32,
     pub pf_ticks: u32,
+    // simulation time allowed per frame (ms): shrinks when frames run long, grows back when there is room,
+    // so the picture keeps 60 fps and the game speed gives way for a moment instead
+    pub tick_budget: f64,
     pub pf_t0: f64,
     pub clock: fn() -> f64,
     pub anx_seen: u64,
@@ -166,6 +169,7 @@ impl App {
             pc_hi_t: 0.0,
             prof: vec![],
             pf_acc: Default::default(),
+            tick_budget: 8.0,
             pf_frames: 0,
             pf_ticks: 0,
             pf_t0: 0.0,
@@ -1409,7 +1413,14 @@ impl App {
             self.s.h_acc = (self.s.h_acc + dt * SPEEDS[self.s.speed] * 24.0).min(480.0);
             let tb0 = clock();
             let mut n = 0;
-            while self.s.h_acc >= 1.0 && n < 480 && (n < 1 || clock() - tb0 < 10.0) {
+            let fms = dt * 1000.0;
+            if fms > 18.0 {
+                self.tick_budget = (self.tick_budget * 0.8).max(2.0);
+            } else if fms < 16.0 {
+                self.tick_budget = (self.tick_budget + 0.25).min(9.0);
+            }
+            let budget = self.tick_budget;
+            while self.s.h_acc >= 1.0 && n < 480 && (n < 1 || clock() - tb0 < budget) {
                 self.s.h_acc -= 1.0;
                 n += 1;
                 self.hour_tick();

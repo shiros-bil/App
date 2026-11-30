@@ -51,6 +51,11 @@ pub struct AiState {
     pub pt: [u32; 7],
     // consecutive encirclement checks per division (+ cut off, - in contact with the main land)
     pub cut: HashMap<u32, i8>,
+    // encirclement check: component label per map cell (pass stamp << 16 | component), reused between passes
+    pub lab: Vec<u32>,
+    pub lab_pass: u32,
+    // tests: the next treaty always draws a buffer zone
+    pub force_buf: bool,
     // divisions pulled out of the line to recover
     pub rest: HashSet<u32>,
     // each nation's reserve (divisions kept off the fronts)
@@ -108,7 +113,7 @@ impl Sim {
             self.hmv = true;
         }
         if !self.g.divs.is_empty() {
-            if self.g.hour % 3 == 1 {
+            if self.g.hour % 4 == 1 {
                 self.encircle_tick();
             }
             self.combat_tick();
@@ -444,6 +449,8 @@ impl Sim {
                             d.x = p[0];
                             d.y = p[1];
                             d.vx = 0.0;
+                d.ox = d.x;
+                d.oy = d.y;
                             d.vy = 0.0;
                             d.r = p[2] as u32;
                         }
@@ -522,23 +529,68 @@ impl Sim {
     // which divisions are cut off: the land their side holds around them is a small piece surrounded only by
     // enemies at war (and the sea). Checked every few hours; a corridor to the main land ends the encirclement.
     pub fn encircle_tick(&mut self) {
-        const LIMIT: usize = 6000;
+        const LIMIT: usize = 3500;
         let n = self.g.divs.len();
         if n == 0 {
             return;
         }
-        // cell -> component id; comp -> encircled?
-        let mut lab: HashMap<u32, u32> = HashMap::new();
+        // cell -> component id (stamped with this pass); comp -> encircled?
+        let mut lab = std::mem::take(&mut self.ai.lab);
+        if lab.len() != GW * GH {
+            lab = vec![0u32; GW * GH];
+        }
+        self.ai.lab_pass = (self.ai.lab_pass + 1) & 0xffff;
+        if self.ai.lab_pass == 0 {
+            lab.iter_mut().for_each(|v| *v = 0);
+            self.ai.lab_pass = 1;
+        }
+        let stamp = self.ai.lab_pass << 16;
+        let get = |lab: &Vec<u32>, k: usize| -> Option<u32> {
+            let v = lab[k];
+            if v & 0xffff0000 == stamp {
+                Some(v & 0xffff)
+            } else {
+                None
+            }
+        };
         let mut comp_enc: Vec<bool> = Vec::new();
         let mut newly: Vec<usize> = Vec::new();
         let mut freed: Vec<usize> = Vec::new();
         for i in 0..n {
             let (o, x, y) = (self.g.divs[i].o, self.g.divs[i].x, self.g.divs[i].y);
-            if self.wars_of(o).is_empty() {
+            let foes = self.wars_of(o);
+            if foes.is_empty() {
                 if self.g.divs[i].enc {
                     freed.push(i);
                 }
                 continue;
+            }
+            // no enemy anywhere near: it cannot be in a pocket (a pocket is at most LIMIT cells across)
+            if !self.g.divs[i].enc {
+                let k0 = self.cell_at(x, y);
+                let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+                let mut near = false;
+                'n: for dj in (-45i64..=45).step_by(3) {
+                    let j = cj + dj;
+                    if j < 0 || j >= GH as i64 {
+                        continue;
+                    }
+                    for di in (-45i64..=45).step_by(3) {
+                        let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                        if self.w.reg[k] != 0 {
+                            let c = self.ctrl_of(k);
+                            if c != o && foes.contains(&c) {
+                                near = true;
+                                break 'n;
+                            }
+                        }
+                    }
+                }
+                if !near {
+                    let id = self.g.divs[i].id;
+                    self.ai.cut.insert(id, -3);
+                    continue;
+                }
             }
             // the division's own land: its cell, or the nearest own cell close by
             let k0 = self.cell_at(x, y);
@@ -570,13 +622,13 @@ impl Sim {
                     !(d.pf != 0 || d.tk.is_some() || !d.path.is_empty() && !d.hold)
                 }
                 Some(s0) => {
-                    if let Some(&c) = lab.get(&(s0 as u32)) {
+                    if let Some(c) = get(&lab, s0) {
                         comp_enc[c as usize]
                     } else {
-                        let cid = comp_enc.len() as u32;
+                        let cid = (comp_enc.len() as u32).min(0xfffe);
                         let tot: u64 = self.terr(o).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
                         let mut st = vec![s0];
-                        lab.insert(s0 as u32, cid);
+                        lab[s0] = stamp | cid;
                         let (mut cnt, mut big, mut en_e, mut wat_e, mut oth_e) = (1usize, false, 0u32, 0u32, 0u32);
                         while let Some(k) = st.pop() {
                             let x = k % GW;
@@ -598,10 +650,10 @@ impl Sim {
                                 }
                                 let c = self.ctrl_of(m);
                                 if c == o {
-                                    if lab.contains_key(&(m as u32)) {
+                                    if get(&lab, m).is_some() {
                                         continue;
                                     }
-                                    lab.insert(m as u32, cid);
+                                    lab[m] = stamp | cid;
                                     cnt += 1;
                                     if cnt >= LIMIT {
                                         big = true;
@@ -644,6 +696,7 @@ impl Sim {
                 freed.push(i);
             }
         }
+        self.ai.lab = lab;
         for &i in &freed {
             self.g.divs[i].enc = false;
         }
@@ -1622,11 +1675,18 @@ impl Sim {
             }
             self.g.socc.remove(&r);
         }
+        // small specks of the loser left closed in by the winner's land go to the winner too (no holes)
+        self.ao = w;
+        // territories first (the specks are found by the nations' new boxes); "small" is measured against
+        // the loser's size before the treaty
+        let l_cells: u64 = self.terr(l).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
+        self.recalc();
+        self.absorb_specks(w, l, l_cells);
         self.recalc();
         let gone = self.terr(l).is_empty();
         let mut extra: Vec<String> = Vec::new();
         // a demilitarised strip on the loser's side of the new border (more likely after a stalemate)
-        if !gone && self.rand() < if total { 0.25 } else { 0.4 } {
+        if !gone && (self.ai.force_buf || self.rand() < if total { 0.25 } else { 0.4 }) {
             if self.buffer_strip(w, l) > 0 {
                 self.ai.pt[3] += 1;
                 extra.push("демилитаризованная зона".into());
@@ -1678,11 +1738,11 @@ impl Sim {
             }
             self.ao = o;
             let k = self.cell_at(self.g.divs[di].x, self.g.divs[di].y);
-            if self.w.reg[k] != 0 && self.ctrl_of(k) == o {
+            if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
                 continue;
             }
             let (dx, dy) = (self.g.divs[di].x, self.g.divs[di].y);
-            let to = self.snap_mine(dx, dy, 40).or_else(|| {
+            let to = self.free_mine(o, dx, dy, 60).or_else(|| {
                 let r = self.terr(o).iter().copied().min_by(|&a, &b| {
                     let (la, lb) = (self.w.lp(a as usize), self.w.lp(b as usize));
                     ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
@@ -1695,6 +1755,8 @@ impl Sim {
                 d.x = t[0];
                 d.y = t[1];
                 d.vx = 0.0;
+                d.ox = d.x;
+                d.oy = d.y;
                 d.vy = 0.0;
                 d.r = t[2] as u32;
                 d.path.clear();
@@ -1745,6 +1807,164 @@ impl Sim {
         self.zone_full = true;
         self.own_ver += 1;
         self.dirty_ui = true;
+    }
+    // nearest cell of o's own land that is not a demilitarised zone, within r cells
+    fn free_mine(&self, o: u16, x: f32, y: f32, rr: i64) -> Option<[f32; 3]> {
+        let k0 = self.cell_at(x, y);
+        let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+        for r in 0..=rr {
+            let mut best: Option<(i64, usize)> = None;
+            for dj in -r..=r {
+                for di in -r..=r {
+                    if di.abs().max(dj.abs()) != r {
+                        continue;
+                    }
+                    let j = cj + dj;
+                    if j < 0 || j >= GH as i64 {
+                        continue;
+                    }
+                    let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                    if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
+                        let d = di * di + dj * dj;
+                        if best.map(|b| d < b.0).unwrap_or(true) {
+                            best = Some((d, k));
+                        }
+                    }
+                }
+            }
+            if let Some((_, k)) = best {
+                return Some([((k % GW) as f32 + 0.5) * MW / GW as f32, ((k / GW) as f32 + 0.5) * crate::topo::MH / GH as f32, (self.w.reg[k] - 1) as f32]);
+            }
+        }
+        None
+    }
+    // groups of l's provinces (many are municipalities with hardly any map cells) enclosed only by w's
+    // provinces (and the sea): they pass to w
+    fn absorb_small_regions(&mut self, w: u16, l: u16, l_cells: u64) {
+        let lim = (l_cells / 15).clamp(40, 800);
+        let regs: Vec<u32> = self.terr(l).clone();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut moved = false;
+        for r0 in regs {
+            if seen.contains(&r0) || self.g.owner[r0 as usize] != l {
+                continue;
+            }
+            let mut comp = vec![r0];
+            let mut st = vec![r0];
+            seen.insert(r0);
+            let (mut ok, mut wn, mut cells) = (true, 0u32, 0u64);
+            while let Some(r) = st.pop() {
+                cells += self.w.rc[r as usize] as u64;
+                for &n in &self.w.nb[r as usize] {
+                    let o = self.g.owner[n as usize];
+                    if o == l {
+                        if seen.insert(n) {
+                            comp.push(n);
+                            st.push(n);
+                        }
+                    } else if o == w {
+                        wn += 1;
+                    } else {
+                        ok = false;
+                    }
+                }
+            }
+            if ok && wn > 0 && cells <= lim {
+                for r in comp {
+                    self.g.owner[r as usize] = w;
+                    self.occ_clear_region(r);
+                }
+                moved = true;
+            }
+        }
+        if moved {
+            self.recalc();
+        }
+    }
+    // l's pieces enclosed by w's land (and the sea) and small: they pass to w
+    fn absorb_specks(&mut self, w: u16, l: u16, l_cells: u64) {
+        self.absorb_small_regions(w, l, l_cells);
+        // the whole of the loser's box: every piece it still holds is checked
+        let bl = match self.nat_box(l) {
+            Some(a) => a,
+            None => return,
+        };
+        let (x0, y0) = (bl[0].max(1), bl[1].max(1));
+        let (x1, y1) = (bl[2].min(GW - 2), bl[3].min(GH - 2));
+        if x1 < x0 || y1 < y0 || (x1 - x0 + 1) * (y1 - y0 + 1) > 4_000_000 {
+            return;
+        }
+        let lim = ((l_cells / 15) as usize).clamp(40, 800);
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut take: Vec<Vec<usize>> = Vec::new();
+        for j in y0..=y1 {
+            for i in x0..=x1 {
+                let k = j * GW + i;
+                if seen.contains(&k) || self.w.reg[k] == 0 || self.ctrl_of(k) != l {
+                    continue;
+                }
+                let mut comp = vec![k];
+                let mut st = vec![k];
+                seen.insert(k);
+                let (mut w_e, mut wat_e, mut oth_e, mut big) = (0u32, 0u32, 0u32, false);
+                while let Some(c) = st.pop() {
+                    for n in [c - 1, c + 1, c - GW, c + GW] {
+                        if n < GW || n >= GW * (GH - 1) {
+                            continue;
+                        }
+                        if self.w.reg[n] == 0 {
+                            wat_e += 1;
+                            continue;
+                        }
+                        let o = self.ctrl_of(n);
+                        if o == w {
+                            w_e += 1;
+                        } else if o != l {
+                            oth_e += 1;
+                        } else if seen.insert(n) {
+                            comp.push(n);
+                            if comp.len() > lim {
+                                big = true;
+                            }
+                            st.push(n);
+                        }
+                    }
+                }
+                if !big && oth_e == 0 && w_e >= 3 && w_e >= wat_e {
+                    take.push(comp);
+                }
+            }
+        }
+        for comp in take {
+            let mut per: HashMap<u32, Vec<usize>> = HashMap::new();
+            for k in comp {
+                per.entry(self.w.reg[k] as u32 - 1).or_default().push(k);
+            }
+            for (r, cells) in per {
+                if self.g.owner[r as usize] == l && cells.len() as u32 >= self.w.rc[r as usize] {
+                    self.g.owner[r as usize] = w;
+                    self.occ_clear_region(r);
+                    continue;
+                }
+                if self.g.owner[r as usize] == w {
+                    // the loser's zone inside our province: simply ours again
+                    for k in cells {
+                        self.set_cell(k, 0);
+                    }
+                    continue;
+                }
+                let gid = {
+                    self.g.gid += 1;
+                    self.g.gid
+                };
+                let name = self.auto_name(w, r);
+                self.g.zones.push(Zone { r, o: w, k: 'a', c: 0, n: name, m: -1, g: gid });
+                let zid = self.g.zones.len() as u16;
+                for k in cells {
+                    self.set_cell(k, zid);
+                }
+            }
+        }
     }
     // part of a province passes to w along the front line: the occupied cells, smoothed into a natural
     // curve (no ragged teeth or straight cuts), holes filled
@@ -1837,47 +2057,87 @@ impl Sim {
             }
         }
     }
-    // the loser's land within a few cells of the new border with w becomes a demilitarised zone
+    // the loser's land within a few cells of the new border with w becomes a demilitarised zone: one unbroken
+    // strip of even depth that follows the border line exactly, through every province it crosses
     fn buffer_strip(&mut self, w: u16, l: u16) -> usize {
-        let regs: Vec<u32> = self.terr(l).iter().copied().filter(|&r| self.w.nb[r as usize].iter().any(|&n| self.g.owner[n as usize] == w)).collect();
-        let mut made = 0;
-        let depth = 3i64;
-        for r in regs {
-            let [x0, y0, x1, y1] = self.cell_box(r as usize);
-            let r1 = (r + 1) as u16;
-            let mut cells: Vec<usize> = Vec::new();
-            for j in y0..=y1 {
-                for i in x0..=x1 {
-                    let k = j * GW + i;
-                    if self.w.reg[k] != r1 || self.ctl[k] != 0 {
-                        continue;
-                    }
-                    let mut near = false;
-                    'o: for dj in -depth..=depth {
-                        for di in -depth..=depth {
-                            if di * di + dj * dj > depth * depth {
-                                continue;
-                            }
-                            let jj = j as i64 + dj;
-                            if jj < 0 || jj >= GH as i64 {
-                                continue;
-                            }
-                            let kk = jj as usize * GW + (i as i64 + di).rem_euclid(GW as i64) as usize;
-                            if self.w.reg[kk] != 0 && self.ctrl_of(kk) == w {
-                                near = true;
-                                break 'o;
-                            }
-                        }
-                    }
-                    if near {
-                        cells.push(k);
-                    }
+        let (bl, bw) = match (self.nat_box(l), self.nat_box(w)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return 0,
+        };
+        let depth = 4i64;
+        let d = depth as usize + 1;
+        let (x0, y0) = (bl[0].max(bw[0].saturating_sub(d)).max(1), bl[1].max(bw[1].saturating_sub(d)).max(1));
+        let (x1, y1) = (bl[2].min(bw[2] + d).min(GW - 2), bl[3].min(bw[3] + d).min(GH - 2));
+        if x1 < x0 || y1 < y0 {
+            return 0;
+        }
+        // distance (in cells) from w's land, by a two-pass chamfer over the box
+        let (bwd, bht) = (x1 - x0 + 1, y1 - y0 + 1);
+        let mut dist = vec![99u8; bwd * bht];
+        for j in 0..bht {
+            for i in 0..bwd {
+                let k = (y0 + j) * GW + x0 + i;
+                if self.w.reg[k] != 0 && self.ctrl_of(k) == w {
+                    dist[j * bwd + i] = 0;
                 }
             }
-            // a strip that would swallow most of a small province is not drawn there
-            if cells.len() < 4 || cells.len() as f64 > self.w.rc[r as usize] as f64 * 0.6 {
-                continue;
+        }
+        for j in 0..bht {
+            for i in 0..bwd {
+                let mut v = dist[j * bwd + i];
+                if i > 0 {
+                    v = v.min(dist[j * bwd + i - 1].saturating_add(2));
+                }
+                if j > 0 {
+                    v = v.min(dist[(j - 1) * bwd + i].saturating_add(2));
+                    if i > 0 {
+                        v = v.min(dist[(j - 1) * bwd + i - 1].saturating_add(3));
+                    }
+                    if i + 1 < bwd {
+                        v = v.min(dist[(j - 1) * bwd + i + 1].saturating_add(3));
+                    }
+                }
+                dist[j * bwd + i] = v;
             }
+        }
+        for j in (0..bht).rev() {
+            for i in (0..bwd).rev() {
+                let mut v = dist[j * bwd + i];
+                if i + 1 < bwd {
+                    v = v.min(dist[j * bwd + i + 1].saturating_add(2));
+                }
+                if j + 1 < bht {
+                    v = v.min(dist[(j + 1) * bwd + i].saturating_add(2));
+                    if i + 1 < bwd {
+                        v = v.min(dist[(j + 1) * bwd + i + 1].saturating_add(3));
+                    }
+                    if i > 0 {
+                        v = v.min(dist[(j + 1) * bwd + i - 1].saturating_add(3));
+                    }
+                }
+                dist[j * bwd + i] = v;
+            }
+        }
+        let lim = (depth * 2) as u8;
+        let mut per: HashMap<u32, Vec<usize>> = HashMap::new();
+        for j in 0..bht {
+            for i in 0..bwd {
+                let v = dist[j * bwd + i];
+                if v == 0 || v > lim {
+                    continue;
+                }
+                let k = (y0 + j) * GW + x0 + i;
+                if self.w.reg[k] == 0 || self.ctl[k] != 0 || self.ctrl_of(k) != l {
+                    continue;
+                }
+                per.entry(self.w.reg[k] as u32 - 1).or_default().push(k);
+            }
+        }
+        let mut regs: Vec<u32> = per.keys().copied().collect();
+        regs.sort();
+        let mut made = 0;
+        for r in regs {
+            let cells = per.remove(&r).unwrap();
             self.g.zones.push(Zone { r, o: l, k: 'b', c: 0, n: "Буферная зона".into(), m: w as i64, g: 0 });
             let zid = self.g.zones.len() as u16;
             for k in cells {
