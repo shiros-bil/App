@@ -134,7 +134,15 @@ impl Sim {
                 len += d;
             }
         }
-        (len / HOLD_SPAN).ceil() as usize
+        let by_len = (len / HOLD_SPAN).ceil() as usize;
+        // a long border against a weak enemy needs no wall of divisions: about two holders for each division the
+        // enemy can bring
+        let f = &self.g.fronts[fi];
+        let en = match f.t {
+            Some(t) => self.g.divs.iter().filter(|d| d.o == t || (d.o != f.o && self.at_war(f.o, d.o) && self.friendly(d.o, t))).count(),
+            None => by_len,
+        };
+        by_len.min(en * 2 + 2)
     }
     pub fn plan_divs(&self, f: &Front) -> Vec<usize> {
         f.divs.iter().filter_map(|&id| self.div_index(id)).collect()

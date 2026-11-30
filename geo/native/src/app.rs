@@ -1509,7 +1509,7 @@ impl App {
             self.pf("карта", clock() - t0);
         }
         // front lines follow captures in real time (not only on the 6-hour cover pass)
-        if now - self.fl_t > 150.0 {
+        if now - self.fl_t > 350.0 {
             self.fl_t = now;
             let t0 = clock();
             let p = self.s.g.player;
