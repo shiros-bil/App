@@ -92,6 +92,36 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
     }
     private fun closePanel() { ui { Native.cmd("close", 0, 0, ""); a.refreshUi() }; sleep(500) }
 
+    private fun kzPeace(r: String): String? {
+        val l = org.json.JSONObject(r).getJSONArray("log")
+        for (i in 0 until l.length()) {
+            val e = l.getString(i)
+            if (e.contains("Казахстан") && (e.contains("Мир") || e.contains("мир") || e.contains("присоединяет"))) return e
+        }
+        return null
+    }
+    private fun aiWar() {
+        click("speed0")
+        var r = gl { Native.cmd("aitest", 0, 0, "ru,kz") }
+        for (i in 0 until 6) r = gl { Native.cmd("aitest", 48, 0, "") }
+        log("AI after 12 days: $r")
+        val o = org.json.JSONObject(r)
+        if (o.getInt("divs") < 10 || o.getInt("fronts") < 2 || o.getInt("offensives") < 1) { log("FAIL AI army ${r}"); fails++ }
+        val kz = natIdx("Казахстан")
+        ui { a.refreshUi() }
+        gl { Native.cmd("zoomnat", kz.toLong(), 0, "") }
+        click("Отладка"); sleep(2500); shot("16_ai_war"); click("Отладка")
+        for (i in 0 until 40) {
+            r = gl { Native.cmd("aitest", 48, 0, "") }
+            if (kzPeace(r) != null) break
+        }
+        log("AI after peace: $r")
+        val pc = kzPeace(r)
+        if (pc == null) { log("FAIL no AI peace") ; fails++ } else log("AI treaty: $pc")
+        ui { a.refreshUi() }
+        sleep(2500); shot("17_ai_peace")
+    }
+
     fun run() {
         try {
             log("START")
@@ -148,6 +178,9 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             sleep(3000); shot("13b_terms")
             click("Подписать мир"); sleep(3000); shot("14_signed")
             click("income"); sleep(15000); shot("14b_income"); click("close")
+            // computer nations at war in the real app: Russia attacks Kazakhstan; the AI must field divisions,
+            // several fronts and offensives, and end the war with a treaty
+            aiWar()
             click("menu"); click("Сохранить"); sleep(1000)
             log("DONE fails=$fails")
         } catch (t: Throwable) {

@@ -46,6 +46,9 @@ pub struct AiState {
     // statistics (for tests): offensives, pincers, called off, destroyed in battle, in pockets, pulled back,
     // counter-attacks, breakthroughs (spearheads), fallback lines drawn
     pub st: [u32; 10],
+    // treaty terms used by the AI: whole provinces, parts along the front, full annexation, buffer zones,
+    // puppets, reparations, white peace
+    pub pt: [u32; 7],
     // divisions pulled out of the line to recover
     pub rest: HashSet<u32>,
     // each nation's reserve (divisions kept off the fronts)
@@ -1422,16 +1425,19 @@ impl Sim {
         // a demilitarised strip on the loser's side of the new border (more likely after a stalemate)
         if !gone && self.rand() < if total { 0.25 } else { 0.4 } {
             if self.buffer_strip(w, l) > 0 {
+                self.ai.pt[3] += 1;
                 extra.push("демилитаризованная зона".into());
             }
         }
-        if !gone && total && l != p && !annex_all && !self.g.pup.contains_key(&w) && self.rand() < 0.6 {
+        let big_win = whole_v.len() + part_v.len() >= 3;
+        if !gone && (total || big_win) && l != p && !annex_all && !self.g.pup.contains_key(&w) && !self.g.pup.contains_key(&l) && self.rand() < if total { 0.6 } else { 0.3 } {
             self.g.pup.insert(l, w);
             self.g.ai_war.retain(|x| x[0] != l && x[1] != l || x.contains(&w));
             if w == p && !self.g.allies.contains(&l) {
                 self.g.allies.push(l);
             }
             extra.push(format!("{} — марионетка", self.nm(l)));
+            self.ai.pt[4] += 1;
         }
         if !gone {
             // what the loser can pay, never more than a fair part of what the winner earns itself
@@ -1439,6 +1445,7 @@ impl Sim {
             if m >= 1.0 && (total || (part_v.len() + whole_v.len() > 0 && self.rand() < 0.5)) {
                 let n = if total { 18 } else { 10 };
                 self.g.reps.push(Rep { from: l, to: w, m, n });
+                self.ai.pt[5] += 1;
                 extra.push(format!("репарации ${}/мес на {} мес.", fmt(m), n));
             }
         }
@@ -1503,6 +1510,14 @@ impl Sim {
             }
         }
         let n = whole_v.len();
+        self.ai.pt[0] += n as u32;
+        self.ai.pt[1] += part_v.len() as u32;
+        if annex_all {
+            self.ai.pt[2] += 1;
+        }
+        if n + part_v.len() == 0 && !gone {
+            self.ai.pt[6] += 1;
+        }
         let mut s = if gone {
             format!("{} полностью присоединяет: {}", self.nm(w), self.nm(l))
         } else if n + part_v.len() > 0 {

@@ -1106,6 +1106,32 @@ impl App {
             }
             "pcclose" => self.s.pc_close(),
             "wars" => return self.wars_json(),
+            // automatic test of the computer nations: optionally start a war "a,b" (iso codes), run `a` game
+            // hours, report what the AI armies did
+            "aitest" => {
+                if !sarg.is_empty() {
+                    let i: Vec<u16> = sarg.split(',').filter_map(|x| self.w.nations.iter().position(|n| n.iso == x).map(|i| i as u16)).collect();
+                    if i.len() == 2 && !self.s.at_war(i[0], i[1]) {
+                        self.s.declare_ai_war(i[0], i[1]);
+                    }
+                }
+                for _ in 0..a.max(0) {
+                    self.hour_tick();
+                }
+                let s = &self.s;
+                let p = s.g.player;
+                let ai_divs = s.g.divs.iter().filter(|d| d.o != p).count();
+                let nats: std::collections::HashSet<u16> = s.g.divs.iter().filter(|d| d.o != p).map(|d| d.o).collect();
+                let ai_fronts = s.g.fronts.iter().filter(|f| f.o != p).count();
+                let execs = s.g.fronts.iter().filter(|f| f.o != p && f.exec).count();
+                let lines = s.g.fronts.iter().filter(|f| f.o != p && f.t.is_none()).count();
+                let st = s.ai.st;
+                let peace = s.g.log.iter().filter(|l| l.contains("Мир:") || l.contains("Белый мир") || l.contains("присоединяет:")).count();
+                let wars = s.g.ai_war.len();
+                return json!({"divs":ai_divs,"nations":nats.len(),"fronts":ai_fronts,"exec":execs,"lines":lines,"wars":wars,"peace_log":peace,
+                  "offensives":st[0],"pincers":st[1],"called_off":st[2],"killed":st[3],"pocketed":st[4],"pulled_back":st[5],"counter":st[6],"spear":st[7],"fallback":st[8],
+                  "date":s.date_str(),"log":s.g.log.iter().take(12).cloned().collect::<Vec<_>>()}).to_string();
+            }
             "fdel" | "fplan" => {
                 if let Some(fi) = self.sel_front.and_then(|id| self.front_idx(id)) {
                     if c == "fdel" {
