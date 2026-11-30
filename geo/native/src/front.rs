@@ -137,12 +137,19 @@ impl Sim {
         let by_len = (len / HOLD_SPAN).ceil() as usize;
         // a long border against a weak enemy needs no wall of divisions: about two holders for each division the
         // enemy can bring
+        // counted in front of this front only (a long border is cut into sectors, each one faces its own part)
         let f = &self.g.fronts[fi];
         let en = match f.t {
-            Some(t) => self.g.divs.iter().filter(|d| d.o == t || (d.o != f.o && self.at_war(f.o, d.o) && self.friendly(d.o, t))).count(),
+            Some(_) => {
+                let pts: Vec<[f32; 2]> = l.iter().step_by(3).copied().collect();
+                self.g.divs
+                    .iter()
+                    .filter(|d| d.o != f.o && self.at_war(f.o, d.o) && pts.iter().any(|q| (q[0] - d.x).abs() < 8.0 && (q[1] - d.y).abs() < 8.0 && (q[0] - d.x).hypot(q[1] - d.y) < 8.0))
+                    .count()
+            }
             None => by_len,
         };
-        by_len.min(en * 2 + 2)
+        by_len.min(en * 3 / 2 + 1)
     }
     pub fn plan_divs(&self, f: &Front) -> Vec<usize> {
         f.divs.iter().filter_map(|&id| self.div_index(id)).collect()
@@ -345,7 +352,8 @@ impl Sim {
         }
         self.snap_mine(q[0], q[1], 8).or_else(|| self.snap_mine(q[0], q[1], 20))
     }
-    // a frontier cell on a broad stretch of the line: at least a third of the land around it (7x7) is ours
+    // a frontier cell on the line itself, not the tip of a thin corridor: at least a fifth of the land around it
+    // (7x7) is ours (a straight or bulging line has a quarter to a half, a corridor's tip much less)
     fn solid_front(&self, me: u16, k: usize) -> bool {
         let (ci, cj) = ((k % GW) as i64, (k / GW) as i64);
         let (mut land, mut mine) = (0, 0);
@@ -365,7 +373,7 @@ impl Sim {
                 }
             }
         }
-        land > 0 && mine * 3 >= land
+        land > 0 && mine * 5 >= land
     }
     fn is_frontier(&self, k: usize) -> bool {
         let me = self.ao;
@@ -1611,8 +1619,15 @@ impl Sim {
             // the advance takes the front line forward as a whole: first only 'solid' frontier cells (with plenty
             // of our land around them), so an attacker never keeps biting the tip of its own thin corridor and
             // drags a long finger deep into the enemy; a tip only when nothing else is left
+            // passes: solid cells of its own lane, solid cells of the two neighbouring lanes, any cell of its own
+            // lane, then anything left
+            let nb_l: Vec<u32> = [lane as i64 - 1, lane as i64 + 1].iter().filter(|&&l| l >= 0 && (l as usize) < n).flat_map(|&l| ll[l as usize].iter().copied()).collect();
             for pass in 0..4 {
-                let lst = if pass % 2 == 0 { &ll[lane] } else { &fa };
+                let lst: &[u32] = match pass {
+                    0 | 2 => &ll[lane],
+                    1 => &nb_l,
+                    _ => &fa,
+                };
                 let need_solid = pass < 2;
                 for &ii in lst.iter() {
                     if a.fr[ii as usize] == 0 {
