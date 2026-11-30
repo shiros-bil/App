@@ -55,7 +55,7 @@ pub struct AiState {
     // nations that already asked the player for peace
     pub asked: HashSet<u16>,
     // statistics (for tests): offensives, pincers, called off, destroyed in battle, in pockets, pulled back,
-    // counter-attacks, breakthroughs (spearheads), fallback lines drawn
+    // counter-attacks, breakthroughs (spearheads), fallback lines drawn, enemy bulges cut off at the neck
     pub st: [u32; 10],
     // treaty terms used by the AI: whole provinces, parts along the front, full annexation, buffer zones,
     // puppets, reparations, white peace
@@ -918,14 +918,19 @@ impl Sim {
         let total: f32 = sect.iter().map(|s| s.2).sum();
         // enough to man every border, and more than the enemy brings (as far as the reserve allows)
         let en: usize = self.g.divs.iter().filter(|d| sect.iter().any(|s| s.0 == d.o)).count();
-        let need = ((total / 1.1 + 2.0) as usize).max((en as f32 * 1.3) as usize + 2);
+        // a nation that was attacked builds up harder (it must hold and then hit back); the aggressor keeps a
+        // steady edge over what it faces
+        let defending = sect.iter().any(|s| s.1 && !self.aggressor(o, s.0));
+        let edge = if defending { 1.5 } else { 1.3 };
+        let need = ((total / 1.1 + 2.0) as usize).max((en as f32 * edge) as usize + 2);
         let have = self.g.divs.iter().filter(|d| d.o == o).count();
         let pool = (self.g.nat[o as usize].army / 10000.0 * 0.85).max(0.0) as usize;
         let target = need.min(have + pool).min(MAX_DIVS);
         let mut made = 0;
         // a nation at war mobilises on credit (its treasury may go into the red; debt costs stability later)
         let credit = if sect.iter().any(|s| s.1) { self.income(o) * 0.06 } else { 0.0 };
-        while have + made < target && made < DIVS_PER_PASS {
+        let per_pass = if defending { DIVS_PER_PASS + 2 } else { DIVS_PER_PASS };
+        while have + made < target && made < per_pass {
             let c = self.div_cost_of(o);
             let n = &self.g.nat[o as usize];
             if n.money + credit < c || n.army < 15000.0 {
@@ -1046,8 +1051,10 @@ impl Sim {
             self.ai.rest.remove(&id);
         }
         let total = self.g.divs.iter().filter(|d| d.o == o).count();
-        // one division in eight stays in reserve behind the line
-        let want_res = if total >= 8 { total / 8 } else { 0 };
+        // one division in eight stays in reserve behind the line (one in five for a nation on the defence: its
+        // reserve is what counter-attacks and closes the breaches)
+        let defending = self.wars_of(o).iter().any(|&t| !self.aggressor(o, t));
+        let want_res = if total >= 8 { total / if defending { 5 } else { 8 } } else { 0 };
         let mut free: Vec<u32> = self.g.divs.iter().filter(|d| d.o == o && !infront.contains(&d.id) && d.path.is_empty() && !self.ai.rest.contains(&d.id)).map(|d| d.id).collect();
         let keep = want_res.min(free.len());
         let res: Vec<u32> = free.drain(..keep).collect();
@@ -1170,8 +1177,10 @@ impl Sim {
                 break;
             }
             let fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t)).collect();
+            // on the defence the reserve looks harder for empty stretches to break through and cut off the attacker
+            let (pr, nd) = if self.aggressor(o, t) { (0.5, 2) } else { (0.75, 3) };
             for fi in fr {
-                if idle.is_empty() || self.rand() > 0.5 {
+                if idle.is_empty() || self.rand() > pr {
                     break;
                 }
                 let u = 0.2 + 0.6 * self.rand() as f32;
@@ -1196,7 +1205,7 @@ impl Sim {
                 let side = (self.rand() as f32 - 0.5) * depth * 0.5;
                 let c = [q[0] + d[0] * depth * 0.5 - d[1] * side, q[1] + d[1] * depth * 0.5 + d[0] * side];
                 let path = bez(q, c, tgt, 8);
-                let n = if idle.len() >= 2 { 2 } else { 1 };
+                let n = nd.min(idle.len());
                 let mut ok = false;
                 for _ in 0..n {
                     let i = idle.remove(0);
@@ -1300,6 +1309,148 @@ impl Sim {
         let c = pl_len(l, 3.0);
         Some(pl_at(l, &c, t))
     }
+    // whether o started its war with t (the aggressor) or was attacked
+    pub fn aggressor(&self, o: u16, t: u16) -> bool {
+        let p = self.g.player;
+        if t == p {
+            return !self.g.war_me.contains(&o);
+        }
+        if o == p {
+            return self.g.war_me.contains(&t);
+        }
+        if self.g.ai_war.iter().any(|w| w[0] == o && w[1] == t) {
+            return true;
+        }
+        false
+    }
+    // strength of o's divisions on its fronts against t, and of t's whole field army
+    fn war_balance(&self, o: u16, t: u16) -> (f32, f32, f32) {
+        let ids: HashSet<u32> = self.g.fronts.iter().filter(|f| f.o == o && f.t == Some(t)).flat_map(|f| f.divs.iter().copied()).collect();
+        let (mut ms, mut org, mut n) = (0f32, 0f32, 0f32);
+        let mut es = 0f32;
+        for d in &self.g.divs {
+            let p = d.str_ * (0.35 + 0.65 * d.org) * self.g.nat[d.o as usize].tech as f32;
+            if d.o == o && ids.contains(&d.id) {
+                ms += p;
+                org += d.org;
+                n += 1.0;
+            } else if d.o == t {
+                es += p;
+            }
+        }
+        (ms, es, if n > 0.0 { org / n } else { 1.0 })
+    }
+    // an enemy bulge into our land: the land of ours t holds is cut off at its base by one plan arrow drawn across
+    // the neck, from flank to flank — the divisions advance to it and the bulge falls into a pocket
+    fn cut_salient(&mut self, o: u16, t: u16, fr: &[usize]) -> Option<usize> {
+        let [x0, y0, x1, y1] = self.nat_box(o)?;
+        let (mut cx, mut cy, mut n) = (0f64, 0f64, 0usize);
+        let mut pts: Vec<[f32; 2]> = Vec::new();
+        let (cwm, chm) = (MW / GW as f32, crate::topo::MH / GH as f32);
+        if (x1 - x0) * (y1 - y0) > 4_000_000 {
+            return None;
+        }
+        for j in (y0..=y1).step_by(2) {
+            for i in (x0..=x1).step_by(2) {
+                let k = j * GW + i;
+                let r = self.w.reg[k];
+                if r != 0 && self.g.owner[r as usize - 1] == o && self.ctrl_of(k) == t {
+                    let (x, y) = ((i as f32 + 0.5) * cwm, (j as f32 + 0.5) * chm);
+                    cx += x as f64;
+                    cy += y as f64;
+                    n += 1;
+                    pts.push([x, y]);
+                }
+            }
+        }
+        // only a real bulge (a few hundred cells), not a scrap of border land
+        if n < 40 {
+            return None;
+        }
+        let c = [(cx / n as f64) as f32, (cy / n as f64) as f32];
+        // where the enemy's own land lies, seen from the bulge
+        let (mut ex, mut ey, mut m) = (0f32, 0f32, 0f32);
+        let rr = 40i64;
+        let k0 = self.cell_at(c[0], c[1]);
+        let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+        for dj in (-rr..=rr).step_by(3) {
+            for di in (-rr..=rr).step_by(3) {
+                let j = cj + dj;
+                if j < 0 || j >= GH as i64 {
+                    continue;
+                }
+                let k = j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize;
+                let r = self.w.reg[k];
+                if r != 0 && self.g.owner[r as usize - 1] == t && self.ctrl_of(k) == t {
+                    ex += di as f32;
+                    ey += dj as f32;
+                    m += 1.0;
+                }
+            }
+        }
+        if m < 4.0 {
+            return None;
+        }
+        let l = ex.hypot(ey).max(1e-3);
+        let d = [ex / l, ey / l * (chm / cwm)];
+        let dl = d[0].hypot(d[1]);
+        let d = [d[0] / dl, d[1] / dl];
+        let pp = [-d[1], d[0]];
+        // extent of the bulge across the direction to the enemy, and how far it reaches toward him
+        let (mut wmin, mut wmax, mut fmax) = (f32::MAX, f32::MIN, f32::MIN);
+        for q in &pts {
+            let (vx, vy) = (q[0] - c[0], q[1] - c[1]);
+            let a = vx * pp[0] + vy * pp[1];
+            wmin = wmin.min(a);
+            wmax = wmax.max(a);
+            fmax = fmax.max(vx * d[0] + vy * d[1]);
+        }
+        let w = wmax - wmin;
+        if w < 2.0 {
+            return None;
+        }
+        // the neck: across the bulge, near the old border (its far end toward the enemy)
+        let neck = [c[0] + d[0] * fmax * 0.8, c[1] + d[1] * fmax * 0.8];
+        let mid = (wmin + wmax) / 2.0;
+        let a = [neck[0] + pp[0] * (wmin - w * 0.15) - d[0] * w * 0.25, neck[1] + pp[1] * (wmin - w * 0.15) - d[1] * w * 0.25];
+        let b = [neck[0] + pp[0] * (wmax + w * 0.15) - d[0] * w * 0.25, neck[1] + pp[1] * (wmax + w * 0.15) - d[1] * w * 0.25];
+        let m0 = [neck[0] + pp[0] * mid + d[0] * w * 0.2, neck[1] + pp[1] * mid + d[1] * w * 0.2];
+        let arrow = bez(a, m0, b, 12);
+        // the sector nearest the neck runs it, if it is free and strong enough against what stands in the bulge
+        let mut best: Option<(usize, f32)> = None;
+        for &fi in fr {
+            let f = &self.g.fronts[fi];
+            if f.exec || f.plan.is_some() || f.line.len() < 2 || self.ai.cool.get(&f.id).map(|&c| self.g.hour < c).unwrap_or(false) {
+                continue;
+            }
+            let dd = f.line.iter().map(|q| wrap_d(q[0], q[1], neck[0], neck[1])).fold(f32::MAX, f32::min);
+            if best.map(|b| dd < b.1).unwrap_or(true) {
+                best = Some((fi, dd));
+            }
+        }
+        let (fi, _) = best?;
+        let (ms, mn) = self.front_str(fi);
+        let (es, _) = self.enemy_near(o, c, w.max(6.0));
+        if mn < 3 || ms < es * 0.9 {
+            return None;
+        }
+        // a cut that cannot start (nothing of the enemy under the arrow) costs the sector nothing: it stays ready
+        self.g.fronts[fi].plan = Some(arrow);
+        self.g.fronts[fi].exec = false;
+        self.g.fronts[fi].atk.clear();
+        self.g.fronts[fi].fol.clear();
+        self.ao = o;
+        if !self.exec_front(fi) {
+            self.g.fronts[fi].plan = None;
+            return None;
+        }
+        let id = self.g.fronts[fi].id;
+        let s: f32 = self.atk_divs(&self.g.fronts[fi]).iter().map(|&d| self.g.divs[d].str_).sum();
+        self.ai.ops.insert(id, (self.g.hour, s));
+        self.ai.st[0] += 1;
+        self.ai.st[9] += 1;
+        Some(fi)
+    }
     fn plan_offensives(&mut self, o: u16, t: u16) {
         let h = self.g.hour;
         let fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o && self.g.fronts[fi].t == Some(t)).collect();
@@ -1308,8 +1459,28 @@ impl Sim {
             let f = &s.g.fronts[fi];
             !f.exec && f.plan.is_none() && f.line.len() >= 2 && s.ai.cool.get(&f.id).map(|&c| h >= c).unwrap_or(true)
         };
-        // superiority of each sector against the enemy divisions in front of it
-        let mut sup: Vec<(usize, f32, usize)> = Vec::new();
+        // the posture in this war. The aggressor attacks — but stands and builds up when it is outnumbered or its
+        // troops are worn out; the attacked side holds its line, builds up, counter-attacks where the attacker is
+        // spent or overstretched, cuts off his bulges and breaks into empty stretches, and goes over to the
+        // offensive itself only once it is clearly the stronger and has its land back
+        let agg = self.aggressor(o, t);
+        let (gms, ges, gorg) = self.war_balance(o, t);
+        let gr = gms / ges.max(1.0);
+        let held = self.held_frac(o);
+        let attack = if agg { !(held < 0.85 && gr < 1.0) } else { gr >= 1.8 && held > 0.97 };
+        let mut used: HashSet<usize> = HashSet::new();
+        // a bulge of the enemy into our land is cut off at its neck (more readily on the defence)
+        if held < 0.995 && self.rand() < if attack { 0.3 } else { 0.6 } {
+            if let Some(fi) = self.cut_salient(o, t, &fr) {
+                used.insert(fi);
+            }
+        }
+        if attack && (gr < 0.8 || gorg < 0.5) && held > 0.9 {
+            // operational pause: hold the line and bring up divisions before the next push
+            return;
+        }
+        // superiority of each sector against the enemy divisions in front of it (and how worn they are)
+        let mut sup: Vec<(usize, f32, usize, f32)> = Vec::new();
         for &fi in &fr {
             if !ready(self, fi) {
                 continue;
@@ -1320,26 +1491,30 @@ impl Sim {
             }
             let l = self.g.fronts[fi].line.clone();
             let mut es = 0.0;
+            let mut eorg = 0.0;
             let mut seen: HashSet<u32> = HashSet::new();
             for q in l.iter().step_by(4) {
                 for d in &self.g.divs {
                     if d.o != o && self.at_war(o, d.o) && !seen.contains(&d.id) && wrap_d(d.x, d.y, q[0], q[1]) < 6.0 {
                         seen.insert(d.id);
                         es += d.str_ * (0.35 + 0.65 * d.org) * self.g.nat[d.o as usize].tech as f32;
+                        eorg += d.org;
                     }
                 }
             }
             let ratio = ms / es.max(1.0);
-            sup.push((fi, ratio, seen.len()));
+            let eorg = if seen.is_empty() { 1.0 } else { eorg / seen.len() as f32 };
+            sup.push((fi, ratio, seen.len(), eorg));
         }
         let need = 1.6 - 0.45 * a;
-        let mut used: HashSet<usize> = HashSet::new();
         // pincers: two neighbouring sectors both strong enough close in behind the enemy where they meet
         for w in 0..sup.len() {
             for v in w + 1..sup.len() {
-                let (fa, ra, _) = sup[w];
-                let (fb, rb, _) = sup[v];
-                if used.contains(&fa) || used.contains(&fb) || ra < need || rb < need {
+                let (fa, ra, _, _) = sup[w];
+                let (fb, rb, _, _) = sup[v];
+                // on the defence a pincer needs a clear edge on both arms
+                let nd = if attack { need } else { need + 0.3 };
+                if used.contains(&fa) || used.contains(&fb) || ra < nd || rb < nd {
                     continue;
                 }
                 let (ea, eb) = match (self.g.fronts[fa].ends, self.g.fronts[fb].ends) {
@@ -1360,7 +1535,7 @@ impl Sim {
                     None => continue,
                 };
                 let (_, en) = self.enemy_near(o, j, 14.0);
-                if en < 2 || self.rand() > 0.75 {
+                if en < 2 || self.rand() > if attack { 0.75 } else { 0.4 } {
                     continue;
                 }
                 if self.pincer(o, t, fa, fb, j) {
@@ -1370,16 +1545,30 @@ impl Sim {
             }
         }
         // single thrusts at the weakest spot of a sector
-        for &(fi, ratio, en) in &sup {
+        for &(fi, ratio, en, eorg) in &sup {
             if used.contains(&fi) {
                 continue;
             }
-            let go = ratio >= need || (en == 0 && ratio > 0.0);
-            if !go || self.rand() as f32 > 0.35 + 0.5 * a {
+            let go = if attack {
+                ratio >= need || (en == 0 && ratio > 0.0)
+            } else {
+                // counter-attack: only a clear edge, an attacker that has spent itself in front of us, or an
+                // empty stretch to break into
+                ratio >= need + 0.6 || (eorg < 0.45 && ratio >= 1.0) || (en == 0 && ratio > 0.0)
+            };
+            let pr = if attack { 0.35 + 0.5 * a } else { 0.5 };
+            if !go || self.rand() as f32 > pr {
                 continue;
             }
             if self.thrust(o, t, fi) {
                 used.insert(fi);
+            }
+        }
+        // the main blow: stronger overall but with no sector strong enough on its own, the aggressor still
+        // strikes on its best sector (the offensive draws more divisions in as it goes)
+        if attack && used.is_empty() && gr >= 1.2 && self.rand() < 0.5 {
+            if let Some(&(fi, _, _, _)) = sup.iter().filter(|x| x.1 >= 0.8).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()) {
+                self.thrust(o, t, fi);
             }
         }
     }

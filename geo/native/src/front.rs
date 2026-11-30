@@ -115,7 +115,23 @@ fn lane_of(t: f32, n: usize) -> usize {
     ((t * n as f32).floor() as i64).clamp(0, n as i64 - 1) as usize
 }
 
+// one holder per this much front line (map units): closer than that the line has no holes
+const HOLD_SPAN: f32 = 2.4;
+
 impl Sim {
+    // the fewest holders that keep a front's whole line manned (the line comes first: attacks only take
+    // what is left over)
+    pub fn min_holders(&self, fi: usize) -> usize {
+        let l = &self.g.fronts[fi].line;
+        let mut len = 0.0;
+        for i in 1..l.len() {
+            let d = (l[i][0] - l[i - 1][0]).hypot(l[i][1] - l[i - 1][1]);
+            if d < 3.0 {
+                len += d;
+            }
+        }
+        (len / HOLD_SPAN).ceil() as usize
+    }
     pub fn plan_divs(&self, f: &Front) -> Vec<usize> {
         f.divs.iter().filter_map(|&id| self.div_index(id)).collect()
     }
@@ -194,8 +210,11 @@ impl Sim {
         // only the divisions nearest to where the arrow starts attack, as many as the arrow's length calls for
         // (never most of the front: the rest keep holding the line; more come only if the attack stalls)
         let alen = self.g.fronts[fi].plan.as_ref().map(|p| pl_len(p, 0.0).last().copied().unwrap_or(0.0)).unwrap_or(0.0);
-        let cap = ((ds.len() * 3) / 5).max(2).min(ds.len());
-        let need = ((alen / 3.0).ceil() as usize + 1).clamp(2, cap);
+        // the front line is manned first: the strike group gets only the divisions the line can spare (and at
+        // most 60% of the front); with too few for both, a small group of one or two still attacks
+        let spare = ds.len().saturating_sub(self.min_holders(fi));
+        let cap = ((ds.len() * 3) / 5).min(spare).max(2.min(ds.len() / 3).max(1)).min(ds.len());
+        let need = ((alen / 3.0).ceil() as usize + 1).min(cap).max(1);
         let _ = r;
         // nearest to the start of the arrow (its first point), not to any spot along a long border
         if let Some(p0) = self.g.fronts[fi].plan.as_ref().and_then(|p| p.first().copied()) {
@@ -2467,6 +2486,80 @@ impl Sim {
             self.toast(if n == 1 { "Котёл закрыт: окружённые войска сдаются".to_string() } else { format!("Котлы закрыты: {}", n) });
         }
     }
+    fn drop_lost_occ(&mut self, o: u16) {
+        const LIMIT: usize = 600;
+        let cells = self.zone_cells(|z| z.k == 'o' && z.o == o);
+        if cells.is_empty() {
+            return;
+        }
+        let set: HashSet<usize> = cells.iter().copied().collect();
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut drop: Vec<usize> = Vec::new();
+        for &s0 in &cells {
+            if seen.contains(&s0) {
+                continue;
+            }
+            // the piece of land o controls around this cell (8-connected), until it reaches o's own land
+            let mut comp = vec![s0];
+            let mut st = vec![s0];
+            seen.insert(s0);
+            let mut tied = false;
+            while let Some(k) = st.pop() {
+                let (x, y) = ((k % GW) as i64, (k / GW) as i64);
+                for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                    let yy = y + dy;
+                    if yy < 1 || yy >= GH as i64 - 1 {
+                        continue;
+                    }
+                    let n = yy as usize * GW + (x + dx).rem_euclid(GW as i64) as usize;
+                    if self.w.reg[n] == 0 || self.ctrl_of(n) != o {
+                        continue;
+                    }
+                    if !set.contains(&n) {
+                        // o's own land (or an annexed piece): the scrap is connected, it stands
+                        tied = true;
+                        break;
+                    }
+                    if seen.insert(n) {
+                        comp.push(n);
+                        st.push(n);
+                    }
+                }
+                if tied || comp.len() > LIMIT {
+                    tied = true;
+                    break;
+                }
+            }
+            if tied {
+                for &c in &comp {
+                    seen.insert(c);
+                }
+                continue;
+            }
+            // any division of o on it or close by (a spearhead, troops in a pocket) keeps it
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for &c in &comp {
+                let (x, y) = (((c % GW) as f32 + 0.5) * MW / GW as f32, ((c / GW) as f32 + 0.5) * MH / GH as f32);
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+            let m = 2.0;
+            let held = self.g.divs.iter().any(|d| d.o == o && d.x >= x0 - m && d.x <= x1 + m && d.y >= y0 - m && d.y <= y1 + m);
+            // a pocket still being taken (wave in progress) is left alone too
+            if !held {
+                drop.extend(comp);
+            }
+        }
+        if drop.is_empty() {
+            return;
+        }
+        for k in drop {
+            self.set_cell(k, 0);
+        }
+        self.own_ver += 1;
+    }
     // an offensive in trouble (worn out or bled) gets two more divisions, the nearest holders of the front
     fn reinforce_attack(&mut self, fi: usize) {
         let atk = self.atk_divs(&self.g.fronts[fi]);
@@ -2487,13 +2580,15 @@ impl Sim {
             .filter(|&d| !set.contains(&self.g.divs[d].id) && self.g.divs[d].org > 0.6 && !self.g.divs[d].enc)
             .map(|d| ((self.g.divs[d].x - cx).hypot(self.g.divs[d].y - cy), self.g.divs[d].id))
             .collect();
-        // never strip the line bare: at least half of the holders stay
-        let keep = cand.len() / 2;
-        if cand.len() <= keep {
+        // never strip the line bare: at least half of the holders stay, and never fewer than the line needs
+        let holders = self.plan_divs(&self.g.fronts[fi]).iter().filter(|&&d| !set.contains(&self.g.divs[d].id)).count();
+        let spare = holders.saturating_sub(self.min_holders(fi));
+        let can = (cand.len() - cand.len() / 2).min(spare).min(2);
+        if can == 0 {
             return;
         }
         cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let add: Vec<u32> = cand.iter().take(2.min(cand.len() - keep)).map(|c| c.1).collect();
+        let add: Vec<u32> = cand.iter().take(can).map(|c| c.1).collect();
         for &id in &add {
             if let Some(i) = self.div_index(id) {
                 let d = &mut self.g.divs[i];
@@ -2556,6 +2651,13 @@ impl Sim {
                     self.ao = o;
                     self.rebalance_from(fi, true);
                 }
+            }
+        }
+        // scraps of our occupation cut off deep in enemy land with none of our troops near them (left by a
+        // division that fell, or by a raid that turned back) are not held by anybody: the land goes back
+        if self.g.hour % 6 == 2 {
+            for &o in &owners {
+                self.drop_lost_occ(o);
             }
         }
         // tiny enemy provinces (municipalities with hardly any map cells) closed in by our land are taken
