@@ -193,44 +193,29 @@ impl Sim {
             })
             .collect();
         dist.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let mut out: Vec<u32> = dist.iter().filter(|x| x.0 <= r).map(|x| x.1).collect();
-        // plus everyone posted on the stretch of front between the plan's two ends (projected onto the front
-        // line), with a margin: the divisions where the arrow starts and ends attack too
-        let line = self.g.fronts[fi].line.clone();
-        if line.len() >= 2 {
-            if let Some(pl) = self.g.fronts[fi].plan.clone() {
-                let c = pl_len(&line, 0.0);
-                let ltot = c[c.len() - 1].max(1e-3);
-                let mut ts: Vec<f32> = vec![pl_proj(&line, &c, pl[0][0], pl[0][1]), pl_proj(&line, &c, pl[pl.len() - 1][0], pl[pl.len() - 1][1])];
-                for &(sx, sy) in start.iter().step_by(4) {
-                    ts.push(pl_proj(&line, &c, sx * MW / GW as f32, sy * MH / GH as f32));
-                }
-                let lo = ts.iter().cloned().fold(f32::MAX, f32::min);
-                let hi = ts.iter().cloned().fold(f32::MIN, f32::max);
-                let spacing = ltot / ds.len().max(1) as f32;
-                let margin = (2.0 * spacing).max(3.0) / ltot;
-                for &d in &ds {
+        // only the divisions nearest to where the arrow starts attack, as many as the arrow's length calls for
+        // (never most of the front: the rest keep holding the line; more come only if the attack stalls)
+        let alen = self.g.fronts[fi].plan.as_ref().map(|p| pl_len(p, 0.0).last().copied().unwrap_or(0.0)).unwrap_or(0.0);
+        let cap = ((ds.len() * 3) / 5).max(2).min(ds.len());
+        let need = ((alen / 3.0).ceil() as usize + 1).clamp(2, cap);
+        let _ = r;
+        // nearest to the start of the arrow (its first point), not to any spot along a long border
+        if let Some(p0) = self.g.fronts[fi].plan.as_ref().and_then(|p| p.first().copied()) {
+            for e in dist.iter_mut() {
+                if let Some(d) = self.div_index(e.1) {
                     let dv = &self.g.divs[d];
-                    let (x, y) = match dv.cv {
-                        Some(cv) => (cv[0], cv[1]),
-                        None => (dv.x, dv.y),
-                    };
-                    let t = pl_proj(&line, &c, x, y);
-                    if t >= lo - margin && t <= hi + margin && !out.contains(&dv.id) {
-                        out.push(dv.id);
+                    let (x, y) = dv.cv.map(|c| (c[0], c[1])).unwrap_or((dv.x, dv.y));
+                    let mut ex = (x - p0[0]).abs();
+                    if ex > MW / 2.0 {
+                        ex = MW - ex;
                     }
+                    e.0 = ex.hypot(y - p0[1]);
                 }
             }
+            dist.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         }
-        // at least one division per ~sector of start line, but never more than the front has
-        let need = ((start.len() as f32 * 2.0 * MW / GW as f32 / CFG.sector_len / 2.0).ceil() as usize).clamp(1, ds.len());
-        let mut i = 0;
-        while out.len() < need.min(2).max(1) && i < dist.len() {
-            if !out.contains(&dist[i].1) {
-                out.push(dist[i].1);
-            }
-            i += 1;
-        }
+        let mut out: Vec<u32> = dist.iter().take(need).map(|x| x.1).collect();
+        let line = self.g.fronts[fi].line.clone();
         // two groups on the attack sector: a strike group that breaks through, and a holding group (every
         // third division along the line) that stays on the front and follows the advance, covering the
         // flanks of the breach as they grow
@@ -2352,8 +2337,12 @@ impl Sim {
                                     comp.push(n as u32);
                                 } else if self.ctrl_of(n) == me {
                                     mine_e += 1;
-                                } else {
+                                } else if self.friendly(self.ctrl_of(n), t) {
+                                    // the enemy's ally: a way out of the pocket
                                     other_e += 1;
+                                } else {
+                                    // a neutral's border closes the ring just like our land does
+                                    mine_e += 1;
                                 }
                             }
                             if big {
@@ -2395,6 +2384,53 @@ impl Sim {
             self.toast(if n == 1 { "Котёл закрыт: окружённые войска сдаются".to_string() } else { format!("Котлы закрыты: {}", n) });
         }
     }
+    // an offensive in trouble (worn out or bled) gets two more divisions, the nearest holders of the front
+    fn reinforce_attack(&mut self, fi: usize) {
+        let atk = self.atk_divs(&self.g.fronts[fi]);
+        if atk.is_empty() {
+            return;
+        }
+        let org = atk.iter().map(|&d| self.g.divs[d].org).sum::<f32>() / atk.len() as f32;
+        let st = atk.iter().map(|&d| self.g.divs[d].str_).sum::<f32>() / atk.len() as f32;
+        if org >= 0.45 && st >= 6500.0 {
+            return;
+        }
+        let set: HashSet<u32> = self.g.fronts[fi].atk.iter().chain(self.g.fronts[fi].fol.iter()).copied().collect();
+        let (cx, cy) = atk.iter().fold((0f32, 0f32), |a, &d| (a.0 + self.g.divs[d].x, a.1 + self.g.divs[d].y));
+        let (cx, cy) = (cx / atk.len() as f32, cy / atk.len() as f32);
+        let mut cand: Vec<(f32, u32)> = self
+            .plan_divs(&self.g.fronts[fi])
+            .into_iter()
+            .filter(|&d| !set.contains(&self.g.divs[d].id) && self.g.divs[d].org > 0.6 && !self.g.divs[d].enc)
+            .map(|d| ((self.g.divs[d].x - cx).hypot(self.g.divs[d].y - cy), self.g.divs[d].id))
+            .collect();
+        // never strip the line bare: at least half of the holders stay
+        let keep = cand.len() / 2;
+        if cand.len() <= keep {
+            return;
+        }
+        cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let add: Vec<u32> = cand.iter().take(2.min(cand.len() - keep)).map(|c| c.1).collect();
+        for &id in &add {
+            if let Some(i) = self.div_index(id) {
+                let d = &mut self.g.divs[i];
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+            }
+        }
+        if add.is_empty() {
+            return;
+        }
+        let n = add.len();
+        self.g.fronts[fi].atk.extend(add);
+        if let Some(a) = self.parea.get_mut(&self.g.fronts[fi].id) {
+            a.nd = 0;
+            a.tot_n = 0;
+        }
+        self.g.fronts[fi].cv_s = 0;
+        self.say(format!("Наступление буксует: в бой введены ещё {} див.", n));
+    }
     pub fn cover_tick(&mut self) {
         self.socc_clean();
         let ao0 = self.ao;
@@ -2435,6 +2471,14 @@ impl Sim {
                 if let Some((fi, _)) = best {
                     self.ao = o;
                     self.rebalance_from(fi, true);
+                }
+            }
+        }
+        if self.g.hour % 24 == 13 {
+            for fi in 0..self.g.fronts.len() {
+                if self.g.fronts[fi].exec {
+                    self.ao = self.g.fronts[fi].o;
+                    self.reinforce_attack(fi);
                 }
             }
         }

@@ -225,7 +225,7 @@ void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
             &gl,
             &format!(
                 "{HDR}{z}layout(location=0) in vec2 aT;layout(location=1) in vec4 aS;layout(location=2) in vec2 aLR;\n\
-uniform highp usampler2D uOwn;uniform float uWC,uWR,uAR;out vec4 vC;out vec2 vM;flat out ivec2 vLR;flat out uvec4 vO;flat out int vMode;\n\
+uniform highp usampler2D uOwn;uniform float uWC,uWR,uAR;out vec4 vC;out vec2 vM;out float vY;flat out ivec2 vLR;flat out uvec4 vO;flat out int vMode;\n\
 void main(){{int l=int(aLR.x+.5),r=int(aLR.y+.5);uvec4 ol=texelFetch(uOwn,rid(l),0);\n\
   bool coast=r>=65535;uvec4 orr=coast?uvec4(99999u):texelFetch(uOwn,rid(r),0);\n\
   vLR=ivec2(l,r);vO=uvec4(ol.r,orr.r,ol.b,coast?0u:orr.b);vMode=0;\n\
@@ -236,20 +236,21 @@ void main(){{int l=int(aLR.x+.5),r=int(aLR.y+.5);uvec4 ol=texelFetch(uOwn,rid(l)
   else if(grp){{hw=0.;col=vec4(0.);}}\n\
   else if(same){{hw=uWR;col=vec4(0.,0.,0.,uAR);}}else{{hw=uWC;col=war?vec4(1.,.27,.27,.85):vec4(0.,0.,0.,.9);}}\n\
   vec2 a=(aS.xy-uCen)*uK+uOff,b=(aS.zw-uCen)*uK+uOff;vec2 d=b-a;float L=length(d);d=L>0.?d/L:vec2(1.,0.);vec2 n=vec2(-d.y,d.x);\n\
-  vec2 p=mix(a,b,aT.x)+d*(aT.x*2.-1.)*hw*.5+n*aT.y*hw;vM=mix(aS.xy,aS.zw,aT.x);\n\
+  vec2 p=mix(a,b,aT.x)+d*(aT.x*2.-1.)*hw*.5+n*aT.y*hw;vM=mix(aS.xy,aS.zw,aT.x);vY=aT.y*hw;\n\
   if(hw<=0.)p=vec2(-9999.);\n\
   gl_Position=toClip(p);vC=col;}}",
                 gw = GW - 1,
                 gh = GH - 1
             ),
             &format!(
-                "#version 300 es\nprecision highp float;precision highp int;\nin vec4 vC;in vec2 vM;flat in ivec2 vLR;flat in uvec4 vO;flat in int vMode;uniform float uWR,uAR;out vec4 o;\n{z}\n\
+                "#version 300 es\nprecision highp float;precision highp int;\nin vec4 vC;in vec2 vM;in float vY;flat in ivec2 vLR;flat in uvec4 vO;flat in int vMode;uniform float uWR,uAR;out vec4 o;\n{z}\n\
 void main(){{if(vMode==0){{o=vC;return;}}\n\
   uint oL=vO.x,oR=vO.y,gL=vO.z,gR=vO.w;\n\
   uvec4 f=zoneNear(vM,vLR.x,1,false);if(f.r==99999u)f=zoneNear(vM,vLR.x,3,false);if(f.r!=99999u){{oL=f.b;gL=f.a&2147483647u;}}\n\
   f=zoneNear(vM,vLR.y,1,false);if(f.r==99999u)f=zoneNear(vM,vLR.y,3,false);if(f.r!=99999u){{oR=f.b;gR=f.a&2147483647u;}}\n\
   if(gL!=0u&&gL==gR)discard;\n\
-  if(oL==oR){{if(uWR<=0.)discard;o=vec4(0.,0.,0.,uAR);return;}}\n\
+  // inside one nation (also where land changed hands): exactly as thin and light as any internal border
+  if(oL==oR){{if(uWR<=0.||abs(vY)>uWR)discard;o=vec4(0.,0.,0.,uAR);return;}}\n\
   o=vC;}}"
             ),
         )?;

@@ -890,6 +890,16 @@ impl Sim {
                     self.plan_bubble(di);
                 } else if !self.g.divs[di].hold {
                     self.occ_trail(me, sx, sy, nx, ny, Some(di));
+                } else {
+                    // a division never just passes through enemy-held land (going to its post, falling back):
+                    // where it walks, the land is taken back
+                    let k = self.cell_at(nx, ny);
+                    if self.w.reg[k] != 0 {
+                        let c = self.ctrl_of(k);
+                        if c != me && self.at_war(me, c) {
+                            self.occ_trail(me, sx, sy, nx, ny, Some(di));
+                        }
+                    }
                 }
             }
             let d = &mut self.g.divs[di];

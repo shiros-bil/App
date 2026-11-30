@@ -160,20 +160,26 @@ impl Sim {
         let ds: f64 = self.g.divs.iter().filter(|d| d.o == o).map(|d| d.str_ as f64 * (0.4 + 0.6 * d.org as f64)).sum();
         (n.army.max(0.0) + ds) * n.tech
     }
+    // what a nation can put into a war: its army now plus what its economy and people can still mobilise
+    // (a giant worn down in one war is still no prey for a small neighbour)
+    pub fn war_pot(&self, o: u16) -> f64 {
+        let n = &self.g.nat[o as usize];
+        self.mil(o) + (self.income(o).max(0.0) * 0.1 + self.pop_of(o).max(0.0) * 0.0005) * n.tech
+    }
     // power of a nation with its overlord / puppets standing behind it
     fn bloc_mil(&self, o: u16) -> f64 {
-        let mut m = self.mil(o);
+        let mut m = self.war_pot(o);
         if let Some(&ov) = self.g.pup.get(&o) {
-            m += self.mil(ov);
+            m += self.war_pot(ov);
         }
         for (&p, &ov) in &self.g.pup {
             if ov == o {
-                m += self.mil(p) * 0.5;
+                m += self.war_pot(p) * 0.5;
             }
         }
         if o == self.g.player {
             for &a in &self.g.allies {
-                m += self.mil(a) * 0.4;
+                m += self.war_pot(a) * 0.4;
             }
         }
         m
@@ -231,6 +237,15 @@ impl Sim {
     fn truce(&self, a: u16, b: u16) -> bool {
         let d = self.g.day;
         self.g.truce.iter().any(|t| ((t[0] == a as i64 && t[1] == b as i64) || (t[0] == b as i64 && t[1] == a as i64)) && t[2] > d)
+    }
+
+    // allies, overlord and puppets: their land is a way out of a pocket; a neutral's border is not
+    pub fn friendly(&self, a: u16, b: u16) -> bool {
+        if a == b || self.is_pup_of(a, b) || self.is_pup_of(b, a) {
+            return true;
+        }
+        let p = self.g.player;
+        (a == p && self.g.allies.contains(&b)) || (b == p && self.g.allies.contains(&a))
     }
 
     // ================= battles =================
@@ -419,6 +434,8 @@ impl Sim {
                     self.route_own = true;
                     let ok = self.order_div(i, p[0], p[1], p[2] as u32, true);
                     self.route_own = false;
+                    // back over our own land if possible; otherwise it fights its way back (taking the land it
+                    // walks over back, see move_divs)
                     if !ok && !self.order_div(i, p[0], p[1], p[2] as u32, true) {
                         // no way back over land it may enter (e.g. the war is over): it is shipped home
                         let ow = self.ctrl_of(k);
@@ -593,8 +610,12 @@ impl Sim {
                                     st.push(m);
                                 } else if self.at_war(o, c) {
                                     en_e += 1;
-                                } else {
+                                } else if self.friendly(o, c) {
+                                    // an ally's land: supply and a way out
                                     oth_e += 1;
+                                } else {
+                                    // a neutral border closes the pocket just like the enemy
+                                    en_e += 1;
                                 }
                             }
                             if big {
