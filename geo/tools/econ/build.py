@@ -43,6 +43,10 @@ def nat_tot(c):
         if g is None: g = sg
         if p is None: p = sp
     return g, p
+try:
+    F20 = json.load(open('f2020.json'))
+except Exception:
+    F20 = {}
 # raw shares per ADM2
 grp = collections.defaultdict(list)
 for i, k in enumerate(keys):
@@ -53,7 +57,8 @@ for c, idx in grp.items():
     G, P = nat_tot(c)
     if G is None or P is None:
         missing.append(c); G = G or 0.0; P = P or 0.0
-    rg = [max(a[i]['tot'], 0) if a[i]['pc'] > 0 else 0 for i in idx]
+    # 2020 GDP of the district: its 2022 total x (GDP per capita 2020 / 2022) from the Kummu tables (f2020.py)
+    rg = [max(a[i]['tot'], 0) * F20.get('|'.join(map(str, keys[i])), 1.0) if a[i]['pc'] > 0 else 0 for i in idx]
     rp = [a[i]['tot'] * 1e6 / a[i]['pc'] if a[i]['pc'] > 0 and a[i]['tot'] > 0 else 0 for i in idx]
     sg, sp = sum(rg), sum(rp)
     for j, i in enumerate(idx):

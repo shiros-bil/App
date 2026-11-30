@@ -37,7 +37,7 @@ for i in range(len(regs)):
         raw[i] = _w[str(i)][0]; how[i] = 'wikidata-%d' % _w[str(i)][1]
 # 1. HRSL
 for i in range(len(regs)):
-    if raw[i] is None and h['cov'][i] >= 0.5:
+    if raw[i] is None and h['cov'][i] >= 0.5 and (h['p'][i] > 0.05 * oldp[i] or oldp[i] == 0):
         raw[i] = h['p'][i]; how[i] = 'hrsl'
 # 3. the rest: census-based shares, put on the same scale as the measured regions of their country
 byc = collections.defaultdict(list)

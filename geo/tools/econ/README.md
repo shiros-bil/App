@@ -11,7 +11,10 @@ Sources
 - Regional GDP split: Kummu et al. (2025), *Downscaled gridded global dataset for GDP per capita (PPP)
   1990–2022*, Scientific Data 12:567 (CC-BY-4.0), ADM2 totals on GADM 4.1 units (48,009 districts),
   read from the PMTiles of github.com/thatguy67/adm2-gdp-map. Each district's share of its country's GDP
-  is applied to the country's 2020 nominal GDP. 89.4 % of the world GDP in that dataset rests on compiled
+  is applied to the country's 2020 nominal GDP. The district totals are brought to 2020 with the dataset's
+  own yearly GDP per capita (Zenodo 10.5281/zenodo.16741980, tabulated_adm2/adm1/adm0_gdp_perCapita.csv):
+  total 2022 x per capita 2020 / 2022 — by the district's own series for 55 % of the world GDP, its ADM1
+  series for 27 %, the national series for 18 % (`f2020.py`). 89.4 % of the world GDP in that dataset rests on compiled
   official subnational statistics (DOSE v2, OECD TL2/TL3, Eurostat NUTS2, national offices), 10.6 % is
   modelled (countries that publish no regional accounts).
 - Official 2020 regional GDP replaces the split where it could be obtained here: India — RBI Handbook of
@@ -47,7 +50,7 @@ Steps
    census shares, scaled to the World Bank 2020 totals).
    Wikidata nominal GDP 2020 (else 2019 / 2021) replaces memory figures where present (China matched them
    to the unit, Canada within ~4 %).
-   Order: build.py -> ne_match.py -> wd.py -> wd_apply.py -> gdp_official.py -> hrsl.py -> pop2020.py -> write.py.
+   Order: f2020.py -> build.py -> ne_match.py -> wd.py -> wd_apply.py -> gdp_official.py -> hrsl.py -> pop2020.py -> write.py.
 5. `write.py` — writes the figures into the map files and nations.json (also fixes two region names:
    Altai Krai and Kyiv Oblast carried their neighbours' names).
 
