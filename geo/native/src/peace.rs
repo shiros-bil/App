@@ -521,35 +521,9 @@ impl Sim {
         self.ao = x;
         self.drop_dead_fronts(me);
         self.ao = me;
-        let terr_me: Vec<u32> = self.terr(me).clone();
-        for di in 0..self.g.divs.len() {
-            if self.g.divs[di].o != me {
-                continue;
-            }
-            let r = self.g.divs[di].r;
-            if self.can_enter(r) {
-                continue;
-            }
-            let (dx, dy) = (self.g.divs[di].x, self.g.divs[di].y);
-            let mut b: i64 = -1;
-            let mut bd = f32::MAX;
-            for &rr in &terr_me {
-                let lp = self.w.lp(rr as usize);
-                let dd = (lp[0] - dx).powi(2) + (lp[1] - dy).powi(2);
-                if dd < bd {
-                    bd = dd;
-                    b = rr as i64;
-                }
-            }
-            if b >= 0 {
-                let lp = self.w.lp(b as usize);
-                let d = &mut self.g.divs[di];
-                d.x = lp[0];
-                d.y = lp[1];
-                d.r = b as u32;
-                d.path.clear();
-            }
-        }
+        // the war is over: both sides' troops on land that is not their own (also a new puppet's) go home
+        self.divs_home(me, x);
+        self.divs_home(x, me);
         let word = if got % 10 == 1 && got % 100 != 11 {
             "территория"
         } else if (2..=4).contains(&(got % 10)) && !(10..20).contains(&(got % 100)) {

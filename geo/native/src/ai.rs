@@ -1816,7 +1816,63 @@ impl Sim {
         self.dirty_ui = true;
     }
     // nearest cell of o's own land that is not a demilitarised zone, within r cells
-    fn free_mine(&self, o: u16, x: f32, y: f32, rr: i64) -> Option<[f32; 3]> {
+    // after a peace treaty: o's divisions standing on land it does not hold (the former enemy, a new puppet,
+    // a buffer zone) are brought back to the nearest own land, and marches that would end abroad are cancelled
+    pub fn divs_home(&mut self, o: u16, x: u16) {
+        let ao0 = self.ao;
+        self.ao = o;
+        for di in 0..self.g.divs.len() {
+            if self.g.divs[di].o != o {
+                continue;
+            }
+            // fine to stay: anywhere but the former enemy's land (or a buffer zone)
+            let own = |s: &Self, px: f32, py: f32| {
+                let k = s.cell_at(px, py);
+                if s.w.reg[k] == 0 {
+                    return true;
+                }
+                if s.is_buf(k) {
+                    return false;
+                }
+                s.ctrl_of(k) != x && s.g.owner[s.w.reg[k] as usize - 1] != x || s.ctrl_of(k) == o
+            };
+            let (dx, dy) = (self.g.divs[di].x, self.g.divs[di].y);
+            if own(self, dx, dy) {
+                if let Some(l) = self.g.divs[di].path.last().copied() {
+                    if !own(self, l[0], l[1]) {
+                        let d = &mut self.g.divs[di];
+                        d.path.clear();
+                        d.cv = None;
+                    }
+                }
+                continue;
+            }
+            let to = self.free_mine(o, dx, dy, 60).or_else(|| {
+                let r = self.terr(o).iter().copied().min_by(|&a, &b| {
+                    let (la, lb) = (self.w.lp(a as usize), self.w.lp(b as usize));
+                    ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
+                })?;
+                let lp = self.w.lp(r as usize);
+                Some([lp[0], lp[1], r as f32])
+            });
+            if let Some(t) = to {
+                let d = &mut self.g.divs[di];
+                d.x = t[0];
+                d.y = t[1];
+                d.ox = d.x;
+                d.oy = d.y;
+                d.vx = 0.0;
+                d.vy = 0.0;
+                d.r = t[2] as u32;
+                d.path.clear();
+                d.cv = None;
+                d.hold = false;
+                d.pf = 0;
+            }
+        }
+        self.ao = ao0;
+    }
+    pub(crate) fn free_mine(&self, o: u16, x: f32, y: f32, rr: i64) -> Option<[f32; 3]> {
         let k0 = self.cell_at(x, y);
         let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
         for r in 0..=rr {

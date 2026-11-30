@@ -2262,6 +2262,11 @@ impl Sim {
             let ids: HashSet<u32> = f.divs.iter().copied().collect();
             for d in self.g.divs.iter_mut() {
                 if ids.contains(&d.id) {
+                    // the war is over for this front: its divisions stop where they are instead of marching on
+                    // to posts (or attack targets) that mean nothing any more
+                    d.path.clear();
+                    d.hold = false;
+                    d.k = 0.0;
                     d.cv = None;
                     d.tk = None;
                     d.ln = None;

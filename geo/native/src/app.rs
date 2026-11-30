@@ -5,6 +5,9 @@ use crate::colors::nat_color;
 use crate::labels::Labels;
 use crate::render::{Renderer, View, TW};
 use crate::sim::{fmt, fmt_n, Sim, SPEEDS};
+
+// minimum sim time per frame (ms) at each game speed
+const TICK_FLOOR: [f64; 5] = [0.0, 6.0, 10.0, 18.0, 30.0];
 use crate::topo::{MH, MW};
 use crate::world::{point_in_rings, World, GH, GW};
 use crate::zones::ZoneTex;
@@ -1410,7 +1413,9 @@ impl App {
             return;
         }
         if self.s.pc.is_none() && !self.paused && self.s.speed > 0 {
-            self.s.h_acc = (self.s.h_acc + dt * SPEEDS[self.s.speed] * 24.0).min(480.0);
+            // backlog kept for at most half a second of game time (more would only make the clock jump)
+            let want = dt * SPEEDS[self.s.speed] * 24.0;
+            self.s.h_acc = (self.s.h_acc + want).min((SPEEDS[self.s.speed] * 12.0).max(2.0));
             let tb0 = clock();
             let mut n = 0;
             let fms = dt * 1000.0;
@@ -1419,7 +1424,9 @@ impl App {
             } else if fms < 16.0 {
                 self.tick_budget = (self.tick_budget + 0.25).min(9.0);
             }
-            let budget = self.tick_budget;
+            // the adaptive budget only trims what the picture needs; each speed keeps a floor of sim time per
+            // frame, so a slow phone runs at fewer fps instead of the game clock crawling
+            let budget = self.tick_budget.max(TICK_FLOOR[self.s.speed]);
             while self.s.h_acc >= 1.0 && n < 480 && (n < 1 || clock() - tb0 < budget) {
                 self.s.h_acc -= 1.0;
                 n += 1;
