@@ -2074,6 +2074,7 @@ impl App {
         let (cw, ch) = (MW / GW as f32 * kd, MH / GH as f32 * kd);
         let pulse = 0.5 + 0.5 * ((self.last_ms / 380.0).sin() as f32);
         let ks = std::mem::take(&mut self.s.ai.kessels);
+        let mut lbls: Vec<(f32, f32, bool, usize, f32, Col, Col)> = Vec::new();
         for kz in &ks {
             let mine = kz.o == me;
             if !mine && !self.s.at_war(me, kz.o) {
@@ -2085,7 +2086,19 @@ impl App {
                 (rgba(255, 190, 40, 0.10 + 0.08 * pulse), rgba(255, 200, 40, 0.6 + 0.3 * pulse), rgba(255, 215, 90, 1.0))
             };
             if labels {
-                self.kessel_label(kz, ox, kd, edge, txt, pulse);
+                if let Some(l) = self.kessel_label_pos(kz, ox, kd) {
+                    // pockets whose labels would overlap share one label (divisions summed, the worst supply)
+                    match lbls.iter_mut().find(|q| q.2 == mine && (q.0 - l.0).abs() < 150.0 * dpr && (q.1 - l.1).abs() < 34.0 * dpr) {
+                        Some(q) => {
+                            let n = q.3 + l.2;
+                            q.0 = (q.0 * q.3 as f32 + l.0 * l.2 as f32) / n as f32;
+                            q.1 = q.1.min(l.1);
+                            q.3 = n;
+                            q.4 = q.4.max(l.3);
+                        }
+                        None => lbls.push((l.0, l.1, mine, l.2, l.3, edge, txt)),
+                    }
+                }
                 continue;
             }
             // only cells the pocket's side still holds
@@ -2130,42 +2143,49 @@ impl App {
                 }
             }
         }
+        for (lx, ly, mine, n, h, edge, txt) in lbls {
+            self.kessel_label(lx, ly, mine, n, h, edge, txt, pulse);
+        }
         self.s.ai.kessels = ks;
     }
-    fn kessel_label(&mut self, kz: &crate::ai::Kessel, ox: f32, kd: f32, edge: Col, txt: Col, pulse: f32) {
+    // where a pocket's label goes (above its topmost division counter), with its division count and the longest
+    // time its divisions have been cut off
+    fn kessel_label_pos(&self, kz: &crate::ai::Kessel, ox: f32, kd: f32) -> Option<(f32, f32, usize, f32)> {
         let dpr = self.dpr;
-        let mine = kz.o == self.s.g.player;
         let ds: Vec<&crate::sim::Div> = kz.divs.iter().filter_map(|id| self.s.div_index(*id).map(|i| &self.s.g.divs[i])).collect();
         if ds.is_empty() {
-            return;
+            return None;
         }
-        // the copy of the map in view, centred on the pocket's divisions; the label sits above the topmost counter
         let x0 = -ox / kd;
-        let wrap = |mut x: f32| {
-            while x < x0 {
-                x += MW;
-            }
-            while x > x0 + MW {
-                x -= MW;
-            }
-            x
-        };
+        let mut x = kz.x;
+        while x < x0 {
+            x += MW;
+        }
+        while x > x0 + MW {
+            x -= MW;
+        }
         let pos = |d: &crate::sim::Div| if d.vx != 0.0 || d.vy != 0.0 { [d.vx, d.vy] } else { [d.x, d.y] };
-        let lx = wrap(kz.x) * kd + ox;
+        let lx = x * kd + ox;
         let top = ds.iter().map(|d| pos(d)[1]).fold(f32::MAX, f32::min);
         let ly = top * kd + self.cam.y - 30.0 * dpr;
         if lx < -200.0 * dpr || lx > self.sw + 200.0 * dpr || ly < -40.0 * dpr || ly > self.sh + 40.0 * dpr {
-            return;
+            return None;
         }
-        let h_min = ds.iter().map(|d| d.enc_h).fold(f32::MAX, f32::min);
-        let left = crate::ai::SUPPLY_GRACE - h_min;
+        // supply runs out first for the division cut off longest (it counts down from the earliest one)
+        let h = ds.iter().map(|d| d.enc_h).fold(0f32, f32::max);
+        Some((lx, ly, ds.len(), h))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn kessel_label(&mut self, lx: f32, ly: f32, mine: bool, n: usize, h_max: f32, edge: Col, txt: Col, pulse: f32) {
+        let dpr = self.dpr;
+        let left = crate::ai::SUPPLY_GRACE - h_max;
         let sup = if left > 0.0 {
             let h = left.ceil() as i64;
             if h >= 24 { format!("снабжение {} д {} ч", h / 24, h % 24) } else { format!("снабжение {} ч", h) }
         } else {
             "без снабжения".to_string()
         };
-        let t1 = if mine { format!("КОТЁЛ · {} див.", ds.len()) } else { format!("КОТЁЛ ПРОТИВНИКА · {} див.", ds.len()) };
+        let t1 = if mine { format!("КОТЁЛ · {} див.", n) } else { format!("КОТЁЛ ПРОТИВНИКА · {} див.", n) };
         let px = 11.0 * dpr;
         let w1 = self.at.measure(0, &t1, px);
         let w2 = self.at.measure(0, &sup, px * 0.85);
