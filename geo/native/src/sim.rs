@@ -83,6 +83,9 @@ pub struct Div {
     // cut off in a pocket: no supply, loses strength and organisation every hour, cannot break out alone
     #[serde(default)]
     pub enc: bool,
+    // hours spent in the pocket (supply runs out after SUPPLY_GRACE, as in HOI4)
+    #[serde(default)]
+    pub enc_h: f32,
     // division's organisation / morale 0..1 (falls in battle, recovers at rest)
     #[serde(default = "one")]
     pub org: f32,

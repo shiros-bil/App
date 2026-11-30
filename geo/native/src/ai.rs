@@ -19,6 +19,17 @@ const K_ORG: f32 = 0.017;
 const ORG_BROKEN: f32 = 0.22;
 // a division under this strength is destroyed
 const STR_DEAD: f32 = 1500.0;
+// encirclement (HOI4-like): hours a cut-off division lives on what it carries before supply runs out
+pub const SUPPLY_GRACE: f32 = 48.0;
+// after that, every hour: strength lost to hunger, cold and desertion, and organisation lost
+const ENC_ATTRITION: f32 = 45.0;
+const ENC_ORG_LOSS: f32 = 0.02;
+// combat power of a starving division
+const ENC_POWER: f32 = 0.6;
+// a cut-off division that loses a battle (its organisation gone) has nowhere to retreat: it is destroyed
+const ENC_ORG_DEAD: f32 = 0.05;
+// a breakout needs at least this much organisation
+pub const BREAKOUT_ORG: f32 = 0.3;
 // a nation never declares war unless its military is this many times the target's
 const WAR_RATIO: f64 = 1.6;
 const WAR_RATIO_PLAYER: f64 = 2.0;
@@ -58,8 +69,21 @@ pub struct AiState {
     pub force_buf: bool,
     // divisions pulled out of the line to recover
     pub rest: HashSet<u32>,
+    // pockets on the map (recomputed with every encirclement check): for drawing and the UI
+    pub kessels: Vec<Kessel>,
     // each nation's reserve (divisions kept off the fronts)
     pub res: HashMap<u16, Vec<u32>>,
+}
+
+// one pocket: the land a side still holds inside the ring, and its divisions there
+#[derive(Clone, Default)]
+pub struct Kessel {
+    pub o: u16,
+    pub cells: Vec<u32>,
+    pub divs: Vec<u32>,
+    // label point (map units)
+    pub x: f32,
+    pub y: f32,
 }
 
 pub fn pk(a: u16, b: u16) -> u32 {
@@ -287,11 +311,29 @@ impl Sim {
                 self.w.reg[k] != 0 && self.ctrl_of(k) == d.o
             })
             .collect();
-        let pw: Vec<f32> = (0..n).map(|i| self.g.divs[i].str_ * tech[i] * (0.35 + 0.65 * self.g.divs[i].org)).collect();
+        let pw: Vec<f32> = (0..n)
+            .map(|i| {
+                let d = &self.g.divs[i];
+                let sup = if d.enc && d.enc_h > SUPPLY_GRACE { ENC_POWER } else { 1.0 };
+                d.str_ * tech[i] * (0.35 + 0.65 * d.org) * sup
+            })
+            .collect();
         // an entrenched division on its own land takes less from an attack
         // an entrenched division on its own land takes less from an attack — but not one cut off in a pocket,
         // which takes more
-        let def: Vec<f32> = (0..n).map(|i| if self.g.divs[i].enc { 1.5 } else if !atk[i] && own[i] { 0.6 } else { 1.0 }).collect();
+        // (more so once its supply is gone)
+        let def: Vec<f32> = (0..n)
+            .map(|i| {
+                let d = &self.g.divs[i];
+                if d.enc {
+                    if d.enc_h > SUPPLY_GRACE { 1.5 } else { 1.15 }
+                } else if !atk[i] && own[i] {
+                    0.6
+                } else {
+                    1.0
+                }
+            })
+            .collect();
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         let mut cnt = vec![0u32; n];
         for i in 0..n {
@@ -306,7 +348,8 @@ impl Sim {
                                 continue;
                             }
                             let e = &self.g.divs[j];
-                            if e.o == d.o || !(atk[i] || atk[j]) {
+                            // the ring presses a pocket: troops cut off are always in battle with it
+                            if e.o == d.o || !(atk[i] || atk[j] || d.enc || e.enc) {
                                 continue;
                             }
                             if wrap_d(d.x, d.y, e.x, e.y) > CONTACT || !self.at_war(d.o, e.o) {
@@ -339,31 +382,40 @@ impl Sim {
         }
         let mut dead: Vec<usize> = Vec::new();
         let mut starved = 0u32;
+        let mut annihil = 0u32;
         for i in 0..n {
             let o = self.g.divs[i].o;
             let d = &mut self.g.divs[i];
-            // a pocket: no food, fuel or ammunition — strength and order melt away within two or three days
+            // a pocket (as in HOI4): for SUPPLY_GRACE hours the division lives on what it carries, with no
+            // reinforcements and no rest; then hunger and desertion eat its strength and order. One that loses a
+            // battle inside the ring has nowhere to retreat and is destroyed outright.
             if d.enc {
-                d.str_ -= 160.0;
-                d.org = (d.org - 0.035).max(0.0);
-                if d.str_ < STR_DEAD {
-                    dead.push(i);
-                    starved += 1;
-                    continue;
+                d.enc_h += 1.0;
+                if d.enc_h > SUPPLY_GRACE {
+                    // no land of its own around it at all: it is pressed from every side and goes faster
+                    let k = if own[i] { 1.0 } else { 3.0 };
+                    d.str_ -= ENC_ATTRITION * k;
+                    d.org = (d.org - ENC_ORG_LOSS * k).max(0.0);
                 }
                 if cnt[i] > 0 {
                     d.str_ -= dm[i];
                     d.org = (d.org - om[i]).max(0.0);
                     d.eng = eng[i];
-                    if d.str_ < STR_DEAD {
+                    if d.org <= ENC_ORG_DEAD {
                         dead.push(i);
-                        starved += 1;
+                        annihil += 1;
+                        continue;
                     }
                 } else {
                     d.eng = 0;
                 }
+                if d.str_ < STR_DEAD {
+                    dead.push(i);
+                    starved += 1;
+                }
                 continue;
             }
+            d.enc_h = 0.0;
             if cnt[i] > 0 {
                 d.str_ -= dm[i];
                 d.org = (d.org - om[i]).max(0.0);
@@ -392,6 +444,7 @@ impl Sim {
             let mut lost_p = 0;
             let mut kill_p = 0;
             let mut lost_enc = 0;
+            let mut kill_enc = 0;
             for &i in &dead {
                 let d = &self.g.divs[i];
                 if d.o == p {
@@ -401,6 +454,9 @@ impl Sim {
                     }
                 } else if self.at_war(p, d.o) {
                     kill_p += 1;
+                    if d.enc {
+                        kill_enc += 1;
+                    }
                 }
             }
             if lost_p > 0 {
@@ -409,12 +465,12 @@ impl Sim {
                 self.toast(s);
             }
             if kill_p > 0 {
-                let s = format!("Разгромлено дивизий противника: {}", kill_p);
+                let s = if kill_enc > 0 { format!("Разгромлено дивизий противника: {} (из них в котле: {})", kill_p, kill_enc) } else { format!("Разгромлено дивизий противника: {}", kill_p) };
                 self.add_log(s.clone());
                 self.toast(s);
             }
-            self.ai.st[3] += dead.len() as u32 - starved;
-            self.ai.st[4] += starved;
+            self.ai.st[3] += dead.len() as u32 - starved - annihil;
+            self.ai.st[4] += starved + annihil;
             self.remove_divs(dead);
         }
         // every few hours: divisions cut off on enemy-held cells (their post overrun) fall back to own land
@@ -554,6 +610,10 @@ impl Sim {
             }
         };
         let mut comp_enc: Vec<bool> = Vec::new();
+        // cells of each component walked (kept for pockets only)
+        let mut comp_cells: Vec<Vec<u32>> = Vec::new();
+        // division -> its component (None: no land of its own under or near it)
+        let mut div_comp: Vec<Option<u32>> = vec![None; n];
         let mut newly: Vec<usize> = Vec::new();
         let mut freed: Vec<usize> = Vec::new();
         for i in 0..n {
@@ -623,11 +683,13 @@ impl Sim {
                 }
                 Some(s0) => {
                     if let Some(c) = get(&lab, s0) {
+                        div_comp[i] = Some(c);
                         comp_enc[c as usize]
                     } else {
                         let cid = (comp_enc.len() as u32).min(0xfffe);
                         let tot: u64 = self.terr(o).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
                         let mut st = vec![s0];
+                        let mut cells: Vec<u32> = vec![s0 as u32];
                         lab[s0] = stamp | cid;
                         let (mut cnt, mut big, mut en_e, mut wat_e, mut oth_e) = (1usize, false, 0u32, 0u32, 0u32);
                         while let Some(k) = st.pop() {
@@ -660,6 +722,7 @@ impl Sim {
                                         continue;
                                     }
                                     lab[m] = stamp | cid;
+                                    cells.push(m as u32);
                                     cnt += 1;
                                     if cnt >= LIMIT {
                                         big = true;
@@ -684,6 +747,8 @@ impl Sim {
                         let e = !big && oth_e == 0 && en_e > 0 && en_e >= wat_e && (cnt as f64) < tot as f64 * 0.5;
 
                         comp_enc.push(e);
+                        comp_cells.push(if e { cells } else { Vec::new() });
+                        div_comp[i] = Some(cid);
                         e
                     }
                 }
@@ -706,7 +771,43 @@ impl Sim {
         self.ai.lab = lab;
         for &i in &freed {
             self.g.divs[i].enc = false;
+            self.g.divs[i].enc_h = 0.0;
         }
+        // the pockets for the map: each closed piece of land with cut-off divisions in it; divisions with no land
+        // of their own left around them form a pocket of their own (no area, just the label)
+        let mut ks: Vec<crate::ai::Kessel> = Vec::new();
+        let mut by_comp: HashMap<u32, usize> = HashMap::new();
+        for i in 0..n {
+            let d = &self.g.divs[i];
+            if !d.enc {
+                continue;
+            }
+            let ki = match div_comp[i].filter(|&c| comp_enc.get(c as usize).copied().unwrap_or(false)) {
+                Some(c) => *by_comp.entry(c).or_insert_with(|| {
+                    ks.push(crate::ai::Kessel { o: d.o, cells: std::mem::take(&mut comp_cells[c as usize]), ..Default::default() });
+                    ks.len() - 1
+                }),
+                None => {
+                    // join a landless pocket of the same side close by
+                    match ks.iter().position(|k| k.cells.is_empty() && k.o == d.o && (k.x / k.divs.len() as f32 - d.x).abs() < 6.0 && (k.y / k.divs.len() as f32 - d.y).abs() < 6.0) {
+                        Some(p) => p,
+                        None => {
+                            ks.push(crate::ai::Kessel { o: d.o, ..Default::default() });
+                            ks.len() - 1
+                        }
+                    }
+                }
+            };
+            ks[ki].divs.push(d.id);
+            ks[ki].x += d.x;
+            ks[ki].y += d.y;
+        }
+        for k in ks.iter_mut() {
+            let n = k.divs.len().max(1) as f32;
+            k.x /= n;
+            k.y /= n;
+        }
+        self.ai.kessels = ks;
         if self.ai.cut.len() > 4 * n + 64 {
             let ids: HashSet<u32> = self.g.divs.iter().map(|d| d.id).collect();
             self.ai.cut.retain(|k, _| ids.contains(k));

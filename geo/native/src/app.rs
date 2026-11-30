@@ -555,11 +555,19 @@ impl App {
                 if self.s.sel_div.is_some() {
                     if let Some(i) = self.s.div_index(id) {
                         let d = &self.s.g.divs[i];
+                        let enc = if d.enc {
+                            let left = crate::ai::SUPPLY_GRACE - d.enc_h;
+                            if left > 0.0 { format!(" · В КОТЛЕ: снабжение ещё {} ч", left.ceil()) } else { " · В КОТЛЕ: без снабжения".to_string() }
+                        } else {
+                            String::new()
+                        };
                         let msg = if !d.path.is_empty() {
                             let pr = (100.0 * d.p_done / d.p_tot.max(1.0)).round();
-                            format!("{} дивизия · {} · {}% · прибытие через {}", d.n, fmt_n(d.str_ as f64), pr, fmt_eta(self.s.div_eta(d)))
+                            format!("{} дивизия · {} · орг. {}%{} · {}% · прибытие через {}", d.n, fmt_n(d.str_ as f64), (d.org * 100.0).round(), enc, pr, fmt_eta(self.s.div_eta(d)))
+                        } else if d.enc {
+                            format!("{} дивизия · {} · орг. {}%{} · нажмите куда прорываться", d.n, fmt_n(d.str_ as f64), (d.org * 100.0).round(), enc)
                         } else {
-                            format!("{} дивизия · {} · нажмите куда идти", d.n, fmt_n(d.str_ as f64))
+                            format!("{} дивизия · {} · орг. {}% · нажмите куда идти", d.n, fmt_n(d.str_ as f64), (d.org * 100.0).round())
                         };
                         self.s.toast(msg);
                     }
@@ -1808,6 +1816,7 @@ impl App {
                 self.draw_plan_dbg(ox, kd);
                 self.draw_cover_dbg(ox, kd);
             }
+            self.draw_kessels(ox, kd);
             self.draw_divs(ox, kd);
         }
         self.draw_labels(ox, kd);
@@ -2042,6 +2051,106 @@ impl App {
             self.batch.polyline(&p, 3.0 * dpr, c);
         }
     }
+    // pockets (HOI4-like): the land still held inside the ring is tinted and outlined, pulsing red for our
+    // own troops cut off and amber for an enemy we have encircled, with a label: divisions and supply left
+    fn draw_kessels(&mut self, ox: f32, kd: f32) {
+        if self.s.ai.kessels.is_empty() {
+            return;
+        }
+        let dpr = self.dpr;
+        let me = self.s.g.player;
+        let (cw, ch) = (MW / GW as f32 * kd, MH / GH as f32 * kd);
+        let pulse = 0.5 + 0.5 * ((self.last_ms / 380.0).sin() as f32);
+        let ks = std::mem::take(&mut self.s.ai.kessels);
+        for kz in &ks {
+            let mine = kz.o == me;
+            if !mine && !self.s.at_war(me, kz.o) {
+                continue;
+            }
+            let (fill, edge, txt) = if mine {
+                (rgba(255, 30, 30, 0.10 + 0.12 * pulse), rgba(255, 40, 40, 0.65 + 0.35 * pulse), rgba(255, 90, 90, 1.0))
+            } else {
+                (rgba(255, 190, 40, 0.10 + 0.08 * pulse), rgba(255, 200, 40, 0.6 + 0.3 * pulse), rgba(255, 215, 90, 1.0))
+            };
+            // only cells the pocket's side still holds
+            let set: std::collections::HashSet<u32> = kz.cells.iter().copied().filter(|&c| self.s.w.reg[c as usize] != 0 && self.s.ctrl_of(c as usize) == kz.o).collect();
+            let sx = |i: usize| -> f32 {
+                // the copy of the map closest to the label keeps the pocket in one piece over the date line
+                let mut x = i as f32 * MW / GW as f32;
+                while x - kz.x > MW / 2.0 {
+                    x -= MW;
+                }
+                while x - kz.x < -MW / 2.0 {
+                    x += MW;
+                }
+                x * kd + ox
+            };
+            for &c in &set {
+                let (i, j) = (c as usize % GW, c as usize / GW);
+                let (x, y) = (sx(i), j as f32 * ch + self.cam.y);
+                if x < -cw || x > self.sw + cw || y < -ch || y > self.sh + ch {
+                    continue;
+                }
+                self.batch.rect(x, y, cw + 0.3, ch + 0.3, fill);
+                let lw = 1.6 * dpr;
+                let has = |di: i64, dj: i64| {
+                    let jj = j as i64 + dj;
+                    if jj < 0 || jj >= GH as i64 {
+                        return false;
+                    }
+                    set.contains(&((jj as usize * GW + (i as i64 + di).rem_euclid(GW as i64) as usize) as u32))
+                };
+                if !has(-1, 0) {
+                    self.batch.line([x, y], [x, y + ch], lw, edge);
+                }
+                if !has(1, 0) {
+                    self.batch.line([x + cw, y], [x + cw, y + ch], lw, edge);
+                }
+                if !has(0, -1) {
+                    self.batch.line([x, y], [x + cw, y], lw, edge);
+                }
+                if !has(0, 1) {
+                    self.batch.line([x, y + ch], [x + cw, y + ch], lw, edge);
+                }
+            }
+            // label
+            let mut x = kz.x;
+            let x0 = -ox / kd;
+            while x < x0 {
+                x += MW;
+            }
+            while x > x0 + MW {
+                x -= MW;
+            }
+            let (lx, ly) = (x * kd + ox, kz.y * kd + self.cam.y - 22.0 * dpr);
+            if lx < -200.0 * dpr || lx > self.sw + 200.0 * dpr || ly < -40.0 * dpr || ly > self.sh + 40.0 * dpr {
+                continue;
+            }
+            let ds: Vec<&crate::sim::Div> = kz.divs.iter().filter_map(|id| self.s.div_index(*id).map(|i| &self.s.g.divs[i])).collect();
+            if ds.is_empty() {
+                continue;
+            }
+            let h_min = ds.iter().map(|d| d.enc_h).fold(f32::MAX, f32::min);
+            let left = crate::ai::SUPPLY_GRACE - h_min;
+            let sup = if left > 0.0 {
+                let h = left.ceil() as i64;
+                if h >= 24 { format!("снабжение {} д {} ч", h / 24, h % 24) } else { format!("снабжение {} ч", h) }
+            } else {
+                "без снабжения".to_string()
+            };
+            let t1 = if mine { format!("КОТЁЛ · {} див.", ds.len()) } else { format!("КОТЁЛ ПРОТИВНИКА · {} див.", ds.len()) };
+            let px = 11.0 * dpr;
+            let w1 = self.batch.text(&mut self.at, 0, &t1, -10000.0, -10000.0, px, rgba(0, 0, 0, 0.0), None, 0);
+            let w2 = self.batch.text(&mut self.at, 0, &sup, -10000.0, -10000.0, px * 0.85, rgba(0, 0, 0, 0.0), None, 0);
+            let w = w1.max(w2) + 12.0 * dpr;
+            self.batch.rect(lx - w / 2.0, ly - 9.0 * dpr, w, 26.0 * dpr, rgba(10, 10, 10, 0.78));
+            self.batch.rect_line(lx - w / 2.0, ly - 9.0 * dpr, w, 26.0 * dpr, 1.2 * dpr, edge);
+            self.batch.text(&mut self.at, 0, &t1, lx, ly - 1.0 * dpr, px, txt, None, 1);
+            let sc = if left > 0.0 { rgba(230, 230, 230, 1.0) } else { rgba(255, 70, 70, 0.6 + 0.4 * pulse) };
+            self.batch.text(&mut self.at, 0, &sup, lx, ly + 10.0 * dpr, px * 0.85, sc, None, 1);
+        }
+        self.s.ai.kessels = ks;
+    }
     fn draw_divs(&mut self, ox: f32, kd: f32) {
         let k = self.cam.k;
         if self.s.g.divs.is_empty() || k < 1.8 {
@@ -2117,7 +2226,7 @@ impl App {
         // and each stack is drawn at its members' mean position (highlighted if any member is selected).
         let cm = (15.0 * dpr / kd).log2().ceil().exp2();
         let mut cells: std::collections::HashMap<(i32, i32), usize> = std::collections::HashMap::new();
-        let mut sprites: Vec<([f32; 2], bool, f32, u32, u16)> = Vec::new();
+        let mut sprites: Vec<([f32; 2], bool, f32, u32, u16, bool)> = Vec::new();
         for d in divs {
             let ip = ipos(d);
             let (x, y) = ((ip[0] as f64 * kd as f64 + ox as f64) as f32, (ip[1] as f64 * kd as f64 + self.cam.y as f64) as f32);
@@ -2135,16 +2244,22 @@ impl App {
                     s.1 |= is_s;
                     s.2 = s.2.min(d.str_);
                     s.3 += 1;
+                    s.5 |= d.enc;
                     continue;
                 }
                 cells.insert(key, sprites.len());
             }
-            sprites.push(([x, y], is_s, d.str_, 1, d.o));
+            sprites.push(([x, y], is_s, d.str_, 1, d.o, d.enc));
         }
-        let sprites: Vec<([f32; 2], bool, f32, u32, u16)> = sprites.into_iter().map(|(p, s, st, n, o)| ([p[0] / n as f32, p[1] / n as f32], s, st, n, o)).collect();
-        for &(p, is_s, st, _, o) in &sprites {
+        let sprites: Vec<([f32; 2], bool, f32, u32, u16, bool)> = sprites.into_iter().map(|(p, s, st, n, o, e)| ([p[0] / n as f32, p[1] / n as f32], s, st, n, o, e)).collect();
+        let blink = 0.5 + 0.5 * ((self.last_ms / 220.0).sin() as f32);
+        for &(p, is_s, st, _, o, enc) in &sprites {
             let (w, h) = (14.0 * dpr, 9.0 * dpr);
             let (x0, y0) = (p[0] - w / 2.0, p[1] - h / 2.0);
+            // cut off in a pocket: a blinking red frame around the counter (as in HOI4)
+            if enc {
+                self.batch.rect(x0 - 3.5 * dpr, y0 - 3.5 * dpr, w + 7.0 * dpr, h + 7.0 * dpr, rgba(255, 30, 30, 0.35 + 0.65 * blink));
+            }
             // our divisions: white frame; enemies at war with us: red frame; other nations: dark frame
             let fr = if o == me { rgba(0, 0, 0, 0.6) } else if foe.contains(&o) { rgba(200, 20, 20, 0.95) } else { rgba(20, 20, 20, 0.8) };
             self.batch.rect(x0 - 1.5 * dpr, y0 - 1.5 * dpr, w + 3.0 * dpr, h + 3.0 * dpr, fr);
@@ -2169,7 +2284,7 @@ impl App {
             self.batch.circle([x - 9.0 * dpr, y - 6.0 * dpr], 4.5 * dpr, rgba(0, 0, 0, 0.8), 12);
             self.batch.circle([x - 9.0 * dpr, y - 6.0 * dpr], 3.5 * dpr, rgba(255, 40, 40, pulse), 12);
         }
-        for &([x, y], _, _, n, _) in &sprites {
+        for &([x, y], _, _, n, _, _) in &sprites {
             if n > 1 {
                 let t = n.to_string();
                 let w = (t.len() as f32 * 6.0 + 5.0) * dpr;

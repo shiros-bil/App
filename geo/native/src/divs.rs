@@ -825,7 +825,11 @@ impl Sim {
             let mut left = hrs;
             // a division locked in battle does not advance into enemy land this hour
             // engaged, or encircled (it can only get out through a corridor its own side opens)
-            if self.g.divs[di].eng > 0 || self.g.divs[di].enc {
+            // ... except a breakout: a cut-off division sent out by hand (not holding a post) that still has the
+            // organisation for it fights its way out, battle or not
+            let d0 = &self.g.divs[di];
+            let breakout = d0.enc && !d0.hold && d0.pf == 0 && d0.org >= crate::ai::BREAKOUT_ORG;
+            if !breakout && (d0.eng > 0 || d0.enc) {
                 if let Some(q) = self.g.divs[di].path.first() {
                     let k = self.cell_at(q[0], q[1]);
                     if self.w.reg[k] == 0 || self.ctrl_of(k) != me {

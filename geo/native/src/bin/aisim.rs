@@ -91,6 +91,12 @@ fn main() {
                 }
             }
         }
+        if std::env::var("AISIM_KESSEL").is_ok() && hr % 24 == 0 {
+            for k in &s.ai.kessels {
+                let ds: Vec<&geopolit::sim::Div> = s.g.divs.iter().filter(|d| k.divs.contains(&d.id)).collect();
+                eprintln!("{} kessel {} cells {} divs {} enc_h {:?} org {:?}", s.date_str(), s.nm(k.o), k.cells.len(), ds.len(), ds.iter().map(|d| d.enc_h as i32).collect::<Vec<_>>(), ds.iter().map(|d| (d.org * 100.0) as i32).collect::<Vec<_>>());
+            }
+        }
         if hr % (24 * 30) == 0 {
             let mut per: std::collections::BTreeMap<u16, usize> = Default::default();
             for d in &s.g.divs {
