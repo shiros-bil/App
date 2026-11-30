@@ -2482,6 +2482,46 @@ impl Sim {
                 }
             }
         }
+        // divisions standing far from their post with no route (a march that failed, a blocked road): every 6
+        // hours they are sent again; whoever still cannot get there is given a new post the front can reach
+        if self.g.hour % 6 == 5 {
+            for fi in 0..self.g.fronts.len() {
+                if self.g.fronts[fi].t.is_none() {
+                    continue;
+                }
+                self.ao = self.g.fronts[fi].o;
+                let mut lost = false;
+                for d in self.hold_divs(&self.g.fronts[fi]) {
+                    let dv = &self.g.divs[d];
+                    let c = match dv.cv {
+                        Some(c) => c,
+                        None => continue,
+                    };
+                    if !dv.path.is_empty() || dv.enc || (dv.x - c[0]).hypot(dv.y - c[1]) < CFG.arrive_dist * 2.0 {
+                        continue;
+                    }
+                    let r = self.region_at(c[0], c[1]);
+                    let mut ok = false;
+                    if r >= 0 {
+                        self.route_own = true;
+                        ok = self.order_div(d, c[0], c[1], r as u32, true);
+                        self.route_own = false;
+                        if !ok {
+                            ok = self.order_div(d, c[0], c[1], r as u32, true);
+                        }
+                    }
+                    self.g.divs[d].hold = true;
+                    self.g.divs[d].pf = 0;
+                    if !ok {
+                        self.g.divs[d].cv = None;
+                        lost = true;
+                    }
+                }
+                if lost {
+                    self.g.fronts[fi].cv_s = 0;
+                }
+            }
+        }
         self.ao = ao0;
         let now = self.g.hour;
         for fi in 0..self.g.fronts.len() {

@@ -554,6 +554,15 @@ fn main() {
                     eprintln!("front {} t {:?} exec {} divs {} moving {} at_post {} idle_away {} no_post {} (no path {})", f.id, f.t, f.exec, ds.len(), mv, at, idle, nocv, still);
                 }
             }
+            "ord" => {
+                let id: u32 = p[1].parse().unwrap();
+                let di = app.s.div_index(id).unwrap();
+                let c = app.s.g.divs[di].cv.unwrap();
+                let r = app.s.region_at(c[0], c[1]);
+                let dr = app.s.g.divs[di].r;
+                let ok = app.s.order_div(di, c[0], c[1], r as u32, false);
+                eprintln!("order {} -> {} path {} toasts {:?} | from reg {} nb {:?}", id, ok, app.s.g.divs[di].path.len(), app.s.toasts, dr, app.w.nb[dr as usize]);
+            }
             "idle" => {
                 let me = app.s.g.player;
                 let n = app.s.g.divs.len();
@@ -566,7 +575,7 @@ fn main() {
                         let r = app.s.region_at(c[0], c[1]);
                         app.s.route_own = true; let g1 = app.s.grid_route(dv.x, dv.y, c[0], c[1]).map(|g| g.len()); app.s.route_own = false;
                         let g2 = app.s.grid_route(dv.x, dv.y, c[0], c[1]).map(|g| g.len());
-                        eprintln!("div {} at ({:.2},{:.2}) reg {} cellreg {} ctrl {} | post ({:.2},{:.2}) reg {} cellreg {} ctrl {} can {} | own {:?} any {:?} hold {} pf {} wait {}", dv.id, dv.x, dv.y, dv.r, app.w.reg[kd], app.s.ctrl_of(kd), c[0], c[1], r, app.w.reg[k], app.s.ctrl_of(k), r >= 0 && app.s.can_enter(r as u32), g1, g2, dv.hold, dv.pf, dv.wait);
+                        eprintln!("div {} o {} enc {} eng {} at ({:.2},{:.2}) reg {} cellreg {} ctrl {} | post ({:.2},{:.2}) reg {} cellreg {} ctrl {} can {} | own {:?} any {:?} hold {} pf {} wait {}", dv.id, dv.o, dv.enc, dv.eng, dv.x, dv.y, dv.r, app.w.reg[kd], app.s.ctrl_of(kd), c[0], c[1], r, app.w.reg[k], app.s.ctrl_of(k), r >= 0 && app.s.can_enter(r as u32), g1, g2, dv.hold, dv.pf, dv.wait);
                         let _ = me;
                     }}
                 }
