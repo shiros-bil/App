@@ -1458,9 +1458,11 @@ impl App {
             }
             self.s.divf = self.s.h_acc.min(1.0) as f32;
         }
-        // queued marches to front posts get their routes a few at a time, also while paused (a front laid out
-        // on pause starts moving at once when the clock runs)
-        if self.started && self.s.pc.is_none() && !self.s.rq.is_empty() {
+        // queued marches to front posts: while the clock runs every game hour works some off (sim time comes
+        // first on a slow phone); on pause they are routed here, a few per frame, so a front laid out on pause
+        // starts moving at once when the clock runs
+        let running = !self.paused && self.s.speed > 0;
+        if self.started && self.s.pc.is_none() && !running && !self.s.rq.is_empty() {
             let t0 = clock();
             self.s.route_queue(5.0, &clock);
             self.pf("маршруты", clock() - t0);
