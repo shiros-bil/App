@@ -1825,8 +1825,9 @@ impl App {
                 self.draw_plan_dbg(ox, kd);
                 self.draw_cover_dbg(ox, kd);
             }
-            self.draw_kessels(ox, kd);
+            self.draw_kessels(ox, kd, false);
             self.draw_divs(ox, kd);
+            self.draw_kessels(ox, kd, true);
         }
         self.draw_labels(ox, kd);
     }
@@ -2062,7 +2063,9 @@ impl App {
     }
     // pockets (HOI4-like): the land still held inside the ring is tinted and outlined, pulsing red for our
     // own troops cut off and amber for an enemy we have encircled, with a label: divisions and supply left
-    fn draw_kessels(&mut self, ox: f32, kd: f32) {
+    // labels = false: the tinted, outlined area (under the divisions); true: the labels (over everything,
+    // above the pocket's topmost division counter so they never cover the counters)
+    fn draw_kessels(&mut self, ox: f32, kd: f32, labels: bool) {
         if self.s.ai.kessels.is_empty() {
             return;
         }
@@ -2081,6 +2084,10 @@ impl App {
             } else {
                 (rgba(255, 190, 40, 0.10 + 0.08 * pulse), rgba(255, 200, 40, 0.6 + 0.3 * pulse), rgba(255, 215, 90, 1.0))
             };
+            if labels {
+                self.kessel_label(kz, ox, kd, edge, txt, pulse);
+                continue;
+            }
             // only cells the pocket's side still holds
             let set: std::collections::HashSet<u32> = kz.cells.iter().copied().filter(|&c| self.s.w.reg[c as usize] != 0 && self.s.ctrl_of(c as usize) == kz.o).collect();
             let sx = |i: usize| -> f32 {
@@ -2122,43 +2129,54 @@ impl App {
                     self.batch.line([x, y + ch], [x + cw, y + ch], lw, edge);
                 }
             }
-            // label
-            let mut x = kz.x;
-            let x0 = -ox / kd;
+        }
+        self.s.ai.kessels = ks;
+    }
+    fn kessel_label(&mut self, kz: &crate::ai::Kessel, ox: f32, kd: f32, edge: Col, txt: Col, pulse: f32) {
+        let dpr = self.dpr;
+        let mine = kz.o == self.s.g.player;
+        let ds: Vec<&crate::sim::Div> = kz.divs.iter().filter_map(|id| self.s.div_index(*id).map(|i| &self.s.g.divs[i])).collect();
+        if ds.is_empty() {
+            return;
+        }
+        // the copy of the map in view, centred on the pocket's divisions; the label sits above the topmost counter
+        let x0 = -ox / kd;
+        let wrap = |mut x: f32| {
             while x < x0 {
                 x += MW;
             }
             while x > x0 + MW {
                 x -= MW;
             }
-            let (lx, ly) = (x * kd + ox, kz.y * kd + self.cam.y - 22.0 * dpr);
-            if lx < -200.0 * dpr || lx > self.sw + 200.0 * dpr || ly < -40.0 * dpr || ly > self.sh + 40.0 * dpr {
-                continue;
-            }
-            let ds: Vec<&crate::sim::Div> = kz.divs.iter().filter_map(|id| self.s.div_index(*id).map(|i| &self.s.g.divs[i])).collect();
-            if ds.is_empty() {
-                continue;
-            }
-            let h_min = ds.iter().map(|d| d.enc_h).fold(f32::MAX, f32::min);
-            let left = crate::ai::SUPPLY_GRACE - h_min;
-            let sup = if left > 0.0 {
-                let h = left.ceil() as i64;
-                if h >= 24 { format!("снабжение {} д {} ч", h / 24, h % 24) } else { format!("снабжение {} ч", h) }
-            } else {
-                "без снабжения".to_string()
-            };
-            let t1 = if mine { format!("КОТЁЛ · {} див.", ds.len()) } else { format!("КОТЁЛ ПРОТИВНИКА · {} див.", ds.len()) };
-            let px = 11.0 * dpr;
-            let w1 = self.batch.text(&mut self.at, 0, &t1, -10000.0, -10000.0, px, rgba(0, 0, 0, 0.0), None, 0);
-            let w2 = self.batch.text(&mut self.at, 0, &sup, -10000.0, -10000.0, px * 0.85, rgba(0, 0, 0, 0.0), None, 0);
-            let w = w1.max(w2) + 12.0 * dpr;
-            self.batch.rect(lx - w / 2.0, ly - 9.0 * dpr, w, 26.0 * dpr, rgba(10, 10, 10, 0.78));
-            self.batch.rect_line(lx - w / 2.0, ly - 9.0 * dpr, w, 26.0 * dpr, 1.2 * dpr, edge);
-            self.batch.text(&mut self.at, 0, &t1, lx, ly - 1.0 * dpr, px, txt, None, 1);
-            let sc = if left > 0.0 { rgba(230, 230, 230, 1.0) } else { rgba(255, 70, 70, 0.6 + 0.4 * pulse) };
-            self.batch.text(&mut self.at, 0, &sup, lx, ly + 10.0 * dpr, px * 0.85, sc, None, 1);
+            x
+        };
+        let pos = |d: &crate::sim::Div| if d.vx != 0.0 || d.vy != 0.0 { [d.vx, d.vy] } else { [d.x, d.y] };
+        let lx = wrap(kz.x) * kd + ox;
+        let top = ds.iter().map(|d| pos(d)[1]).fold(f32::MAX, f32::min);
+        let ly = top * kd + self.cam.y - 30.0 * dpr;
+        if lx < -200.0 * dpr || lx > self.sw + 200.0 * dpr || ly < -40.0 * dpr || ly > self.sh + 40.0 * dpr {
+            return;
         }
-        self.s.ai.kessels = ks;
+        let h_min = ds.iter().map(|d| d.enc_h).fold(f32::MAX, f32::min);
+        let left = crate::ai::SUPPLY_GRACE - h_min;
+        let sup = if left > 0.0 {
+            let h = left.ceil() as i64;
+            if h >= 24 { format!("снабжение {} д {} ч", h / 24, h % 24) } else { format!("снабжение {} ч", h) }
+        } else {
+            "без снабжения".to_string()
+        };
+        let t1 = if mine { format!("КОТЁЛ · {} див.", ds.len()) } else { format!("КОТЁЛ ПРОТИВНИКА · {} див.", ds.len()) };
+        let px = 11.0 * dpr;
+        let w1 = self.at.measure(0, &t1, px);
+        let w2 = self.at.measure(0, &sup, px * 0.85);
+        let w = w1.max(w2) + 12.0 * dpr;
+        self.batch.rect(lx - w / 2.0, ly - 9.0 * dpr, w, 26.0 * dpr, rgba(10, 10, 10, 0.82));
+        self.batch.rect_line(lx - w / 2.0, ly - 9.0 * dpr, w, 26.0 * dpr, 1.2 * dpr, edge);
+        // a little pointer down to the pocket
+        self.batch.line([lx, ly + 17.0 * dpr], [lx, ly + 24.0 * dpr], 1.5 * dpr, edge);
+        self.batch.text(&mut self.at, 0, &t1, lx, ly - 1.0 * dpr, px, txt, None, 1);
+        let sc = if left > 0.0 { rgba(230, 230, 230, 1.0) } else { rgba(255, 70, 70, 0.6 + 0.4 * pulse) };
+        self.batch.text(&mut self.at, 0, &sup, lx, ly + 10.0 * dpr, px * 0.85, sc, None, 1);
     }
     fn draw_divs(&mut self, ox: f32, kd: f32) {
         let k = self.cam.k;
@@ -2281,17 +2299,6 @@ impl App {
                 self.batch.rect(p[0] - 7.0 * dpr, p[1] + 6.0 * dpr, 14.0 * dpr, 2.0 * dpr, rgba(0, 0, 0, 0.66));
                 self.batch.rect(p[0] - 7.0 * dpr, p[1] + 6.0 * dpr, 14.0 * dpr * st / 10000.0, 2.0 * dpr, rgba(125, 255, 125, 1.0));
             }
-        }
-        // divisions cut off in a pocket: a pulsing red mark (with the shrinking supply ring)
-        let pulse = 0.55 + 0.45 * ((self.last_ms / 260.0).sin() as f32);
-        for d in divs.iter().filter(|d| d.enc) {
-            let ip = ipos(d);
-            let (x, y) = ((ip[0] as f64 * kd as f64 + ox as f64) as f32, (ip[1] as f64 * kd as f64 + self.cam.y as f64) as f32);
-            if x < -40.0 * dpr || x > self.sw + 40.0 * dpr || y < -40.0 * dpr || y > self.sh + 40.0 * dpr {
-                continue;
-            }
-            self.batch.circle([x - 9.0 * dpr, y - 6.0 * dpr], 4.5 * dpr, rgba(0, 0, 0, 0.8), 12);
-            self.batch.circle([x - 9.0 * dpr, y - 6.0 * dpr], 3.5 * dpr, rgba(255, 40, 40, pulse), 12);
         }
         for &([x, y], _, _, n, _, _) in &sprites {
             if n > 1 {

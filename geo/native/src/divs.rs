@@ -147,6 +147,12 @@ impl Sim {
         if self.route_own && self.ctrl_of(k) != self.ao {
             return false;
         }
+        if self.route_safe {
+            let c = self.ctrl_of(k);
+            if c != self.ao && self.at_war(self.ao, c) {
+                return false;
+            }
+        }
         // demilitarised buffer zones: no troops
         if self.is_buf(k) {
             return false;
@@ -664,7 +670,7 @@ impl Sim {
                 gp = Some(vec![[tx, ty]]);
             }
         }
-        if gp.is_none() && self.route_own {
+        if gp.is_none() && (self.route_own || self.route_safe) {
             return false;
         }
         if let Some(gp) = gp {
@@ -761,7 +767,17 @@ impl Sim {
         let lp = self.w.lp(r as usize);
         // numbered per nation, so each army has its own 1st, 2nd... divisions
         let num = self.g.divs.iter().filter(|d| d.o == o).count() + 1 + self.ai.lost_n.get(&o).copied().unwrap_or(0) as usize;
-        let d = Div { id: self.g.div_n, o, n: format!("{}-я пехотная", num), x: px.unwrap_or(lp[0]), y: py.unwrap_or(lp[1]), r, str_: 10000.0, org: 1.0, ..Default::default() };
+        let (mut x, mut y, mut r) = (px.unwrap_or(lp[0]), py.unwrap_or(lp[1]), r);
+        // never formed on a lake or on land somebody else holds (a region's label point can lie on water)
+        let k = self.cell_at(x, y);
+        if self.w.reg[k] == 0 || self.ctrl_of(k) != o {
+            if let Some(q) = self.free_mine(o, x, y, 40) {
+                x = q[0];
+                y = q[1];
+                r = q[2] as u32;
+            }
+        }
+        let d = Div { id: self.g.div_n, o, n: format!("{}-я пехотная", num), x, y, r, str_: 10000.0, org: 1.0, ..Default::default() };
         self.g.divs.push(d);
         let i = self.g.divs.len() - 1;
         if !free && o == self.g.player {
@@ -880,6 +896,30 @@ impl Sim {
                     }
                 }
                 let (nx, ny) = (self.g.divs[di].x, self.g.divs[di].y);
+                // a holder marching to its post never steps from our land onto land the enemy took meanwhile (its
+                // route was laid before): it stops and gets a new route around it
+                if self.g.divs[di].hold && self.g.divs[di].pf == 0 {
+                    let (k0, k1) = (self.cell_at(sx, sy), self.cell_at(nx, ny));
+                    if self.w.reg[k0] != 0 && self.w.reg[k1] != 0 && self.ctrl_of(k0) == me {
+                        let c = self.ctrl_of(k1);
+                        if c != me && self.at_war(me, c) {
+                            let (id, cv) = {
+                                let d = &mut self.g.divs[di];
+                                d.x = sx;
+                                d.y = sy;
+                                d.path.clear();
+                                (d.id, d.cv)
+                            };
+                            if let Some(cv) = cv {
+                                let r = self.region_at(cv[0], cv[1]);
+                                if r >= 0 && self.rq_t.insert(id, [cv[0], cv[1], r as f32]).is_none() {
+                                    self.rq.push_back(id);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
                 // a demilitarised buffer zone stops any march (also routes found over the region graph)
                 if self.is_buf(self.cell_at(nx, ny)) {
                     let d = &mut self.g.divs[di];
@@ -924,17 +964,10 @@ impl Sim {
                     self.plan_bubble(di);
                 } else if !self.g.divs[di].hold {
                     self.occ_trail(me, sx, sy, nx, ny, Some(di));
-                } else {
-                    // a division never just passes through enemy-held land (going to its post, falling back):
-                    // where it walks, the land is taken back
-                    let k = self.cell_at(nx, ny);
-                    if self.w.reg[k] != 0 {
-                        let c = self.ctrl_of(k);
-                        if c != me && self.at_war(me, c) {
-                            self.occ_trail(me, sx, sy, nx, ny, Some(di));
-                        }
-                    }
                 }
+                // a holder cut off on land the enemy took walks out to its own side without painting a strip of
+                // 'reconquered' land behind the enemy's line (that strip was not held by anyone and flickered
+                // between the two sides)
             }
             let d = &mut self.g.divs[di];
             if d.path.is_empty() && d.k != 0.0 {

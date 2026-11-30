@@ -115,6 +115,10 @@ fn lane_of(t: f32, n: usize) -> usize {
     ((t * n as f32).floor() as i64).clamp(0, n as i64 - 1) as usize
 }
 
+thread_local! {
+    // route queue statistics for the headless tools: own-land routes tried, failed, ms spent
+    pub static RQ_STAT: std::cell::RefCell<(u32, u32, f64)> = std::cell::RefCell::new((0, 0, 0.0));
+}
 // one holder per this much front line (map units): closer than that the line has no holes
 const HOLD_SPAN: f32 = 2.4;
 
@@ -1818,6 +1822,28 @@ impl Sim {
             }
         }
         let h = self.g.hour;
+        // the post only shifted a little (the line was re-laid): the march goes on, its end moved to the new
+        // spot — no new route (re-routing every holder at each re-lay was most of the simulation's time)
+        {
+            let d = &self.g.divs[di];
+            if let (Some(cv), Some(l)) = (d.cv, d.path.last()) {
+                let (dx, dy) = (cv[0] - p[0], cv[1] - p[1]);
+                let near = dx.hypot(dy) < 1.2;
+                // the last leg to the new spot must stay on land we may walk on
+                let prev = if d.path.len() >= 2 { d.path[d.path.len() - 2] } else { [d.x, d.y, -1.0] };
+                if near && (l[0] - cv[0]).hypot(l[1] - cv[1]) < 0.05 && self.los_free(prev[0], prev[1], p[0], p[1]) {
+                    let d = &mut self.g.divs[di];
+                    d.cv = Some([p[0], p[1]]);
+                    d.cv_t = h;
+                    d.hold = true;
+                    d.pf = 0;
+                    if let Some(l) = d.path.last_mut() {
+                        *l = [p[0], p[1], p[2]];
+                    }
+                    return;
+                }
+            }
+        }
         let d = &mut self.g.divs[di];
         d.cv = Some([p[0], p[1]]);
         d.cv_t = h;
@@ -1827,9 +1853,9 @@ impl Sim {
             d.pf = 0;
             return;
         }
-        // the route itself is found a little later (route_queue), a few divisions per frame
+        // the route itself is found a little later (route_queue), a few divisions per frame; meanwhile the
+        // division keeps walking its old route (it never stalls on a bridge waiting for the new one)
         let d = &mut self.g.divs[di];
-        d.path.clear();
         d.hold = true;
         d.pf = 0;
         let id = d.id;
@@ -1855,15 +1881,31 @@ impl Sim {
             };
             // the post changed or was dropped meanwhile (front disbanded, division given other orders)
             let d = &self.g.divs[di];
-            if d.cv.map(|c| (c[0] - p[0]).hypot(c[1] - p[1]) > 0.05).unwrap_or(true) || !d.hold || !d.path.is_empty() {
+            if d.cv.map(|c| (c[0] - p[0]).hypot(c[1] - p[1]) > 0.05).unwrap_or(true) || !d.hold || d.pf != 0 {
                 continue;
             }
             self.ao = d.o;
+            let ta = clock();
             self.route_own = true;
-            let ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
+            let mut ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
             self.route_own = false;
+            if std::env::var("RQSTAT").is_ok() {
+                RQ_STAT.with(|st| { let mut st = st.borrow_mut(); st.0 += 1; if !ok { st.1 += 1; } st.2 += clock() - ta; });
+            }
             if !ok {
-                self.order_div(di, p[0], p[1], p[2] as u32, true);
+                // over friendly land too, but never through land the enemy holds (a holder that walked across
+                // it would paint stray strips of reconquered land behind the enemy's line)
+                self.route_safe = true;
+                ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
+                self.route_safe = false;
+            }
+            if !ok {
+                // no way there: the post is given up; the front hands out a reachable one on its next pass
+                let d = &mut self.g.divs[di];
+                d.cv = None;
+                if let Some(fi) = self.g.fronts.iter().position(|f| f.divs.contains(&id)) {
+                    self.g.fronts[fi].cv_s = 0;
+                }
             }
             self.g.divs[di].hold = true;
             self.g.divs[di].pf = 0;
@@ -2493,6 +2535,8 @@ impl Sim {
             return;
         }
         let set: HashSet<usize> = cells.iter().copied().collect();
+        // cells a pocket wave is still taking are left alone
+        let pending: HashSet<u32> = self.anq.iter().flat_map(|a| a.c.iter().copied()).collect();
         let mut seen: HashSet<usize> = HashSet::new();
         let mut drop: Vec<usize> = Vec::new();
         for &s0 in &cells {
@@ -2504,6 +2548,8 @@ impl Sim {
             let mut st = vec![s0];
             seen.insert(s0);
             let mut tied = false;
+            // what rings the scrap: the enemy's land, or anything else (water, a river, neutrals)
+            let (mut foe_e, mut other_e) = (0u32, 0u32);
             while let Some(k) = st.pop() {
                 let (x, y) = ((k % GW) as i64, (k / GW) as i64);
                 for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
@@ -2512,7 +2558,17 @@ impl Sim {
                         continue;
                     }
                     let n = yy as usize * GW + (x + dx).rem_euclid(GW as i64) as usize;
-                    if self.w.reg[n] == 0 || self.ctrl_of(n) != o {
+                    if self.w.reg[n] == 0 {
+                        other_e += 1;
+                        continue;
+                    }
+                    let c = self.ctrl_of(n);
+                    if c != o {
+                        if self.at_war(o, c) {
+                            foe_e += 1;
+                        } else {
+                            other_e += 1;
+                        }
                         continue;
                     }
                     if !set.contains(&n) {
@@ -2547,8 +2603,10 @@ impl Sim {
             }
             let m = 2.0;
             let held = self.g.divs.iter().any(|d| d.o == o && d.x >= x0 - m && d.x <= x1 + m && d.y >= y0 - m && d.y <= y1 + m);
-            // a pocket still being taken (wave in progress) is left alone too
-            if !held {
+            // only a scrap ringed (almost) wholly by the enemy is lost: one across a river or on a coast from our
+            // land is a real gain (a closed pocket), and one a pocket wave is still taking stays
+            let ringed = foe_e > 0 && other_e * 10 <= foe_e;
+            if !held && ringed && !comp.iter().any(|&c| pending.contains(&(c as u32))) {
                 drop.extend(comp);
             }
         }
@@ -2707,7 +2765,9 @@ impl Sim {
                         ok = self.order_div(d, c[0], c[1], r as u32, true);
                         self.route_own = false;
                         if !ok {
+                            self.route_safe = true;
                             ok = self.order_div(d, c[0], c[1], r as u32, true);
+                            self.route_safe = false;
                         }
                     }
                     self.g.divs[d].hold = true;

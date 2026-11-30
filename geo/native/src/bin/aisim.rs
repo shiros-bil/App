@@ -52,7 +52,41 @@ fn main() {
     let clock = || t0.elapsed().as_secs_f64() * 1000.0;
     let mut top: Option<String> = s.g.log.first().cloned();
     let mut worst = 0.0f64;
+    let mut audit_seen: std::collections::HashMap<String, u32> = Default::default();
+    if let Ok(v) = std::env::var("DBG_CELL") { let _ = geopolit::sim::DBG_CELL.set(v.parse().unwrap()); }
+    let flip = std::env::var("FLIP").ok().map(|v| s.w.nations.iter().position(|n| n.iso == v).unwrap() as u16);
+    let mut prev: Vec<u16> = Vec::new();
+    let mut flips: std::collections::HashMap<usize, u32> = Default::default();
     for hr in 0..days * 24 {
+        if let Ok(v) = std::env::var("AISIM_PPEACE") {
+            let mut it = v.split(',');
+            let day: i64 = it.next().unwrap().parse().unwrap();
+            let pup = it.next() == Some("pup");
+            if hr == day * 24 {
+                if let Some(&t) = s.g.war.first() {
+                    s.open_peace(t);
+                    s.pc_all(true);
+                    if pup { s.pc_puppet(true); }
+                    s.pc_sign();
+                    for t in s.toasts.drain(..) { eprintln!("toast: {}", t); }
+                    eprintln!("PEACE signed with {} wars now {:?}", s.nm(t), s.g.war);
+                    audit(&s, &mut audit_seen);
+                }
+            }
+        }
+        if hr == 150 {
+            if let Ok(v) = std::env::var("AISIM_PPLAN") {
+                let t = s.w.nations.iter().position(|n| n.iso == v).unwrap() as u16;
+                let rs = s.terr(t).clone();
+                let (mut cy, mut x0, mut x1) = (0f32, 1e9f32, -1e9f32);
+                for &r in &rs { let lp = s.w.lp(r as usize); cy += lp[1]; x0 = x0.min(lp[0]); x1 = x1.max(lp[0]); }
+                cy /= rs.len() as f32;
+                let mut pl = vec![]; let mut x = x0 - 3.0; while x <= x1 + 3.0 { pl.push([x, cy]); x += 2.0; }
+                s.make_plan(pl);
+                s.exec_plans();
+                for t in s.toasts.drain(..) { eprintln!("toast: {}", t); }
+            }
+        }
         let a0 = clock();
         let mut hp: Vec<(&'static str, f64)> = Vec::new();
         s.hour_step(&mut |k, dt| { *acc.entry(k).or_insert(0.0) += dt; hp.push((k, dt)); }, &clock);
@@ -123,6 +157,42 @@ fn main() {
                 eprintln!("{} kessel {} cells {} divs {} enc_h {:?} org {:?}", s.date_str(), s.nm(k.o), k.cells.len(), ds.len(), ds.iter().map(|d| d.enc_h as i32).collect::<Vec<_>>(), ds.iter().map(|d| (d.org * 100.0) as i32).collect::<Vec<_>>());
             }
         }
+        if let Some(fo) = flip {
+            if hr % 3 == 0 {
+                let cur: Vec<u16> = (0..s.ctl.len()).map(|k| if s.w.reg[k] != 0 && s.g.owner[s.w.reg[k] as usize - 1] == fo { s.ctrl_of(k) } else { u16::MAX }).collect();
+                if !prev.is_empty() {
+                    for k in 0..cur.len() {
+                        if cur[k] != prev[k] && cur[k] == fo { *flips.entry(k).or_insert(0) += 1; }
+                    }
+                }
+                prev = cur;
+            }
+        }
+        if let Ok(v) = std::env::var("DBG_DIV") {
+            let (o, n) = v.split_once(':').unwrap();
+            if let Some(d) = s.g.divs.iter().find(|d| s.w.nations[d.o as usize].iso == o && d.n.starts_with(&format!("{}-", n))) {
+                let k = s.cell_at(d.x, d.y);
+                eprintln!("DIV h{} at {:.2},{:.2} water {} path {} hold {} pf {} cv {:?} eng {} enc {} inq {} wait {:.1}", hr, d.x, d.y, s.w.reg[k] == 0, d.path.len(), d.hold, d.pf, d.cv.map(|c| [(c[0] * 100.0).round() / 100.0, (c[1] * 100.0).round() / 100.0]), d.eng, d.enc, s.rq_t.contains_key(&d.id), d.wait);
+            }
+        }
+        if std::env::var("DIAG").is_ok() && hr % 24 == 6 {
+            let me = s.g.player;
+            let ds: Vec<&geopolit::sim::Div> = s.g.divs.iter().filter(|d| d.o == me).collect();
+            let infr: std::collections::HashSet<u32> = s.g.fronts.iter().filter(|f| f.o == me).flat_map(|f| f.divs.iter().copied()).collect();
+            let nocv = ds.iter().filter(|d| d.cv.is_none()).count();
+            let moving = ds.iter().filter(|d| !d.path.is_empty()).count();
+            let far = ds.iter().filter(|d| d.cv.map(|c| (c[0] - d.x).hypot(c[1] - d.y) > 1.0).unwrap_or(false) && d.path.is_empty()).count();
+            let arrived = ds.iter().filter(|d| d.cv.map(|c| (c[0] - d.x).hypot(c[1] - d.y) <= 1.0).unwrap_or(false)).count();
+            if let Some(f) = s.g.fronts.iter().find(|f| f.o == me && f.exec) {
+                let ad = s.atk_divs(f);
+                let left = s.parea.get(&f.id).map(|a| a.left).unwrap_or(0);
+                eprintln!("PLAN atk {} hold {} area-left {} atk-org {:.2} atk-moving {} atk-eng {}", ad.len(), f.divs.len() - ad.len(), left, ad.iter().map(|&d| s.g.divs[d].org).sum::<f32>() / ad.len().max(1) as f32, ad.iter().filter(|&&d| !s.g.divs[d].path.is_empty()).count(), ad.iter().filter(|&&d| s.g.divs[d].eng > 0).count());
+            }
+            eprintln!("DIAG {} divs {} in-front {} no-post {} moving {} far-idle {} at-post {} rq {} fronts {:?}", s.date_str(), ds.len(), ds.iter().filter(|d| infr.contains(&d.id)).count(), nocv, moving, far, arrived, s.rq.len(), s.g.fronts.iter().filter(|f| f.o == me).map(|f| (f.divs.len(), f.line.len(), f.exec)).collect::<Vec<_>>());
+        }
+        if std::env::var("AUDIT").is_ok() && hr % 24 == 12 {
+            audit(&s, &mut audit_seen);
+        }
         if hr % (24 * 30) == 0 {
             let mut per: std::collections::BTreeMap<u16, usize> = Default::default();
             for d in &s.g.divs {
@@ -146,7 +216,131 @@ fn main() {
     eprintln!("offensives {} pincers {} called off {} killed in battle {} in pockets {} pulled back {} counter-attacks {} breakthroughs {} fallback lines {} bulges cut {}", s.ai.st[0], s.ai.st[1], s.ai.st[2], s.ai.st[3], s.ai.st[4], s.ai.st[5], s.ai.st[6], s.ai.st[7], s.ai.st[8], s.ai.st[9]);
     let t = s.ai.pt;
     eprintln!("treaties: whole provinces {} parts along the front {} full annexations {} buffer zones {} puppets {} reparations {} white peace {}", t[0], t[1], t[2], t[3], t[4], t[5], t[6]);
+    if flip.is_some() {
+        let mut f: Vec<_> = flips.iter().collect();
+        f.sort_by(|a, b| b.1.cmp(a.1));
+        eprintln!("FLIPS back to owner: cells {} top {:?}", f.len(), f.iter().take(8).map(|(k, n)| (**k, **n, (**k % geopolit::world::GW) as f32 * 2000.0 / geopolit::world::GW as f32 * 0.18 - 180.0, 90.0 - (**k / geopolit::world::GW) as f32 * 180.0 / geopolit::world::GH as f32)).collect::<Vec<_>>());
+    }
+    geopolit::front::RQ_STAT.with(|st| { let st = st.borrow(); if st.0 > 0 { eprintln!("RQ routes {} own-fail {} ms {:.0} ({:.2} ms each)", st.0, st.1, st.2, st.2 / st.0 as f64); } });
+    if std::env::var("AUDIT").is_ok() {
+        let mut v: Vec<_> = audit_seen.iter().collect();
+        v.sort();
+        for (k, n) in v {
+            eprintln!("AUDIT {} x{}", k, n);
+        }
+    }
     let mut v: Vec<_> = acc.into_iter().collect();
     v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     eprintln!("time per part (ms): {:?}  worst hour {:.0} ms  total {:.1}s", v.iter().map(|x| format!("{} {:.0}", x.0, x.1)).collect::<Vec<_>>(), worst, clock() / 1000.0);
+}
+
+// war-system invariants, checked once a day: each broken rule is printed the first time and counted
+fn audit(s: &Sim, seen: &mut std::collections::HashMap<String, u32>) {
+    use geopolit::world::GW;
+    let mut bad: Vec<(String, String)> = Vec::new();
+    for d in &s.g.divs {
+        let k = s.cell_at(d.x, d.y);
+        let wars = s.wars_of(d.o);
+        if s.w.reg[k] == 0 && d.path.is_empty() {
+            bad.push(("div idle on water".into(), format!("{} {} at {:.1},{:.1} hold {} cv {:?} enc {} r {} owner {}", s.nm(d.o), d.n, d.x, d.y, d.hold, d.cv, d.enc, d.r, s.nm(s.g.owner[d.r as usize]))));
+        }
+        if s.w.reg[k] != 0 {
+            let c = s.ctrl_of(k);
+            if c != d.o && !wars.contains(&c) && !s.friendly(d.o, c) && d.path.is_empty() {
+                bad.push(("div idle on land of a nation not at war".into(), format!("{} {} on {} ", s.nm(d.o), d.n, s.nm(c))));
+            }
+        }
+        if wars.is_empty() && d.enc {
+            bad.push(("div encircled at peace".into(), format!("{} {}", s.nm(d.o), d.n)));
+        }
+        if d.str_ <= 0.0 || !d.str_.is_finite() || !d.x.is_finite() || !d.y.is_finite() {
+            bad.push(("div bad numbers".into(), format!("{} {} str {} at {},{}", s.nm(d.o), d.n, d.str_, d.x, d.y)));
+        }
+        if d.org < 0.0 || d.org > 1.0001 {
+            bad.push(("div org out of range".into(), format!("{}", d.org)));
+        }
+    }
+    for f in &s.g.fronts {
+        if let Some(t) = f.t {
+            if !s.at_war(f.o, t) && !s.g.prep.iter().any(|p| (p[0] as u16 == f.o && p[1] as u16 == t) || (p[1] as u16 == f.o && p[0] as u16 == t)) {
+                bad.push(("front vs nation not at war".into(), format!("{} -> {}", s.nm(f.o), s.nm(t))));
+            }
+        }
+        for id in &f.divs {
+            match s.g.divs.iter().find(|d| d.id == *id) {
+                None => bad.push(("front holds dead division id".into(), format!("{}", id))),
+                Some(d) if d.o != f.o => bad.push(("front holds foreign division".into(), format!("{} in front of {}", s.nm(d.o), s.nm(f.o)))),
+                _ => {}
+            }
+        }
+        if f.exec && f.plan.is_none() {
+            bad.push(("front exec without plan".into(), s.nm(f.o).to_string()));
+        }
+    }
+    // divisions in two fronts
+    let mut fd: std::collections::HashMap<u32, u32> = Default::default();
+    for f in &s.g.fronts {
+        for id in &f.divs {
+            *fd.entry(*id).or_insert(0) += 1;
+        }
+    }
+    if fd.values().any(|&n| n > 1) {
+        bad.push(("division in two fronts".into(), format!("{}", fd.values().filter(|&&n| n > 1).count())));
+    }
+    for (zi, z) in s.g.zones.iter().enumerate() {
+        if z.c == 0 {
+            continue;
+        }
+        let own = s.g.owner[z.r as usize];
+        if z.k == 'o' && z.o == own {
+            bad.push(("occupation of own land".into(), format!("{} zone {}", s.nm(z.o), zi)));
+        }
+        if z.k == 'o' && !s.at_war(z.o, own) {
+            bad.push(("occupation without war".into(), format!("{} holds land of {}", s.nm(z.o), s.nm(own))));
+        }
+        if z.k == 'a' && z.o == own {
+            bad.push(("annexed zone of own land".into(), s.nm(z.o).to_string()));
+        }
+    }
+    // zone cell counts match the map
+    let mut cnt = vec![0u32; s.g.zones.len()];
+    for &z in s.ctl.iter() {
+        if z != 0 {
+            cnt[z as usize - 1] += 1;
+        }
+    }
+    for (zi, z) in s.g.zones.iter().enumerate() {
+        if cnt[zi] != z.c {
+            bad.push(("zone cell count drift".into(), format!("zone {} c {} real {}", zi, z.c, cnt[zi])));
+            break;
+        }
+    }
+    for (&r, &o) in &s.g.socc {
+        if !s.at_war(o, s.g.owner[r as usize]) {
+            bad.push(("sliver occupied without war".into(), format!("{} on {}", s.nm(o), s.nm(s.g.owner[r as usize]))));
+        }
+    }
+    for w in &s.g.ai_war {
+        if s.terr(w[0]).is_empty() || s.terr(w[1]).is_empty() {
+            bad.push(("war with a nation that has no land".into(), format!("{} - {}", s.nm(w[0]), s.nm(w[1]))));
+        }
+    }
+    for &x in &s.g.war {
+        if s.terr(x).is_empty() {
+            bad.push(("player war with a nation that has no land".into(), s.nm(x).to_string()));
+        }
+    }
+    for (&p, &ov) in &s.g.pup {
+        if s.g.ai_war.iter().any(|w| (w[0] == p && w[1] == ov) || (w[1] == p && w[0] == ov)) {
+            bad.push(("puppet at war with its overlord".into(), format!("{} / {}", s.nm(p), s.nm(ov))));
+        }
+    }
+    let _ = GW;
+    for (k, v) in bad {
+        let e = seen.entry(k.clone()).or_insert(0);
+        if *e == 0 {
+            eprintln!("AUDIT-FIRST {} {}: {}", s.date_str(), k, v);
+        }
+        *e += 1;
+    }
 }

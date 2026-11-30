@@ -108,6 +108,12 @@ impl Atlas {
         self.map.insert((font, c, size), g);
         Some(g)
     }
+    // width of a string at px pixels, as Batch::text lays it out
+    pub fn measure(&self, font: u8, s: &str, px: f32) -> f32 {
+        let size = px.round().clamp(6.0, 200.0);
+        let sc = px / size;
+        s.chars().map(|c| self.advance(font, c, size) * sc).sum()
+    }
     pub fn advance(&self, font: u8, c: char, size: f32) -> f32 {
         match self.fonts.get(font as usize).or(self.fonts.first()) {
             Some(f) => f.metrics(c, size).advance_width,

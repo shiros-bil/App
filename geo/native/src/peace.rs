@@ -489,7 +489,7 @@ impl Sim {
             if !self.g.allies.contains(&x) {
                 self.g.allies.push(x);
             }
-            self.g.ai_war.retain(|w| w[0] != x && w[1] != x);
+            self.end_ai_wars_where(|w| w[0] == x || w[1] == x);
             extra.push("марионетка".into());
         }
         let rep_m = self.rep_cap(x) * pc.rep_step as f64 / 10.0;
@@ -509,6 +509,7 @@ impl Sim {
         // the enemy's fronts against us are disbanded as well
         self.ao = x;
         self.drop_dead_fronts(me);
+        self.drop_stale_occupation();
         self.ao = me;
         // the war is over: both sides' troops on land that is not their own (also a new puppet's) go home
         self.divs_home(me, x);

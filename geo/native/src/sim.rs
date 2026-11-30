@@ -263,6 +263,8 @@ pub struct Sim {
     pub divf: f32,
     pub caplog: Option<Vec<u32>>,
     pub route_own: bool,
+    // routing for a march to a post: own and friendly land only, never across land the enemy holds
+    pub route_safe: bool,
     // marches to front posts waiting for their route (worked off a few ms at a time, so laying out a big front
     // never freezes the game): division id -> post, in order
     pub rq: std::collections::VecDeque<u32>,
@@ -299,6 +301,10 @@ pub struct CityState {
     pub cap: bool,
 }
 
+// debugging hooks for the headless tools (aisim): trace one map cell, or occupation set up without a war
+pub static DBG_CELL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+pub static DBG_NOWAR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 impl Sim {
     pub fn new(w: Arc<World>) -> Sim {
         let nn = w.nations.len();
@@ -328,6 +334,7 @@ impl Sim {
             divf: 0.0,
             caplog: None,
             route_own: false,
+            route_safe: false,
             rq: Default::default(),
             rq_t: Default::default(),
             game_over: None,
@@ -659,7 +666,7 @@ impl Sim {
             for i in x0..=x1 {
                 let k = j * GW + i;
                 if self.w.reg[k] as u32 == r + 1 && self.ctrl_of(k) != me {
-                    let z = self.zone_for(r, me);
+                    let z = self.occ_zone(r, me);
                     self.set_cell(k, z);
                 }
             }
@@ -749,7 +756,7 @@ impl Sim {
                     for i in x0..=x1 {
                         let k = j * GW + i;
                         if self.w.reg[k] as u32 == r + 1 && self.ctrl_of(k) != me {
-                            let z = self.zone_for(r, me);
+                            let z = self.occ_zone(r, me);
                             self.set_cell(k, z);
                         }
                     }
@@ -778,9 +785,14 @@ impl Sim {
         if self.terr(o).is_empty() {
             let m = self.g.nat[o as usize].money * 0.3;
             self.g.nat[a as usize].money += m;
+            let pw = self.g.war.contains(&o);
             self.g.war.retain(|&w| w != o);
             self.g.allies.retain(|&w| w != o);
-            self.g.ai_war.retain(|w| w[0] != o && w[1] != o);
+            self.end_ai_wars_where(|w| w[0] == o || w[1] == o);
+            if pw {
+                let p = self.g.player;
+                self.war_cleanup(p, o);
+            }
             if o == self.g.player {
                 self.game_over = Some(false);
             }
@@ -1103,6 +1115,18 @@ impl Sim {
         }
         self.ctl[i] = z;
         self.ctl_ver += 1;
+        if z != 0 && *DBG_NOWAR.get_or_init(|| std::env::var("DBG_NOWAR").is_ok()) {
+            let zz = &self.g.zones[z as usize - 1];
+            let own = self.g.owner[zz.r as usize];
+            if zz.k == 'o' && !self.at_war(zz.o, own) {
+                eprintln!("NOWAR zone o {} on {} h{}\n{}", self.nm(zz.o), self.nm(own), self.g.hour, std::backtrace::Backtrace::force_capture().to_string().lines().filter(|l| l.contains("Sim>::")).take(6).collect::<Vec<_>>().join("\n"));
+            }
+        }
+        if let Some(w) = DBG_CELL.get() {
+            if *w == i {
+                eprintln!("CELL {} -> zone {} (o {:?}) h{}\n{}", i, z, if z != 0 { Some(self.g.zones[z as usize - 1].o) } else { None }, self.g.hour, std::backtrace::Backtrace::force_capture().to_string().lines().filter(|l| l.contains("geopolit") || l.contains("sim::") || l.contains("front::") || l.contains("ai::")).take(14).collect::<Vec<_>>().join("\n"));
+            }
+        }
         let rg = self.w.reg[i];
         if rg != 0 {
             // dirty cell box per region: zone textures are recomputed only around it
@@ -1119,6 +1143,15 @@ impl Sim {
     pub fn is_buf(&self, i: usize) -> bool {
         let z = self.ctl[i];
         z != 0 && self.g.zones[z as usize - 1].k == 'b'
+    }
+    // the zone a cell taken by o goes to: o's occupation of that region — or none (the land is liberated and goes
+    // back to its owner) when o took it from a third nation holding land of somebody o is not at war with
+    pub fn occ_zone(&mut self, r: u32, o: u16) -> u16 {
+        let own = self.g.owner[r as usize];
+        if own != o && !self.at_war(o, own) {
+            return 0;
+        }
+        self.zone_for(r, o)
     }
     pub fn zone_for(&mut self, r: u32, o: u16) -> u16 {
         if let Some(&id) = self.zk.get(&(r, o)) {
@@ -1150,7 +1183,7 @@ impl Sim {
         if !self.at_war(me, c) {
             return false;
         }
-        let z = self.zone_for(r, me);
+        let z = self.occ_zone(r, me);
         self.set_cell(i, z);
         true
     }
@@ -1203,7 +1236,7 @@ impl Sim {
                 if !self.at_war(me, c) {
                     continue;
                 }
-                let z = self.zone_for(r, me);
+                let z = self.occ_zone(r, me);
                 self.set_cell(i, z);
             }
         }
@@ -1326,7 +1359,7 @@ impl Sim {
                 if self.g.owner[r as usize] == me {
                     self.set_cell(k, 0);
                 } else {
-                    let z = self.zone_for(r, me);
+                    let z = self.occ_zone(r, me);
                     self.set_cell(k, z);
                 }
             }
@@ -1370,7 +1403,7 @@ impl Sim {
                 if self.g.owner[r as usize] == me {
                     self.set_cell(k, 0);
                 } else {
-                    let z = self.zone_for(r, me);
+                    let z = self.occ_zone(r, me);
                     self.set_cell(k, z);
                 }
             }
@@ -1505,7 +1538,7 @@ impl Sim {
                 if self.g.owner[r as usize] == a.me {
                     self.set_cell(k, 0);
                 } else if self.at_war(a.me, c) {
-                    let z = self.zone_for(r, a.me);
+                    let z = self.occ_zone(r, a.me);
                     self.set_cell(k, z);
                 }
             }

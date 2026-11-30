@@ -163,6 +163,28 @@ fn main() {
                 let r = app.tap(p[1].parse().unwrap(), p[2].parse().unwrap());
                 eprintln!("tap -> {} | {}", r, app.ui_json());
             }
+            "kinfo" => {
+                for k in &app.s.ai.kessels {
+                    eprintln!("kessel {} cells {} divs {} at {:.1},{:.1}", app.s.nm(k.o), k.cells.len(), k.divs.len(), k.x, k.y);
+                }
+                let me = app.s.g.player;
+                eprintln!("wars {:?}", app.s.g.war.iter().map(|&w| app.s.nm(w).to_string()).collect::<Vec<_>>());
+                for d in app.s.g.divs.iter().filter(|d| d.o == me) {
+                    let k = app.s.cell_at(d.x, d.y);
+                    eprintln!("  cell reg {} ctrl {}", app.s.w.reg[k], if app.s.w.reg[k] != 0 { app.s.nm(app.s.ctrl_of(k)).to_string() } else { "-".into() });
+                    eprintln!("div {} at {:.1},{:.1} enc {} enc_h {} org {:.2} str {:.0} path {} hold {}", d.n, d.x, d.y, d.enc, d.enc_h, d.org, d.str_, d.path.len(), d.hold);
+                }
+            }
+            // divat <lon> <lat> <n>: n divisions of the player at a point (e.g. an enclave)
+            "divat" => {
+                let (lon, lat): (f32, f32) = (p[1].parse().unwrap(), p[2].parse().unwrap());
+                let (x, y) = ((lon + 180.0) / 360.0 * 2000.0, (90.0 - lat) / 180.0 * 1000.0);
+                let r = app.s.region_at(x, y);
+                let nn: usize = p[3].parse().unwrap();
+                for i in 0..nn {
+                    app.s.new_div(r as u32, Some(x + (i % 3) as f32 * 0.3), Some(y + (i / 3) as f32 * 0.3), true);
+                }
+            }
             "testdivs" => {
                 let me = app.s.g.player;
                 let rs = app.s.terr(me).clone();

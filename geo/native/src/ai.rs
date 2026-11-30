@@ -138,10 +138,14 @@ impl Sim {
         }
         // marches to front posts still waiting for a route (normally worked off between frames already)
         self.route_queue(6.0, clock);
+        let t1b = clock();
+        pf("бои:маршруты", t1b - t1);
         if !self.g.divs.is_empty() {
             if self.g.hour % 4 == 1 {
                 self.encircle_tick();
             }
+            let t1c = clock();
+            pf("бои:окружения", t1c - t1b);
             self.combat_tick();
         }
         let t2 = clock();
@@ -484,6 +488,34 @@ impl Sim {
         if self.g.hour % 4 == 0 {
             let ao0 = self.ao;
             for i in 0..self.g.divs.len() {
+                // on the land of a nation it is not at war with (and not a friend of): land changed hands under
+                // it (liberated, a treaty between others) — it is taken home at once, whatever it was doing
+                {
+                    let d = &self.g.divs[i];
+                    let k = self.cell_at(d.x, d.y);
+                    if self.w.reg[k] != 0 {
+                        let c = self.ctrl_of(k);
+                        if c != d.o && !self.at_war(d.o, c) && !self.friendly(d.o, c) {
+                            let o = d.o;
+                            let (x, y) = (d.x, d.y);
+                            if let Some(t) = self.free_mine(o, x, y, 80) {
+                                let d = &mut self.g.divs[i];
+                                d.x = t[0];
+                                d.y = t[1];
+                                d.ox = d.x;
+                                d.oy = d.y;
+                                d.vx = 0.0;
+                                d.vy = 0.0;
+                                d.r = t[2] as u32;
+                                d.path.clear();
+                                d.cv = None;
+                                d.pf = 0;
+                                d.tk = None;
+                            }
+                            continue;
+                        }
+                    }
+                }
                 if self.attacking(i) {
                     continue;
                 }
@@ -1981,7 +2013,7 @@ impl Sim {
         let big_win = whole_v.len() + part_v.len() >= 3;
         if !gone && (total || big_win) && l != p && !annex_all && !self.g.pup.contains_key(&w) && !self.g.pup.contains_key(&l) && self.rand() < if total { 0.6 } else { 0.3 } {
             self.g.pup.insert(l, w);
-            self.g.ai_war.retain(|x| x[0] != l && x[1] != l || x.contains(&w));
+            self.end_ai_wars_where(|x| (x[0] == l || x[1] == l) && !x.contains(&w));
             if w == p && !self.g.allies.contains(&l) {
                 self.g.allies.push(l);
             }
@@ -2012,6 +2044,8 @@ impl Sim {
             self.g.rel.insert(x, -30.0);
         }
         self.g.truce.push([w as i64, l as i64, self.g.day + TRUCE_DAYS]);
+        // land that changed hands may carry a third nation's occupation it is not at war with any more
+        self.drop_stale_occupation();
         self.ao = w;
         self.drop_dead_fronts(l);
         self.ao = l;
@@ -2053,8 +2087,11 @@ impl Sim {
         if gone {
             let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == l).collect();
             self.remove_divs(idx);
-            self.g.ai_war.retain(|x| !x.contains(&l));
-            self.g.war.retain(|&y| y != l);
+            self.end_ai_wars_where(|x| x.contains(&l));
+            if self.g.war.contains(&l) {
+                self.g.war.retain(|&y| y != l);
+                self.war_cleanup(p, l);
+            }
             self.g.pup.remove(&l);
             if l == p {
                 self.game_over = Some(false);
@@ -2095,6 +2132,48 @@ impl Sim {
         self.dirty_ui = true;
     }
     // nearest cell of o's own land that is not a demilitarised zone, within r cells
+    // wars between computer nations matching `f` end at once (a nation turned into a puppet, or gone): each
+    // is wound up properly, as a peace treaty would (no occupation, fronts or troops left over)
+    pub fn end_ai_wars_where(&mut self, f: impl Fn(&[u16; 2]) -> bool) {
+        let gone: Vec<[u16; 2]> = self.g.ai_war.iter().copied().filter(|w| f(w)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.g.ai_war.retain(|w| !f(w));
+        for w in gone {
+            self.g.aw_t.remove(&pk(w[0], w[1]));
+            self.ai.ws.remove(&pk(w[0], w[1]));
+            self.war_cleanup(w[0], w[1]);
+        }
+    }
+    // what is left of a war once it is over: occupation both ways, fronts both ways, troops on the other's land
+    pub fn war_cleanup(&mut self, a: u16, b: u16) {
+        for i in self.zone_cells(|z| {
+            let own = self.g.owner[z.r as usize];
+            z.k == 'o' && ((z.o == a && own == b) || (z.o == b && own == a))
+        }) {
+            self.set_cell(i, 0);
+        }
+        self.g.socc.retain(|&r, o| {
+            let own = self.g.owner[r as usize];
+            !((*o == a && own == b) || (*o == b && own == a))
+        });
+        let ao0 = self.ao;
+        self.ao = a;
+        self.drop_dead_fronts(b);
+        self.ao = b;
+        self.drop_dead_fronts(a);
+        self.ao = ao0;
+        if !self.terr(a).is_empty() {
+            self.divs_home(a, b);
+        }
+        if !self.terr(b).is_empty() {
+            self.divs_home(b, a);
+        }
+        self.drop_stale_occupation();
+        self.zone_full = true;
+        self.own_ver += 1;
+    }
     // after a peace treaty: o's divisions standing on land it does not hold (the former enemy, a new puppet,
     // a buffer zone) are brought back to the nearest own land, and marches that would end abroad are cancelled
     pub fn divs_home(&mut self, o: u16, x: u16) {
