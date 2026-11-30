@@ -624,7 +624,8 @@ impl Sim {
     // which divisions are cut off: the land their side holds around them is a small piece surrounded only by
     // enemies at war (and the sea). Checked every few hours; a corridor to the main land ends the encirclement.
     pub fn encircle_tick(&mut self) {
-        const LIMIT: usize = 3500;
+        // a piece of our land bigger than this is no pocket (about 1200 km across): the walk stops there
+        const LIMIT: usize = 2000;
         let n = self.g.divs.len();
         if n == 0 {
             return;
