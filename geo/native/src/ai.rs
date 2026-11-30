@@ -484,24 +484,24 @@ impl Sim {
             self.ai.st[4] += starved + annihil;
             self.remove_divs(dead);
         }
+        // every hour: a division left standing on water with no march (stopped on a bridge or a river crossing)
+        // steps onto the nearest own land
+        for i in 0..self.g.divs.len() {
+            let d = &self.g.divs[i];
+            if d.path.is_empty() && self.w.reg[self.cell_at(d.x, d.y)] == 0 {
+                let (o, x, y) = (d.o, d.x, d.y);
+                if let Some(t) = self.free_mine(o, x, y, 40) {
+                    let d = &mut self.g.divs[i];
+                    d.x = t[0];
+                    d.y = t[1];
+                    d.r = t[2] as u32;
+                }
+            }
+        }
         // every few hours: divisions cut off on enemy-held cells (their post overrun) fall back to own land
         if self.g.hour % 4 == 0 {
             let ao0 = self.ao;
             for i in 0..self.g.divs.len() {
-                // left standing on water (a march stopped on a bridge or a river crossing): onto the nearest own land
-                {
-                    let d = &self.g.divs[i];
-                    if d.path.is_empty() && self.w.reg[self.cell_at(d.x, d.y)] == 0 {
-                        let (o, x, y) = (d.o, d.x, d.y);
-                        if let Some(t) = self.free_mine(o, x, y, 12) {
-                            let d = &mut self.g.divs[i];
-                            d.x = t[0];
-                            d.y = t[1];
-                            d.r = t[2] as u32;
-                        }
-                        continue;
-                    }
-                }
                 // on the land of a nation it is not at war with (and not a friend of): land changed hands under
                 // it (liberated, a treaty between others) — it is taken home at once, whatever it was doing
                 {
