@@ -518,6 +518,11 @@ fn main() {
                 for _ in 0..300 { app.hour_tick(); }
                 eprintln!("goann: order {} toasts {:?} zone cells {} -> {}", ok, app.s.toasts, before, app.s.g.zones[zi].c);
             }
+            "killdivs" => {
+                let x = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let idx: Vec<usize> = (0..app.s.g.divs.len()).filter(|&i| app.s.g.divs[i].o == x).collect();
+                app.s.remove_divs(idx);
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
@@ -665,7 +670,7 @@ fn main() {
                 eprintln!("route ok {} points {} samples {} in lakes {} | water cells {}", ok, path.len(), n, inl, zero);
             }
             "atk" => {
-                for f in &app.s.g.fronts { if f.o == app.s.g.player || f.t == Some(app.s.g.player) { eprintln!("front o {} t {:?} divs {} atk {} exec {}", f.o, f.t, f.divs.len(), f.atk.len(), f.exec); } }
+                for (fi, f) in app.s.g.fronts.iter().enumerate() { if f.o == app.s.g.player { eprintln!("facing {} minh {} mn divs {}", app.s.enemy_facing(fi), app.s.min_holders(fi), app.s.g.divs.iter().filter(|d| d.o == f.t.unwrap_or(0)).count()); } if f.o == app.s.g.player || f.t == Some(app.s.g.player) { eprintln!("front o {} t {:?} divs {} atk {} exec {}", f.o, f.t, f.divs.len(), f.atk.len(), f.exec); } }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();
                 let g: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d == 0).count()).sum();
                 eprintln!("cover slots filled {} empty {}", c, g);

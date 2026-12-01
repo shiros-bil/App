@@ -138,18 +138,20 @@ impl Sim {
         // a long border against a weak enemy needs no wall of divisions: about two holders for each division the
         // enemy can bring
         // counted in front of this front only (a long border is cut into sectors, each one faces its own part)
-        let f = &self.g.fronts[fi];
-        let en = match f.t {
-            Some(_) => {
-                let pts: Vec<[f32; 2]> = l.iter().step_by(3).copied().collect();
-                self.g.divs
-                    .iter()
-                    .filter(|d| d.o != f.o && self.at_war(f.o, d.o) && pts.iter().any(|q| (q[0] - d.x).abs() < 8.0 && (q[1] - d.y).abs() < 8.0 && (q[0] - d.x).hypot(q[1] - d.y) < 8.0))
-                    .count()
-            }
+        let en = match self.g.fronts[fi].t {
+            Some(_) => self.enemy_facing(fi),
             None => by_len,
         };
         by_len.min(en * 3 / 2 + 1)
+    }
+    // enemy divisions in front of this front (within 8 map units of its line)
+    pub fn enemy_facing(&self, fi: usize) -> usize {
+        let f = &self.g.fronts[fi];
+        let pts: Vec<[f32; 2]> = f.line.iter().step_by(3).copied().collect();
+        self.g.divs
+            .iter()
+            .filter(|d| d.o != f.o && self.at_war(f.o, d.o) && pts.iter().any(|q| (q[0] - d.x).abs() < 8.0 && (q[1] - d.y).abs() < 8.0 && (q[0] - d.x).hypot(q[1] - d.y) < 8.0))
+            .count()
     }
     pub fn plan_divs(&self, f: &Front) -> Vec<usize> {
         f.divs.iter().filter_map(|&id| self.div_index(id)).collect()
@@ -185,6 +187,10 @@ impl Sim {
         self.g.fronts[fi].fol.clear();
         let ds = self.plan_divs(&self.g.fronts[fi]);
         let id = self.g.fronts[fi].id;
+        // nobody of the enemy in front of us: there is no line to hold, every division of the front attacks
+        if self.g.fronts[fi].t.is_some() && self.enemy_facing(fi) == 0 {
+            return ds.iter().map(|&d| self.g.divs[d].id).collect();
+        }
         let a = match self.parea.get(&id) {
             Some(a) => a,
             None => return ds.iter().map(|&d| self.g.divs[d].id).collect(),
@@ -233,7 +239,12 @@ impl Sim {
         // most 60% of the front); with too few for both, a small group of one or two still attacks
         let spare = ds.len().saturating_sub(self.min_holders(fi));
         let cap = ((ds.len() * 3) / 5).min(spare).max(2.min(ds.len() / 3).max(1)).min(ds.len());
-        let need = ((alen / 3.0).ceil() as usize + 1).min(cap).max(1);
+        let mut need = ((alen / 3.0).ceil() as usize + 1).min(cap).max(1);
+        // the player's offensive: everyone the line can spare attacks (only the holders the enemy in front calls
+        // for stay behind), not just a group sized by the arrow
+        if self.g.fronts[fi].o == self.g.player {
+            need = spare.max(1).min(ds.len());
+        }
         let _ = r;
         // nearest to the start of the arrow (its first point), not to any spot along a long border
         if let Some(p0) = self.g.fronts[fi].plan.as_ref().and_then(|p| p.first().copied()) {
@@ -1800,9 +1811,21 @@ impl Sim {
         if self.g.fronts[fi].plan.is_none() || self.g.fronts[fi].exec {
             return false;
         }
-        let ds = self.plan_divs(&self.g.fronts[fi]);
+        let mut ds = self.plan_divs(&self.g.fronts[fi]);
         if ds.is_empty() {
-            self.say("На фронте с планом нет дивизий — добавьте их во фронт");
+            // an empty front: every division of ours that is on no front joins it and attacks
+            let o = self.g.fronts[fi].o;
+            let infront: HashSet<u32> = self.g.fronts.iter().filter(|f| f.o == o).flat_map(|f| f.divs.iter().copied()).collect();
+            let free: Vec<u32> = self.g.divs.iter().filter(|d| d.o == o && !infront.contains(&d.id)).map(|d| d.id).collect();
+            if !free.is_empty() && o == self.g.player {
+                let n = free.len();
+                self.g.fronts[fi].divs.extend(free);
+                self.toast(format!("Во фронт добавлены все свободные дивизии: {}", n));
+            }
+            ds = self.plan_divs(&self.g.fronts[fi]);
+        }
+        if ds.is_empty() {
+            self.say("Нет свободных дивизий для наступления — все уже на других фронтах");
             return false;
         }
         let line = self.g.fronts[fi].line.clone();
