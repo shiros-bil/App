@@ -457,6 +457,36 @@ fn main() {
                 let d = &app.s.g.divs[di];
                 eprintln!("after: at {:.2},{:.2} target {:.2},{:.2} path left {} toasts {:?}", d.x, d.y, tx, ty, d.path.len(), app.s.toasts);
             }
+            // revwatch <enemy iso> <hours>: the player has no divisions; counts cells of the player's land the enemy
+            // held that came back to the player with no troops of its own
+            "revwatch" => {
+                let x = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let hrs: usize = p[2].parse().unwrap();
+                let me = app.s.g.player;
+                let idx: Vec<usize> = (0..app.s.g.divs.len()).filter(|&i| app.s.g.divs[i].o == me).collect();
+                app.s.remove_divs(idx);
+                let n = app.s.ctl.len();
+                let mut held = vec![false; n];
+                let (mut back, mut maxh) = (0usize, 0usize);
+                for h in 0..hrs {
+                    app.hour_tick();
+                    now += 60000.0;
+                    app.s.now_ms = now;
+                    app.s.step_pockets();
+                    let b = std::mem::take(&mut app.s.dbl);
+                    for (bx, o) in b { app.s.occ_smooth_box(o, bx); }
+                    let mut cnt = 0;
+                    for k in 0..n {
+                        let rg = app.w.reg[k];
+                        if rg == 0 || app.s.g.owner[rg as usize - 1] != me { held[k] = false; continue; }
+                        let c = app.s.ctrl_of(k);
+                        if c == x { held[k] = true; cnt += 1; } else if held[k] && c == me { back += 1; held[k] = false; }
+                    }
+                    maxh = maxh.max(cnt);
+                    if h % 48 == 0 { eprintln!("h{} enemy holds {} cells of ours, came back so far {}", h, cnt, back); }
+                }
+                eprintln!("revwatch: max held {} came back {} war {:?}", maxh, back, app.s.g.war);
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();

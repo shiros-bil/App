@@ -2580,7 +2580,10 @@ impl Sim {
                             }
                             let main = cnt.into_iter().max_by_key(|x| x.1).map(|x| x.0).unwrap_or(t);
                             let total: u64 = self.terr(main).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
-                            if (comp.len() as f64) < total as f64 * 0.4 {
+                            // and only troops close a pocket: a side with no division near it takes nothing
+                            // (land is not won just because the enemy's advance left a piece behind)
+                            let cells: Vec<usize> = comp.iter().map(|&c| c as usize).collect();
+                            if (comp.len() as f64) < total as f64 * 0.4 && self.divs_near_cells(&[me], &cells, 8.0) {
                                 found.push(comp);
                             }
                         }
@@ -2596,6 +2599,23 @@ impl Sim {
         if n > 0 && me == self.g.player {
             self.toast(if n == 1 { "Котёл закрыт: окружённые войска сдаются".to_string() } else { format!("Котлы закрыты: {}", n) });
         }
+    }
+    // any division of these sides within m map units of the box around the cells
+    pub fn divs_near_cells(&self, sides: &[u16], cells: &[usize], m: f32) -> bool {
+        if sides.is_empty() || cells.is_empty() {
+            return false;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &c in cells {
+            let (x, y) = (((c % GW) as f32 + 0.5) * MW / GW as f32, ((c / GW) as f32 + 0.5) * MH / GH as f32);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        // a box across the antimeridian is checked as a whole band
+        let wrap = x1 - x0 > MW / 2.0;
+        self.g.divs.iter().any(|d| sides.contains(&d.o) && d.y >= y0 - m && d.y <= y1 + m && (wrap || (d.x >= x0 - m && d.x <= x1 + m)))
     }
     fn drop_lost_occ(&mut self, o: u16) {
         const LIMIT: usize = 600;
@@ -2619,6 +2639,7 @@ impl Sim {
             let mut tied = false;
             // what rings the scrap: the enemy's land, or anything else (water, a river, neutrals)
             let (mut foe_e, mut other_e) = (0u32, 0u32);
+            let mut foes: Vec<u16> = Vec::new();
             while let Some(k) = st.pop() {
                 let (x, y) = ((k % GW) as i64, (k / GW) as i64);
                 for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
@@ -2634,6 +2655,9 @@ impl Sim {
                     let c = self.ctrl_of(n);
                     if c != o {
                         if self.at_war(o, c) {
+                            if !foes.contains(&c) {
+                                foes.push(c);
+                            }
                             foe_e += 1;
                         } else {
                             other_e += 1;
@@ -2675,7 +2699,9 @@ impl Sim {
             // only a scrap ringed (almost) wholly by the enemy is lost: one across a river or on a coast from our
             // land is a real gain (a closed pocket), and one a pocket wave is still taking stays
             let ringed = foe_e > 0 && other_e * 10 <= foe_e;
-            if !held && ringed && !comp.iter().any(|&c| pending.contains(&(c as u32))) {
+            // and the enemy around it must have troops there to take it back: land nobody retakes stays occupied
+            let retaken = self.divs_near_cells(&foes, &comp, 8.0);
+            if !held && ringed && retaken && !comp.iter().any(|&c| pending.contains(&(c as u32))) {
                 drop.extend(comp);
             }
         }
