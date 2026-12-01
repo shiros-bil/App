@@ -1,7 +1,7 @@
 // Peace conference: paint occupied cells into treaty items (new region / join region), then sign.
 use crate::sim::{fmt, fmt_n, Sim, Zone};
 use crate::world::{GH, GW};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 pub const PCOL: [[u8; 3]; 7] = [[80, 200, 255], [255, 120, 200], [140, 255, 120], [255, 170, 60], [180, 140, 255], [255, 90, 90], [90, 255, 220]];
 
@@ -753,4 +753,3 @@ impl Sim {
     }
 }
 
-pub fn _unused(_: HashMap<u8, u8>) {}

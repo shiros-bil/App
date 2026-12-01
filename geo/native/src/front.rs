@@ -1,5 +1,4 @@
 // Fronts (by nation border), offensive plans (target area + lanes), front coverage (no gaps), spearheads.
-use crate::divs::km_dist;
 use crate::sim::{Front, Sim};
 use crate::topo::{MH, MW};
 use crate::world::{GH, GW};
@@ -10,17 +9,8 @@ pub struct Cfg {
     pub sector_len: f32,
     pub cover_h: i64,
     pub cover_safety_h: i64,
-    pub reassign_h: i64,
-    pub keep_dist: f32,
-    pub reserve_pct: f32,
-    pub max_sec_per_div: usize,
     pub arrive_dist: f32,
-    pub echelon_back: f32,
-    pub reserve_back: f32,
-    pub deep_break: bool,
-    pub spear_max_km: f32,
     pub plan_gap: f32,
-    pub atk_radius: f32,
     pub min_spacing: f32,
     pub hold_slack: f32,
     pub hold_back: f32,
@@ -30,17 +20,8 @@ pub const CFG: Cfg = Cfg {
     sector_len: 1.6,
     cover_h: 6,
     cover_safety_h: 48,
-    reassign_h: 48,
-    keep_dist: 1.2,
-    reserve_pct: 0.15,
-    max_sec_per_div: 2,
     arrive_dist: 0.35,
-    echelon_back: 0.9,
-    reserve_back: 1.6,
-    deep_break: false,
-    spear_max_km: 160.0,
     plan_gap: 0.2,
-    atk_radius: 14.0,
     min_spacing: 0.7,
     hold_slack: 0.6,
     hold_back: 0.6,
@@ -210,7 +191,6 @@ impl Sim {
         if start.is_empty() {
             return ds.iter().map(|&d| self.g.divs[d].id).collect();
         }
-        let r = CFG.atk_radius;
         let mut dist: Vec<(f32, u32)> = ds
             .iter()
             .map(|&d| {
@@ -245,7 +225,6 @@ impl Sim {
         if self.g.fronts[fi].o == self.g.player {
             need = spare.max(1).min(ds.len());
         }
-        let _ = r;
         // nearest to the start of the arrow (its first point), not to any spot along a long border
         if let Some(p0) = self.g.fronts[fi].plan.as_ref().and_then(|p| p.first().copied()) {
             for e in dist.iter_mut() {
@@ -1065,40 +1044,6 @@ impl Sim {
         d.p_tot = Sim::path_km(d);
         d.p_done = 0.0;
         true
-    }
-    pub fn make_spear(&mut self, mut p: Vec<[f32; 2]>) {
-        let ds = self.sel_divs();
-        if ds.is_empty() {
-            self.toast("Сначала выберите дивизии");
-            return;
-        }
-        if !CFG.deep_break {
-            let mut l = 0.0;
-            for i in 1..p.len() {
-                l += km_dist(p[i - 1][0], p[i - 1][1], p[i][0], p[i][1]);
-                if l > CFG.spear_max_km {
-                    p.truncate(i + 1);
-                    self.toast(format!("Прорыв ограничен {} км (глубокий прорыв выключен)", CFG.spear_max_km));
-                    break;
-                }
-            }
-        }
-        let mut ok = 0;
-        for &di in &ds {
-            let jit: Vec<[f32; 2]> = p.iter().map(|q| [q[0] + (self.rand() as f32 - 0.5) * 0.6, q[1] + (self.rand() as f32 - 0.5) * 0.4]).collect();
-            if self.order_path(di, &jit) {
-                ok += 1;
-            }
-        }
-        self.spears.push((p, self.now_ms));
-        if ok > 0 {
-            self.toast(format!("Прорыв: {} див.", ok));
-            if self.speed == 0 {
-                self.speed = 1;
-            }
-        } else {
-            self.toast("Нельзя пройти по этому маршруту");
-        }
     }
 
     // ---------------- plan execution ----------------
@@ -2086,11 +2031,9 @@ impl Sim {
         }
         // 1) usable pieces of the front line: split where the line jumps, and (during an offensive) cut out
         //    the stretch the attack group is pushing through
-        let me = self.ao;
         // during an offensive only the stretch right where the strike group is pushing is left to it; the rest
         // of the line, the flanks of the breach included, stays manned (no holes for the enemy to walk into)
         let atk_pos: Vec<[f32; 2]> = if exec { self.atk_divs(&self.g.fronts[fi]).iter().map(|&d| [self.g.divs[d].x, self.g.divs[d].y]).collect() } else { Vec::new() };
-        let _ = me;
         let near_active = |q: [f32; 2]| -> bool {
             atk_pos.iter().any(|a| {
                 let mut dx = (a[0] - q[0]).abs();

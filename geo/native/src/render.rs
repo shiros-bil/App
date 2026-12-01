@@ -64,7 +64,6 @@ pub struct Renderer {
     pub zon: bool,
     pub z_alloc: bool,
     pub anx: Vec<Option<GLine>>,
-    pub pc_t: Option<glow::Texture>,
     // close-zoom roads/houses (created on first use)
     pub det: Option<crate::detail_gl::DetGl>,
     // main-menu globe (created on first use)
@@ -75,7 +74,6 @@ pub struct Renderer {
     pub ver: std::cell::Cell<u64>,
     // downloaded content + post-process (created on first use)
     pub content: Option<crate::content_gl::ContentGl>,
-    pub pc_dim: [usize; 2],
     pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
     // peace conference selection: per cell of the box (x0, y0, w, h) 0 = not ours to take, 1 = free, 2 = brushed, 3+ = treaty item
     pub ps_t: glow::Texture,
@@ -382,8 +380,6 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             zon: false,
             z_alloc: false,
             anx: vec![],
-            pc_t: None,
-            pc_dim: [0, 0],
             pc_px: [-1, -1],
             ps_t,
             pr_t,
@@ -523,16 +519,6 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         } else {
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, sub[0] as i32, sub[1] as i32, sub[2] as i32, sub[3] as i32, glow::RED_INTEGER, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(d));
         }
-    }
-    pub unsafe fn upload_pc(&mut self, w: usize, h: usize, rgba: &[u8]) {
-        let gl = &self.gl;
-        if self.pc_t.is_none() {
-            self.pc_t = Some(tex(gl, glow::LINEAR as i32));
-        }
-        gl.bind_texture(glow::TEXTURE_2D, self.pc_t);
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, Some(rgba));
-        self.pc_dim = [w, h];
     }
 
     unsafe fn draw_fill(&self, f: &GFill, v: &View) {
@@ -770,23 +756,6 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             }
         }
         gl.bind_vertex_array(None);
-    }
-    pub unsafe fn draw_pc_overlay(&self, v: &View, rect: [f32; 4]) {
-        if let Some(t) = self.pc_t {
-            let gl = &self.gl;
-            let p = &self.img;
-            self.set_view(p, v);
-            gl.uniform_1_i32(p.u("uT"), 0);
-            gl.uniform_1_f32(p.u("uA"), 1.0);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(t));
-            gl.bind_vertex_array(None);
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad));
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
-            gl.uniform_4_f32(p.u("uRect"), rect[0], rect[1], rect[2], rect[3]);
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-        }
     }
     pub unsafe fn draw_overlay(&self, res: [f32; 2], verts: &[f32]) {
         if verts.is_empty() {

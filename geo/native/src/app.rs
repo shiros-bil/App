@@ -66,7 +66,6 @@ pub struct App {
     pub atlas_gen: u64,
     pub sel_cache: Option<(u64, u64, Vec<[f32; 4]>)>,
     pub pc_rect: [f32; 4],
-    pub pc_hi_t: f64,
     pub prof: Vec<(String, f64)>,
     pub pf_acc: std::collections::HashMap<&'static str, f64>,
     pub pf_frames: u32,
@@ -170,7 +169,6 @@ impl App {
             atlas_gen: u64::MAX,
             sel_cache: None,
             pc_rect: [0.0, 0.0, 0.0, 0.0],
-            pc_hi_t: 0.0,
             prof: vec![],
             pf_acc: Default::default(),
             tick_budget: 8.0,
@@ -298,8 +296,6 @@ impl App {
         let to = self.constrain(Cam { x: self.sw / 2.0 - cx * k, y: self.sh / 2.0 - cy * k, k });
         // keep x continuous for the animation
         let mut from = self.cam;
-        let ww = MW * s * to.k;
-        let _ = ww;
         from.x = self.cam.x;
         self.anim = Some((from, to, self.last_ms, 700.0));
     }
@@ -888,10 +884,8 @@ impl App {
         for &x in &s.g.war {
             let occ_foe = 1.0 - s.held_share(x);
             let occ_me = s.lost_share(x);
-            let (am, ax) = (s.g.nat[me as usize].army.max(1.0), s.g.nat[x as usize].army.max(1.0));
             // a capitulated enemy has nothing left to fight with: the balance is entirely ours
             let mine = s.war_share(x);
-            let _ = (am, ax);
             let agg_me = s.g.war_me.contains(&x);
             let (ra, ba) = if agg_me { (me, x) } else { (x, me) };
             let red_share = if agg_me { mine } else { 1.0 - mine };
@@ -1446,10 +1440,7 @@ impl App {
             let (cx, cy) = (self.sw / 2.0, self.sh / 2.0);
             let ma = [(cx - a.x) / a.k, (cy - a.y) / a.k];
             let mb = [(cx - b.x) / b.k, (cy - b.y) / b.k];
-            let s0 = self.s0() * MW;
             let mut dmx = mb[0] - ma[0];
-            let wa = s0;
-            let _ = wa;
             let period = MW * self.s0();
             while dmx > period / 2.0 {
                 dmx -= period;
@@ -2455,10 +2446,7 @@ impl App {
     }
 
     fn render_pc(&mut self) {
-        let now = self.last_ms;
-        // selection overlay texture
         // selection cells go to the map fill shader every frame they change (only the changed rectangle)
-        let _ = now;
         let full = {
             let pc = self.s.pc.as_ref().unwrap();
             let bx = [pc.x0 as i32, pc.y0 as i32, (pc.x1 - pc.x0 + 1) as i32, (pc.y1 - pc.y0 + 1) as i32];

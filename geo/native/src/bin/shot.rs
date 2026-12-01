@@ -258,7 +258,7 @@ fn main() {
                 app.s.exec_plans();
             }
             "bench" => {
-                // same scenario as geo/perf/sim_bench.js (old JS engine)
+                // simulation benchmark: divisions on 5 fronts, offensive plans, 300 hourly ticks
                 let nn: usize = p[1].parse().unwrap();
                 let me = app.w.nations.iter().position(|n| n.iso == "ru").unwrap();
                 app.cmd("new", me as i64, 0, "");

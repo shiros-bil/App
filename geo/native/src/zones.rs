@@ -24,11 +24,6 @@ impl Default for ZoneTex {
 }
 
 impl Sim {
-    // field: 1 inside zone set, 0 outside (inside region), outside cells replicate nearest inside value, 3x3 blur
-    pub fn zone_field(&self, r: u32, in_z: &dyn Fn(usize) -> bool) -> (i64, i64, usize, usize, Vec<f32>) {
-        let b = self.cell_box(r as usize);
-        self.zone_field_box(r, in_z, b, 1.0)
-    }
     // `far`: value of cells outside the region that no region cell is near (1 for the fill texture, where
     // the region polygon clips it anyway; 0 for outlines, so nothing outside the region is ever selected)
     pub fn zone_field_box(&self, r: u32, in_z: &dyn Fn(usize) -> bool, b: [usize; 4], far: f32) -> (i64, i64, usize, usize, Vec<f32>) {
@@ -316,85 +311,6 @@ impl Sim {
                         let xi = cs[k].0 as f32 + (cs[n].0 as f32 - cs[k].0 as f32) * t;
                         let yj = cs[k].1 as f32 + (cs[n].1 as f32 - cs[k].1 as f32) * t;
                         cr.push([(xi + 0.5) * sx, (yj + 0.5) * sx]);
-                    }
-                }
-                let mut k = 0;
-                while k + 1 < cr.len() {
-                    out.extend_from_slice(&[cr[k][0], cr[k][1], cr[k + 1][0], cr[k + 1][1]]);
-                    k += 2;
-                }
-            }
-        }
-        out
-    }
-    pub fn zone_border_lines(&self, id: u16) -> Vec<f32> {
-        let z = &self.g.zones[id as usize - 1];
-        let o = z.o;
-        let [x0, y0, x1, y1] = self.cell_box(z.r as usize);
-        let (gx0, gy0) = (x0 as i64 - 3, (y0 as i64 - 3).max(1));
-        let (w, h) = ((x1 - x0 + 7) as usize, ((y1 as i64 + 3).min(GH as i64 - 2) - gy0 + 1) as usize);
-        let at = |i: usize, j: usize| -> usize { (gy0 as usize + j) * GW + (gx0 + i as i64).rem_euclid(GW as i64) as usize };
-        let mut m = vec![0f32; w * h];
-        let mut own = vec![false; w * h];
-        for j in 0..h {
-            for i in 0..w {
-                let k = at(i, j);
-                m[j * w + i] = if self.w.reg[k] == 0 || self.ctrl_of(k) == o { 1.0 } else { 0.0 };
-                own[j * w + i] = self.ctl[k] == id;
-            }
-        }
-        let mut f = vec![0f32; w * h];
-        for j in 0..h {
-            for i in 0..w {
-                let (mut sm, mut n) = (0f32, 0f32);
-                for b in -1i64..=1 {
-                    for a in -1i64..=1 {
-                        let (ii, jj) = (i as i64 + a, j as i64 + b);
-                        if ii < 0 || jj < 0 || ii >= w as i64 || jj >= h as i64 {
-                            continue;
-                        }
-                        let wt = (if a != 0 { 1.0 } else { 2.0 }) * (if b != 0 { 1.0 } else { 2.0 });
-                        sm += m[jj as usize * w + ii as usize] * wt;
-                        n += wt;
-                    }
-                }
-                f[j * w + i] = sm / n;
-            }
-        }
-        let near_own = |i: usize, j: usize| {
-            for b in -2i64..=2 {
-                for a in -2i64..=2 {
-                    let (ii, jj) = (i as i64 + a, j as i64 + b);
-                    if ii >= 0 && jj >= 0 && ii < w as i64 && jj < h as i64 && own[jj as usize * w + ii as usize] {
-                        return true;
-                    }
-                }
-            }
-            false
-        };
-        let sx = MW / GW as f32;
-        let mut out = Vec::new();
-        for j in 0..h - 1 {
-            for i in 0..w - 1 {
-                let cs = [(i, j, f[j * w + i]), (i + 1, j, f[j * w + i + 1]), (i + 1, j + 1, f[(j + 1) * w + i + 1]), (i, j + 1, f[(j + 1) * w + i])];
-                let ins: Vec<bool> = cs.iter().map(|c| c.2 > 0.5).collect();
-                if ins.iter().all(|&b| b) || ins.iter().all(|&b| !b) || !near_own(i, j) {
-                    continue;
-                }
-                // only where the zone edge runs inside one province: along province/country borders the exact
-                // vector border line is already drawn (a raster copy of it would sit a cell off)
-                let r0 = self.w.reg[at(i, j)];
-                if r0 == 0 || self.w.reg[at(i + 1, j)] != r0 || self.w.reg[at(i, j + 1)] != r0 || self.w.reg[at(i + 1, j + 1)] != r0 {
-                    continue;
-                }
-                let mut cr: Vec<[f32; 2]> = Vec::new();
-                for k in 0..4 {
-                    let (p, q) = (cs[k], cs[(k + 1) & 3]);
-                    if ins[k] != ins[(k + 1) & 3] {
-                        let t = (0.5 - p.2) / (q.2 - p.2);
-                        let xi = p.0 as f32 + (q.0 as f32 - p.0 as f32) * t;
-                        let yj = p.1 as f32 + (q.1 as f32 - p.1 as f32) * t;
-                        cr.push([(gx0 as f32 + xi + 0.5) * sx, (gy0 as f32 + yj + 0.5) * sx]);
                     }
                 }
                 let mut k = 0;

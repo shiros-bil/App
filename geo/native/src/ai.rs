@@ -86,7 +86,6 @@ pub struct PeacePlan {
     pub whole: Vec<u32>,
     pub part: Vec<u32>,
     pub part_c: Vec<Vec<u32>>,
-    pub annex_all: bool,
     pub r_buf: Option<f64>,
     pub r_rep: Option<f64>,
     pub rep_m: Option<f64>,
@@ -1986,7 +1985,6 @@ impl Sim {
     // what the winner takes: whole provinces, parts of provinces (their cells), and with `preset` the chance
     // draws of the other terms made now, so the treaty shown to the player is exactly the one signed
     pub fn peace_plan(&mut self, w: u16, l: u16, total: bool, preset: bool) -> PeacePlan {
-        let p = self.g.player;
         // occupied cells of w in each region of l
         let mut per: HashMap<u32, Vec<u32>> = HashMap::new();
         for i in self.zone_cells(|zz| zz.k == 'o' && zz.o == w && self.g.owner[zz.r as usize] == l) {
@@ -2032,15 +2030,6 @@ impl Sim {
         }
         whole.retain(|r| keep.contains(r));
         part.retain(|r| keep.contains(r) && !whole.contains(r));
-        // a crushed small nation is swallowed whole
-        let remain: Vec<u32> = self.terr(l).iter().copied().filter(|r| !whole.contains(r)).collect();
-        // (no more swallowing a crushed nation whole: the winner keeps only the land its troops hold)
-        let _ = p;
-        let annex_all = false;
-        if annex_all {
-            whole.extend(remain.iter().copied());
-            part.clear();
-        }
         // the loser is beaten almost entirely: the winner decides how much it keeps. Sometimes all of it (then
         // no buffer zone: there is nobody left to keep out), more often it gives the heartland back — the
         // provinces farthest from its own border, a third to two thirds of the country
@@ -2090,7 +2079,7 @@ impl Sim {
             r_rep = Some(self.rand());
             rep_m = Some((self.rep_cap(l) * if total { 0.6 } else { 0.3 }).min(self.gross_daily(w) * 30.0 * 0.25));
         }
-        PeacePlan { whole: whole_v, part: part_v, part_c, annex_all, r_buf, r_rep, rep_m }
+        PeacePlan { whole: whole_v, part: part_v, part_c, r_buf, r_rep, rep_m }
     }
     // the plan's terms in words, for the player who is offered them (land, buffer zone, reparations)
     pub fn plan_terms(&self, w: u16, l: u16, total: bool, pl: &PeacePlan) -> Vec<String> {
@@ -2124,7 +2113,6 @@ impl Sim {
     pub fn apply_peace(&mut self, w: u16, l: u16, total: bool, pl: PeacePlan) {
         let p = self.g.player;
         let ao0 = self.ao;
-        let annex_all = pl.annex_all;
         let whole_v = pl.whole.clone();
         let part_v = pl.part.clone();
         for &r in &whole_v {
@@ -2153,11 +2141,9 @@ impl Sim {
         }
         // small specks of the loser left closed in by the winner's land go to the winner too (no holes)
         self.ao = w;
-        // territories first (the specks are found by the nations' new boxes); "small" is measured against
-        // the loser's size before the treaty
-        let l_cells: u64 = self.terr(l).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
+        // territories first (the specks are found by the nations' new boxes)
         self.recalc();
-        self.absorb_specks(w, l, l_cells);
+        self.absorb_specks(w, l);
         self.recalc();
         let gone = self.terr(l).is_empty();
         let mut extra: Vec<String> = Vec::new();
@@ -2169,7 +2155,7 @@ impl Sim {
             }
         }
         let big_win = whole_v.len() + part_v.len() >= 3;
-        if !gone && (total || big_win) && l != p && !annex_all && !self.g.pup.contains_key(&w) && !self.g.pup.contains_key(&l) && self.rand() < if total { 0.6 } else { 0.3 } {
+        if !gone && (total || big_win) && l != p && !self.g.pup.contains_key(&w) && !self.g.pup.contains_key(&l) && self.rand() < if total { 0.6 } else { 0.3 } {
             self.g.pup.insert(l, w);
             self.end_ai_wars_where(|x| (x[0] == l || x[1] == l) && !x.contains(&w));
             if w == p && !self.g.allies.contains(&l) {
@@ -2258,9 +2244,6 @@ impl Sim {
         let n = whole_v.len();
         self.ai.pt[0] += n as u32;
         self.ai.pt[1] += part_v.len() as u32;
-        if annex_all {
-            self.ai.pt[2] += 1;
-        }
         if n + part_v.len() == 0 && !gone {
             self.ai.pt[6] += 1;
         }
@@ -2421,8 +2404,7 @@ impl Sim {
     }
     // groups of l's provinces (many are municipalities with hardly any map cells) enclosed only by w's
     // provinces (and the sea): they pass to w
-    fn absorb_small_regions(&mut self, w: u16, l: u16, l_cells: u64) {
-        let _ = l_cells;
+    fn absorb_small_regions(&mut self, w: u16, l: u16) {
         let lim = SPECK_MAX as u64;
         let regs: Vec<u32> = self.terr(l).clone();
         let mut seen: HashSet<u32> = HashSet::new();
@@ -2464,8 +2446,8 @@ impl Sim {
         }
     }
     // l's pieces enclosed by w's land (and the sea) and small: they pass to w
-    fn absorb_specks(&mut self, w: u16, l: u16, l_cells: u64) {
-        self.absorb_small_regions(w, l, l_cells);
+    fn absorb_specks(&mut self, w: u16, l: u16) {
+        self.absorb_small_regions(w, l);
         // the whole of the loser's box: every piece it still holds is checked
         let bl = match self.nat_box(l) {
             Some(a) => a,
@@ -2477,7 +2459,6 @@ impl Sim {
             return;
         }
         // only tiny leftovers (a few cells the occupation missed), not real land nobody took
-        let _ = l_cells;
         let lim = SPECK_MAX;
         let mut seen: HashSet<usize> = HashSet::new();
         let mut take: Vec<Vec<usize>> = Vec::new();

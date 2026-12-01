@@ -808,32 +808,6 @@ impl Sim {
             return;
         }
     }
-    pub fn conquer(&mut self, a: u16, t: u32) {
-        self.occ_clear_region(t);
-        let o = self.g.owner[t as usize];
-        self.g.owner[t as usize] = a;
-        self.recalc();
-        if a == self.g.player || o == self.g.player {
-            let s = format!("{} занимает: {} ({}).", self.nm(a), self.rn[t as usize], self.nm(o));
-            self.add_log(s);
-        }
-        if self.terr(o).is_empty() {
-            let m = self.g.nat[o as usize].money * 0.3;
-            self.g.nat[a as usize].money += m;
-            let pw = self.g.war.contains(&o);
-            self.g.war.retain(|&w| w != o);
-            self.g.allies.retain(|&w| w != o);
-            self.end_ai_wars_where(|w| w[0] == o || w[1] == o);
-            if pw {
-                let p = self.g.player;
-                self.war_cleanup(p, o);
-            }
-            if o == self.g.player {
-                self.game_over = Some(false);
-            }
-        }
-        self.dirty_ui = true;
-    }
 
     // ---------------- daily economy ----------------
     pub fn day_tick(&mut self) {
