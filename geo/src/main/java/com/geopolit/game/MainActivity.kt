@@ -1480,12 +1480,14 @@ class MainActivity : Activity() {
 
     private fun showPc(pc: JSONObject) {
         val tool = pc.optString("tool")
+        val inc = pc.optJSONObject("inc")
         map.pcMode = true
-        map.pcPan = tool == "pan"
-        if (pcView == null) buildPc(pc)
+        map.pcPan = tool == "pan" || inc != null
+        if (pcView == null) { if (inc != null) buildPcInc(pc, inc) else buildPc(pc) }
         val s = pc.toString()
         if (s == lastPc) return
         lastPc = s
+        if (inc != null) return
         pcInfo?.text = pc.optString("info")
         for ((k, v) in pcTools) v.background = if (k == tool) u.bg(Color.argb(70, 76, 141, 255), 10f, Color.argb(170, 76, 141, 255)) else u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
         val regs = pc.optJSONArray("regs") ?: JSONArray()
@@ -1700,6 +1702,92 @@ class MainActivity : Activity() {
         root.addView(v, FrameLayout.LayoutParams(-1, -1))
         v.post { Native.pcRect(0f, u.dp(44).toFloat(), (root.width - sideW).toFloat(), (root.height - u.dp(44)).toFloat()) }
         // let touches on the map area fall through to the GL view
+        v.isClickable = false
+        pcView = v
+    }
+    // the enemy's terms (it is winning): what it takes is drawn on the map; accept, or refuse while the balance allows
+    private fun buildPcInc(pc: JSONObject, inc: JSONObject) {
+        panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE
+        val orange = Color.rgb(255, 145, 30)
+        val red = Color.rgb(226, 72, 64)
+        val blue = Color.rgb(74, 132, 238)
+        val total = inc.optBoolean("total")
+        val can = inc.optBoolean("can_refuse")
+        val share = inc.optDouble("share", 0.5).toFloat().coerceIn(0f, 1f)
+        val need = Math.round(inc.optDouble("need", 0.3) * 100)
+        val v = FrameLayout(this)
+        val bar = u.row(u.icon("swords", red, 18), u.text(if (total) "Капитуляция" else "Условия мира", 15f, C.TXT, true), u.space(14, 1),
+            u.row(u.flag(pc.optString("xFlag"), 26, 18), u.text(pc.optString("xName"), 13.5f, C.TXT, true), gap = 6).apply { background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(8), u.dp(4), u.dp(10), u.dp(4)) },
+            u.text("требует от", 12.5f, C.MUT),
+            u.row(u.flag(pc.optString("meFlag"), 26, 18), u.text(pc.optString("meName"), 13.5f, C.TXT, true), gap = 6).apply { background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(8), u.dp(4), u.dp(10), u.dp(4)) },
+            gap = 8).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(16, 24, 42), Color.rgb(11, 17, 31)))
+            setPadding(u.dp(14), u.dp(6), u.dp(14), u.dp(6))
+        }
+        v.addView(bar, FrameLayout.LayoutParams(-1, u.dp(44), Gravity.TOP))
+        val sideW = minOf(u.dp(320), (root.width * 0.42).toInt())
+        val side = u.col().apply { setPadding(u.dp(12), u.dp(12), u.dp(12), u.dp(14)) }
+        val sc = ScrollView(this).apply { addView(side); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(13, 20, 36), Color.rgb(16, 25, 44))) }
+        v.addView(sc, FrameLayout.LayoutParams(sideW, -1, Gravity.END).apply { topMargin = u.dp(44) })
+        v.addView(View(this).apply { setBackgroundColor(Color.argb(40, 140, 170, 220)) }, FrameLayout.LayoutParams(u.dp(1), -1, Gravity.END).apply { topMargin = u.dp(44); rightMargin = sideW })
+        fun caps(t: String) = u.text(t.uppercase(), 10f, C.MUT, true).apply { letterSpacing = 0.08f }
+        fun section(title: String): LinearLayout {
+            val box = u.col().apply { background = u.bg(Color.argb(16, 255, 255, 255), 12f, Color.argb(26, 255, 255, 255)); setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10)) }
+            box.addView(caps(title))
+            box.addView(u.space(1, 7))
+            side.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
+            return box
+        }
+        // balance of the war: ours against theirs, and whether that is enough to say no
+        val bs = section("перевес в войне")
+        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        pr.addView(u.row(u.flag(pc.optString("meFlag"), 20, 14), u.text("${Math.round(share * 100)}%", 15f, blue, true), gap = 6), LinearLayout.LayoutParams(0, -2, 1f))
+        pr.addView(u.row(u.text("${Math.round((1 - share) * 100)}%", 15f, red, true), u.flag(pc.optString("xFlag"), 20, 14), gap = 6).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }, LinearLayout.LayoutParams(0, -2, 1f))
+        bs.addView(pr, LinearLayout.LayoutParams(-1, -2))
+        bs.addView(u.space(1, 6))
+        val bb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(Color.argb(40, 255, 255, 255), 5f, Color.TRANSPARENT) }
+        if (share > 0f) bb.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(8), share))
+        if (share > 0f && share < 1f) bb.addView(View(this).apply { setBackgroundColor(Color.rgb(15, 22, 38)) }, LinearLayout.LayoutParams(u.dp(2), u.dp(8)))
+        if (share < 1f) bb.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(8), 1f - share))
+        bs.addView(bb, LinearLayout.LayoutParams(-1, u.dp(8)))
+        val verdict = when {
+            total -> "Ваша страна капитулировала — условия придётся принять."
+            can -> "Перевес ${Math.round(share * 100)}% — можно отвергнуть условия и продолжить войну."
+            else -> "Перевес всего ${Math.round(share * 100)}% (нужно от $need%) — отказаться нельзя."
+        }
+        bs.addView(u.text(verdict, 12f, if (can) C.GOOD else C.GOLD).apply { setPadding(0, u.dp(8), 0, 0); setLineSpacing(u.dp(2).toFloat(), 1f) })
+        // map legend
+        val lg = section("на карте")
+        lg.addView(u.row(View(this).apply { background = u.bg(orange, 3f, Color.TRANSPARENT); layoutParams = LinearLayout.LayoutParams(u.dp(12), u.dp(12)) },
+            u.text("Земли, которые отходят: ${pc.optString("xName")}", 12.5f, C.TXT), gap = 8))
+        lg.addView(u.text("Регионов целиком: ${inc.optInt("regs")} · частей по линии фронта: ${inc.optInt("parts")}", 11.5f, C.MUT).apply { setPadding(0, u.dp(6), 0, 0) })
+        // the demands themselves
+        val ts = section("требования")
+        val terms = inc.optJSONArray("terms") ?: JSONArray()
+        for (i in 0 until terms.length()) {
+            val t = terms.getString(i)
+            val col = if (t.startsWith("Репарации")) C.GOOD else if (t.startsWith("Демилитар")) Color.rgb(200, 205, 216) else orange
+            ts.addView(u.row(View(this).apply { background = u.bg(col, 3f, Color.TRANSPARENT); layoutParams = LinearLayout.LayoutParams(u.dp(8), u.dp(8)) },
+                u.text(t, 12.5f).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 8).apply {
+                setPadding(u.dp(8), u.dp(6), u.dp(6), u.dp(6)); background = u.bg(Color.argb(14, 255, 255, 255), 9f, Color.TRANSPARENT)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, if (i > 0) u.dp(4) else 0, 0, 0) }
+            })
+        }
+        side.addView(u.row(u.icon("pen-line", C.TXT, 18), u.text("Принять условия", 14.5f, C.TXT, true), gap = 8).apply {
+            gravity = Gravity.CENTER
+            background = u.bg(Color.rgb(150, 70, 30), 12f, Color.argb(110, 255, 160, 90))
+            setOnClickListener { Native.cmd("pcsign", 0, 0, ""); lastPc = ""; refreshUi(); save() }
+        }, LinearLayout.LayoutParams(-1, u.dp(46)).apply { setMargins(0, u.dp(2), 0, u.dp(8)) })
+        side.addView(u.row(u.icon("swords", if (can) C.TXT else C.MUT, 18), u.text("Отказаться и воевать дальше", 14f, if (can) C.TXT else C.MUT, true), gap = 8).apply {
+            gravity = Gravity.CENTER
+            background = u.bg(if (can) Color.rgb(40, 74, 140) else Color.argb(18, 255, 255, 255), 12f, if (can) Color.argb(110, 120, 170, 255) else Color.TRANSPARENT)
+            alpha = if (can) 1f else 0.55f
+            setOnClickListener { Native.cmd("pcclose", 0, 0, ""); lastPc = ""; refreshUi() }
+        }, LinearLayout.LayoutParams(-1, u.dp(46)))
+        if (!can) side.addView(u.text(if (total) "Капитуляция: отказ невозможен" else "Отказ станет возможен при перевесе от $need%", 11f, C.MUT).apply { gravity = Gravity.CENTER; setPadding(0, u.dp(6), 0, 0) }, LinearLayout.LayoutParams(-1, -2))
+        pcSide = side
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        v.post { Native.pcRect(0f, u.dp(44).toFloat(), (root.width - sideW).toFloat(), (root.height - u.dp(44)).toFloat()) }
         v.isClickable = false
         pcView = v
     }

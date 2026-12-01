@@ -419,7 +419,7 @@ fn main() {
                 let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
                 let n: usize = p[2].parse().unwrap();
                 let rr: f32 = p[3].parse().unwrap();
-                let me = app.s.g.player;
+                let me = p.get(4).map(|iso| app.w.nations.iter().position(|n| n.iso == *iso).unwrap() as u16).unwrap_or(app.s.g.player);
                 let regs: Vec<u32> = app.s.terr(i).iter().take(n).cloned().collect();
                 for r in regs {
                     let lp = app.w.lp(r as usize);
@@ -430,6 +430,13 @@ fn main() {
                 let b = std::mem::take(&mut app.s.dbl);
                 for (bx, o) in b { app.s.occ_smooth_box(o, bx); }
                 app.s.zone_full = true;
+            }
+            // offer <iso> <total 0/1>: that enemy names its terms to the player
+            "offer" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                app.s.offer_peace(i, p[2] == "1");
+                app.pc_set_rect(0.0, 0.0, sw as f32 * 0.7, sh as f32);
+                eprintln!("{}", app.s.pc_state_json());
             }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {

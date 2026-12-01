@@ -890,7 +890,8 @@ impl App {
             let occ_me = s.lost_share(x);
             let (am, ax) = (s.g.nat[me as usize].army.max(1.0), s.g.nat[x as usize].army.max(1.0));
             // a capitulated enemy has nothing left to fight with: the balance is entirely ours
-            let mine = if s.g.capit.contains(&x) { 1.0 } else { (0.5 + 0.5 * (occ_foe - occ_me) + 0.1 * (am - ax) / (am + ax)).clamp(0.02, 0.98) };
+            let mine = s.war_share(x);
+            let _ = (am, ax);
             let agg_me = s.g.war_me.contains(&x);
             let (ra, ba) = if agg_me { (me, x) } else { (x, me) };
             let red_share = if agg_me { mine } else { 1.0 - mine };
@@ -1349,7 +1350,7 @@ impl App {
             Some(p) => p,
             None => return false,
         };
-        if pc.tool == "pan" {
+        if pc.tool == "pan" || pc.inc.is_some() {
             return false;
         }
         let k = pc.cam[2];
@@ -2422,6 +2423,19 @@ impl App {
             pc.hi_ver == 0 || self.r.as_ref().unwrap().ps_box != bx
         };
         let has = !self.s.pc.as_ref().unwrap().av.is_empty();
+        // the enemy's terms: the whole provinces it takes, coloured by province polygon
+        let inc = self.s.pc.as_ref().unwrap().inc.is_some();
+        if inc && !self.s.pc.as_ref().unwrap().pr_up {
+            let th = self.r.as_ref().unwrap().th;
+            let mut d = vec![0u8; TW * th];
+            for &r in &self.s.pc.as_ref().unwrap().inc.as_ref().unwrap().plan.whole {
+                if (r as usize) < d.len() {
+                    d[r as usize] = 3;
+                }
+            }
+            unsafe { self.r.as_mut().unwrap().upload_pr(&d) };
+            self.s.pc.as_mut().unwrap().pr_up = true;
+        }
         if let Some((bx, f, sub, d)) = self.s.pc_cells(full) {
             unsafe { self.r.as_mut().unwrap().upload_ps(bx, f, sub, &d) };
         }
@@ -2432,7 +2446,7 @@ impl App {
             c[0..3].copy_from_slice(&[1.0, 0.882, 0.29]);
             for k in 1..16 {
                 let it = pc.items.get(k - 1);
-                let rgb = if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
+                let rgb = if inc && k == 1 { [255u8, 145, 30] } else if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
                 for q in 0..3 {
                     c[k * 3 + q] = rgb[q] as f32 / 255.0;
                 }
@@ -2445,6 +2459,7 @@ impl App {
             let r = self.r.as_mut().unwrap();
             r.pc_px = px;
             r.pc_on = has;
+            r.pr_on = inc;
             r.pc_cols = cols;
         }
         let r = self.r.as_ref().unwrap();
@@ -2468,6 +2483,7 @@ impl App {
             gl.disable(glow::SCISSOR_TEST);
         }
         self.r.as_mut().unwrap().pc_on = false;
+        self.r.as_mut().unwrap().pr_on = false;
     }
 }
 

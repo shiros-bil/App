@@ -3,7 +3,7 @@
 // divisions, stopping failed attacks), battles between divisions, encirclements, and peace treaties whose new
 // borders follow provinces and the line of the front instead of straight cuts.
 use crate::front::{pl_at, pl_len};
-use crate::sim::{fmt, Rep, Sim, Zone, CAPIT_SHARE};
+use crate::sim::{Rep, Sim, Zone, CAPIT_SHARE};
 use crate::topo::MW;
 use crate::world::{GH, GW};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +54,8 @@ pub struct AiState {
     pub split_h: HashMap<(u16, u16), i64>,
     // nations that already asked the player for peace
     pub asked: HashSet<u16>,
+    // nations whose terms the player turned down, and the day (they wait before naming terms again)
+    pub refused: HashMap<u16, i64>,
     // statistics (for tests): offensives, pincers, called off, destroyed in battle, in pockets, pulled back,
     // counter-attacks, breakthroughs (spearheads), fallback lines drawn, enemy bulges cut off at the neck
     pub st: [u32; 10],
@@ -73,6 +75,18 @@ pub struct AiState {
     pub kessels: Vec<Kessel>,
     // each nation's reserve (divisions kept off the fronts)
     pub res: HashMap<u16, Vec<u32>>,
+}
+
+// a treaty worked out before it is signed (see peace_plan)
+#[derive(Clone, Default)]
+pub struct PeacePlan {
+    pub whole: Vec<u32>,
+    pub part: Vec<u32>,
+    pub part_c: Vec<Vec<u32>>,
+    pub annex_all: bool,
+    pub r_buf: Option<f64>,
+    pub r_rep: Option<f64>,
+    pub rep_m: Option<f64>,
 }
 
 // one pocket: the land a side still holds inside the ring, and its divisions there
@@ -1903,9 +1917,24 @@ impl Sim {
             if self.terr(x).is_empty() {
                 continue;
             }
+            // a conference already open (ours, or another enemy's terms): one at a time
+            if self.pc.is_some() {
+                break;
+            }
             if self.held_frac(p) < CAPIT_SHARE {
-                self.sign_peace(x, p, true);
-                continue;
+                // the player has lost: the terms are shown, but cannot be refused
+                self.offer_peace(x, true);
+                break;
+            }
+            // an enemy that is clearly winning names its terms (the player may refuse while the war is not lost)
+            if !self.g.capit.contains(&x) {
+                let sc = self.occ_share(x, p) - self.occ_share(p, x);
+                let dur = day - self.g.war_t.get(&x).copied().unwrap_or(day);
+                let rest = self.ai.refused.get(&x).map(|&d| day - d < 30).unwrap_or(false);
+                if dur >= 30 && !rest && sc > 0.04 && ((sc >= 0.12 + 0.2 * self.aggr(x) && self.rand() < 0.3) || self.mil(p) < self.mil(x) * 0.25) {
+                    self.offer_peace(x, false);
+                    break;
+                }
             }
             let lost = self.occ_share(p, x);
             if lost > 0.25 && self.mil(x) < self.mil(p) * 0.7 && !self.ai.asked.contains(&x) && !self.g.capit.contains(&x) {
@@ -1929,8 +1958,13 @@ impl Sim {
     }
     // treaty dictated by the winner `w` to the loser `l` (computer nations, or the player beaten by one)
     pub fn sign_peace(&mut self, w: u16, l: u16, total: bool) {
+        let pl = self.peace_plan(w, l, total, false);
+        self.apply_peace(w, l, total, pl);
+    }
+    // what the winner takes: whole provinces, parts of provinces (their cells), and with `preset` the chance
+    // draws of the other terms made now, so the treaty shown to the player is exactly the one signed
+    pub fn peace_plan(&mut self, w: u16, l: u16, total: bool, preset: bool) -> PeacePlan {
         let p = self.g.player;
-        let ao0 = self.ao;
         // occupied cells of w in each region of l
         let mut per: HashMap<u32, Vec<u32>> = HashMap::new();
         for i in self.zone_cells(|zz| zz.k == 'o' && zz.o == w && self.g.owner[zz.r as usize] == l) {
@@ -1982,15 +2016,59 @@ impl Sim {
         }
         let mut whole_v: Vec<u32> = whole.iter().copied().collect();
         whole_v.sort();
+        let mut part_v: Vec<u32> = part.iter().copied().collect();
+        part_v.sort();
+        let part_c: Vec<Vec<u32>> = part_v.iter().map(|r| per.get(r).cloned().unwrap_or_default()).collect();
+        let (mut r_buf, mut r_rep, mut rep_m) = (None, None, None);
+        if preset {
+            r_buf = Some(self.rand());
+            r_rep = Some(self.rand());
+            rep_m = Some((self.rep_cap(l) * if total { 0.6 } else { 0.3 }).min(self.gross_daily(w) * 30.0 * 0.25));
+        }
+        PeacePlan { whole: whole_v, part: part_v, part_c, annex_all, r_buf, r_rep, rep_m }
+    }
+    // the plan's terms in words, for the player who is offered them (land, buffer zone, reparations)
+    pub fn plan_terms(&self, w: u16, l: u16, total: bool, pl: &PeacePlan) -> Vec<String> {
+        let mut t: Vec<String> = Vec::new();
+        let gone = self.terr(l).iter().all(|r| pl.whole.contains(r));
+        if gone {
+            t.push(format!("{} присоединяет всю вашу страну", self.nm(w)));
+            return t;
+        }
+        let nm = |r: u32| if self.rn[r as usize].is_empty() { "регион".to_string() } else { self.rn[r as usize].clone() };
+        for &r in &pl.whole {
+            t.push(format!("Отходит {}: {}", self.nm(w), nm(r)));
+        }
+        for &r in &pl.part {
+            t.push(format!("Часть региона {} по линии фронта", nm(r)));
+        }
+        if pl.r_buf.map(|v| v < if total { 0.25 } else { 0.4 }).unwrap_or(false) {
+            t.push("Демилитаризованная зона на вашей стороне новой границы".into());
+        }
+        if let Some(m) = pl.rep_m {
+            let n = if total { 18 } else { 10 };
+            if m >= 1.0 && (total || (pl.whole.len() + pl.part.len() > 0 && pl.r_rep.unwrap_or(1.0) < 0.5)) {
+                t.push(format!("Репарации {}/мес на {} (всего {})", crate::peace::money_ru(m), crate::peace::term_ru(n), crate::peace::money_ru(m * n as f64)));
+            }
+        }
+        if t.is_empty() {
+            t.push("Белый мир: всё возвращается как было до войны".into());
+        }
+        t
+    }
+    pub fn apply_peace(&mut self, w: u16, l: u16, total: bool, pl: PeacePlan) {
+        let p = self.g.player;
+        let ao0 = self.ao;
+        let annex_all = pl.annex_all;
+        let whole_v = pl.whole.clone();
+        let part_v = pl.part.clone();
         for &r in &whole_v {
             self.g.owner[r as usize] = w;
             self.occ_clear_region(r);
         }
-        let mut part_v: Vec<u32> = part.iter().copied().collect();
-        part_v.sort();
         self.ao = w;
-        for &r in &part_v {
-            let cells = per.get(&r).cloned().unwrap_or_default();
+        for (k, &r) in part_v.iter().enumerate() {
+            let cells = pl.part_c[k].clone();
             self.annex_part(w, r, &cells);
         }
         // the rest of the occupation between the two ends: each side's land goes back to it
@@ -2019,7 +2097,7 @@ impl Sim {
         let gone = self.terr(l).is_empty();
         let mut extra: Vec<String> = Vec::new();
         // a demilitarised strip on the loser's side of the new border (more likely after a stalemate)
-        if !gone && (self.ai.force_buf || self.rand() < if total { 0.25 } else { 0.4 }) {
+        if !gone && (self.ai.force_buf || pl.r_buf.unwrap_or_else(|| self.rand()) < if total { 0.25 } else { 0.4 }) {
             if self.buffer_strip(w, l) > 0 {
                 self.ai.pt[3] += 1;
                 extra.push("демилитаризованная зона".into());
@@ -2037,12 +2115,12 @@ impl Sim {
         }
         if !gone {
             // what the loser can pay, never more than a fair part of what the winner earns itself
-            let m = (self.rep_cap(l) * if total { 0.6 } else { 0.3 }).min(self.gross_daily(w) * 30.0 * 0.25);
-            if m >= 1.0 && (total || (part_v.len() + whole_v.len() > 0 && self.rand() < 0.5)) {
+            let m = pl.rep_m.unwrap_or_else(|| (self.rep_cap(l) * if total { 0.6 } else { 0.3 }).min(self.gross_daily(w) * 30.0 * 0.25));
+            if m >= 1.0 && (total || (part_v.len() + whole_v.len() > 0 && pl.r_rep.unwrap_or_else(|| self.rand()) < 0.5)) {
                 let n = if total { 18 } else { 10 };
                 self.g.reps.push(Rep { from: l, to: w, m, n });
                 self.ai.pt[5] += 1;
-                extra.push(format!("репарации ${}/мес на {} мес.", fmt(m), n));
+                extra.push(format!("репарации {}/мес на {}", crate::peace::money_ru(m), crate::peace::term_ru(n)));
             }
         }
         // the war ends
@@ -2136,7 +2214,7 @@ impl Sim {
             s = format!("{}; {}", s, extra.join(", "));
         }
         s.push('.');
-        if l == p {
+        if l == p && total {
             s = format!("Капитуляция! {}", s);
         }
         self.add_log(s.clone());

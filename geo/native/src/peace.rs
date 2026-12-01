@@ -37,7 +37,21 @@ pub struct Peace {
     // cells changed since the last upload to the GPU (x0, y0, x1, y1), and the last brush point of the stroke
     pub dirty: Option<[usize; 4]>,
     pub last: Option<[f32; 2]>,
+    // the enemy's terms to the player (it is winning): shown on the map, accepted or (if the war is not lost) refused
+    pub inc: Option<Inc>,
+    pub pr_up: bool,
 }
+
+pub struct Inc {
+    pub plan: crate::ai::PeacePlan,
+    pub total: bool,
+    pub terms: Vec<String>,
+    pub share: f64,
+    pub can_refuse: bool,
+}
+
+// the player may turn the enemy's terms down while holding at least this share of the war's balance
+pub const REFUSE_SHARE: f64 = 0.3;
 
 pub const ADJ: &[(&str, &str)] = &[
     ("ru", "Русск"), ("cn", "Китайск"), ("us", "Американск"), ("de", "Немецк"), ("ua", "Украинск"), ("fr", "Французск"), ("gb", "Британск"), ("tr", "Турецк"), ("jp", "Японск"),
@@ -130,7 +144,62 @@ impl Sim {
         for &i in &av {
             avs[i as usize] = true;
         }
-        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None });
+        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None, inc: None, pr_up: false });
+        self.dirty_ui = true;
+    }
+    // the player's share of the balance in the war with x (the bar of the conflict window), 0..1
+    pub fn war_share(&self, x: u16) -> f64 {
+        if self.g.capit.contains(&x) {
+            return 1.0;
+        }
+        let me = self.g.player;
+        let occ_foe = 1.0 - self.held_share(x);
+        let occ_me = self.lost_share(x);
+        let (am, ax) = (self.g.nat[me as usize].army.max(1.0), self.g.nat[x as usize].army.max(1.0));
+        (0.5 + 0.5 * (occ_foe - occ_me) + 0.1 * (am - ax) / (am + ax)).clamp(0.02, 0.98)
+    }
+    // the enemy x is winning and names its terms: the conference opens with its demands drawn on the map
+    pub fn offer_peace(&mut self, x: u16, total: bool) {
+        let p = self.g.player;
+        let plan = self.peace_plan(x, p, total, true);
+        let terms = self.plan_terms(x, p, total, &plan);
+        let share = self.war_share(x);
+        let can_refuse = !total && share >= REFUSE_SHARE;
+        let mut av: Vec<u32> = plan.part_c.iter().flatten().copied().collect();
+        av.sort();
+        av.dedup();
+        let (mut x0, mut y0, mut x1, mut y1) = (GW, GH, 0, 0);
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for &i in &av {
+            let (cx, cy) = (i as usize % GW, i as usize / GW);
+            x0 = x0.min(cx);
+            x1 = x1.max(cx);
+            y0 = y0.min(cy);
+            y1 = y1.max(cy);
+            let (mx, my) = (cx as f32 * crate::topo::MW / GW as f32, cy as f32 * crate::topo::MH / GH as f32);
+            b = [b[0].min(mx), b[1].min(my), b[2].max(mx), b[3].max(my)];
+        }
+        if av.is_empty() {
+            (x0, y0, x1, y1) = (0, 0, 0, 0);
+        }
+        let regs: Vec<u32> = if plan.whole.is_empty() && av.is_empty() { self.terr(p).clone() } else { plan.whole.clone() };
+        for r in regs {
+            let bb = self.w.bb(r as usize);
+            b = [b[0].min(bb[0]), b[1].min(bb[1]), b[2].max(bb[2]), b[3].max(bb[3])];
+        }
+        let mut avs = vec![false; GW * GH];
+        let mut ps = vec![0u8; GW * GH];
+        for &i in &av {
+            avs[i as usize] = true;
+            ps[i as usize] = 2;
+        }
+        self.speed = 0;
+        let s = format!("{} выдвигает условия мира{}", self.nm(x), if total { " (капитуляция)" } else { "" });
+        self.add_log(s);
+        self.pc = Some(Peace {
+            x, av, ps, avs, x0, y0, x1, y1, bbox: b, items: vec![], tool: "pan".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false,
+            puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None, inc: Some(Inc { plan, total, terms, share, can_refuse }), pr_up: false,
+        });
         self.dirty_ui = true;
     }
     // the most a defeated nation can be made to pay per month: half of its own monthly earnings
@@ -164,6 +233,7 @@ impl Sim {
     // (stamps half a radius apart), so a quick swipe leaves a continuous band and not a row of dots
     pub fn pc_stroke(&mut self, phase: i32, cx: f32, cy: f32) {
         let (prev, step, tool) = match self.pc.as_ref() {
+            Some(p) if p.inc.is_some() => return,
             Some(p) => (if phase == 0 { None } else { p.last }, (p.br * 0.45).max(0.5), p.tool.clone()),
             None => return,
         };
@@ -284,6 +354,15 @@ impl Sim {
             None => return "null".into(),
         };
         let me = self.g.player;
+        if let Some(inc) = pc.inc.as_ref() {
+            return serde_json::json!({
+                "x": pc.x, "me": me, "meName": self.nm(me), "xName": self.nm(pc.x),
+                "meFlag": self.w.nations[me as usize].f, "xFlag": self.w.nations[pc.x as usize].f, "tool": "pan",
+                "inc": {"terms": inc.terms, "total": inc.total, "share": inc.share, "can_refuse": inc.can_refuse, "need": REFUSE_SHARE,
+                        "regs": inc.plan.whole.len(), "parts": inc.plan.part.len()},
+            })
+            .to_string();
+        }
         let sel = self.pc_stats(&|v| v == 1);
         let all_sel = self.pc_stats(&|v| v >= 1);
         let taken = self.pc_stats(&|_| true);
@@ -443,6 +522,17 @@ impl Sim {
         }
     }
     pub fn pc_sign(&mut self) {
+        // the enemy's own terms: the player accepts them
+        if self.pc.as_ref().map(|p| p.inc.is_some()).unwrap_or(false) {
+            let pc = self.pc.take().unwrap();
+            let inc = pc.inc.unwrap();
+            let p = self.g.player;
+            self.apply_peace(pc.x, p, inc.total, inc.plan);
+            self.ao = p;
+            self.zone_full = true;
+            self.dirty_ui = true;
+            return;
+        }
         // the enemy only signs terms that match how the war went
         if let Some(pc) = self.pc.as_ref() {
             let x = pc.x;
@@ -610,6 +700,19 @@ impl Sim {
         self.dirty_ui = true;
     }
     pub fn pc_close(&mut self) {
+        if let Some(pc) = self.pc.as_ref() {
+            if let Some(inc) = pc.inc.as_ref() {
+                let x = pc.x;
+                if !inc.can_refuse {
+                    self.toast(if inc.total { "Капитуляция: отказаться от условий нельзя".to_string() } else { format!("Отказаться нельзя: перевес меньше {}%", (REFUSE_SHARE * 100.0) as i64) });
+                    return;
+                }
+                self.ai.refused.insert(x, self.g.day);
+                let s = format!("Вы отвергли условия: {}. Война продолжается.", self.nm(x));
+                self.add_log(s.clone());
+                self.toast(s);
+            }
+        }
         self.pc = None;
         self.dirty_ui = true;
     }

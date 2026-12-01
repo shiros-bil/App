@@ -79,6 +79,9 @@ pub struct Renderer {
     pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
     // peace conference selection: per cell of the box (x0, y0, w, h) 0 = not ours to take, 1 = free, 2 = brushed, 3+ = treaty item
     pub ps_t: glow::Texture,
+    // whole provinces shown in the conference (per province, same layout as the colour texture)
+    pub pr_t: glow::Texture,
+    pub pr_on: bool,
     pub ps_box: [i32; 4],
     pub pc_on: bool,
     pub pc_cols: [f32; 48],
@@ -221,7 +224,7 @@ impl Renderer {
             &format!("{HDR}layout(location=0) in vec2 aP;layout(location=1) in float aR;\nuniform sampler2D uCol;out vec4 vC;out vec2 vM;flat out int vR;\nvoid main(){{gl_Position=toClip((aP-uCen)*uK+uOff);vR=int(aR+.5);vC=texelFetch(uCol,rid(vR),0);vM=aP;}}"),
             &format!(
                 "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform vec2 uCen;uniform float uPh;uniform int uZon;uniform vec4 uGray;uniform ivec2 uPx;\n\
-uniform highp usampler2D uPs;uniform ivec4 uPb;uniform int uPcOn;uniform vec3 uPcC[16];\n\
+uniform highp usampler2D uPs;uniform highp usampler2D uPr;uniform int uPrOn;uniform ivec4 uPb;uniform int uPcOn;uniform vec3 uPcC[16];\n\
 uint psAt(ivec2 c){{ivec2 l=c-uPb.xy;if(l.x<0||l.y<0||l.x>=uPb.z||l.y>=uPb.w)return 0u;return texelFetch(uPs,l,0).r;}}\n\
 uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;out vec4 o;\n\
 void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
@@ -246,6 +249,7 @@ void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
         if(sv>=2u){{vec3 sc=uPcC[min(int(sv)-2,15)];c=mix(c,sc,sv==2u?.78:.86);}}}}}}}}\n\
   if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=c*.62;\n\
   if(uGray.a>0.&&vC.a<.5&&!zoned)c=uGray.rgb;\n\
+  if(uPrOn==1){{uint rv=texelFetch(uPr,ivec2(vR%4096,vR/4096),0).r;if(rv>=2u)c=mix(c,uPcC[min(int(rv)-2,15)],.78);}}\n\
   o=vec4(c,uA);}}",
                 gw = GW - 1,
                 gh = GH - 1
@@ -333,6 +337,8 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         let zf_t = tex(&gl, glow::LINEAR as i32);
         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, 1, 1, 0, glow::RED, glow::UNSIGNED_BYTE, Some(&[0]));
         let atlas_t = tex(&gl, glow::LINEAR as i32);
+        let pr_t = tex(&gl, glow::NEAREST as i32);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8UI as i32, 1, 1, 0, glow::RED_INTEGER, glow::UNSIGNED_BYTE, Some(&[0]));
         let ps_t = tex(&gl, glow::NEAREST as i32);
         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8UI as i32, 1, 1, 0, glow::RED_INTEGER, glow::UNSIGNED_BYTE, Some(&[0]));
         let ov_vao = gl.create_vertex_array()?;
@@ -380,6 +386,8 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             pc_dim: [0, 0],
             pc_px: [-1, -1],
             ps_t,
+            pr_t,
+            pr_on: false,
             ps_box: [0, 0, 0, 0],
             pc_on: false,
             pc_cols: [0.0; 48],
@@ -497,6 +505,12 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             }
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, x0 as i32, y0 as i32, rw as i32, rh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(&sub));
         }
+    }
+    pub unsafe fn upload_pr(&mut self, d: &[u8]) {
+        let gl = &self.gl;
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.pr_t));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8UI as i32, TW as i32, self.th as i32, 0, glow::RED_INTEGER, glow::UNSIGNED_BYTE, Some(d));
     }
     // selection cells of the peace conference: the whole box (full) or a sub-rectangle [x, y, w, h] of it
     pub unsafe fn upload_ps(&mut self, bx: [i32; 4], full: bool, sub: [usize; 4], d: &[u8]) {
@@ -667,6 +681,10 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.active_texture(glow::TEXTURE4);
         gl.bind_texture(glow::TEXTURE_2D, Some(self.ps_t));
         gl.uniform_1_i32(p.u("uPs"), 4);
+        gl.active_texture(glow::TEXTURE5);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.pr_t));
+        gl.uniform_1_i32(p.u("uPr"), 5);
+        gl.uniform_1_i32(p.u("uPrOn"), self.pr_on as i32);
         gl.uniform_1_i32(p.u("uPcOn"), self.pc_on as i32);
         gl.uniform_4_i32(p.u("uPb"), self.ps_box[0], self.ps_box[1], self.ps_box[2], self.ps_box[3]);
         gl.uniform_3_f32_slice(p.u("uPcC"), &self.pc_cols);
