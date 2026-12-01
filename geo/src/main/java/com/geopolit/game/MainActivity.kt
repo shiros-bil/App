@@ -710,15 +710,17 @@ class MainActivity : Activity() {
         c.addView(head, LinearLayout.LayoutParams(wdt, -2))
         c.addView(u.space(1, 14))
         // summaries + balance bar
-        val rs = w.optDouble("red_share", 0.5).toFloat().coerceIn(0.02f, 0.98f)
+        val rs = w.optDouble("red_share", 0.5).toFloat().coerceIn(0f, 1f)
         val rsd = w.optJSONObject("red"); val bsd = w.optJSONObject("blue")
         fun summary(o: JSONObject?, col: Int, end: Boolean): LinearLayout = u.col().apply {
             gravity = if (end) Gravity.END else Gravity.START
             val nm = u.text(o?.optString("leader") ?: "", 14f, C.TXT, true)
             val fl = u.flag(o?.optString("flag") ?: "", 30, 20)
-            addView(if (end) u.row(nm, fl, gap = 8) else u.row(fl, nm, gap = 8))
+            // wrap_content children, so the defending side sits at the right edge (mirror of the attacker), not by the bar
+            val g = if (end) Gravity.END else Gravity.START
+            addView(if (end) u.row(nm, fl, gap = 8) else u.row(fl, nm, gap = 8), LinearLayout.LayoutParams(-2, -2).apply { gravity = g })
             addView(u.space(1, 4))
-            addView(u.text("армия " + (o?.optString("army") ?: ""), 11.5f, tint(col, 230)))
+            addView(u.text("армия " + (o?.optString("army") ?: ""), 11.5f, tint(col, 230)), LinearLayout.LayoutParams(-2, -2).apply { gravity = g })
         }
         val sum = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         sum.addView(summary(rsd, red, false), LinearLayout.LayoutParams(0, -2, 1f))
@@ -730,9 +732,10 @@ class MainActivity : Activity() {
         mid.addView(pr)
         mid.addView(u.space(1, 6))
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipToOutline = true; background = u.bg(Color.argb(40, 255, 255, 255), 5f, Color.TRANSPARENT) }
-        bar.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(8), rs))
-        bar.addView(View(this).apply { setBackgroundColor(Color.rgb(15, 22, 38)) }, LinearLayout.LayoutParams(u.dp(2), u.dp(8)))
-        bar.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(8), 1f - rs))
+        // a side with all of it (the other capitulated) fills the whole bar, without the divider
+        if (rs > 0f) bar.addView(View(this).apply { setBackgroundColor(red) }, LinearLayout.LayoutParams(0, u.dp(8), rs))
+        if (rs > 0f && rs < 1f) bar.addView(View(this).apply { setBackgroundColor(Color.rgb(15, 22, 38)) }, LinearLayout.LayoutParams(u.dp(2), u.dp(8)))
+        if (rs < 1f) bar.addView(View(this).apply { setBackgroundColor(blue) }, LinearLayout.LayoutParams(0, u.dp(8), 1f - rs))
         mid.addView(bar, LinearLayout.LayoutParams(-1, u.dp(8)))
         sum.addView(mid, LinearLayout.LayoutParams(0, -2, 1.5f))
         sum.addView(summary(bsd, blue, true), LinearLayout.LayoutParams(0, -2, 1f))
@@ -1433,6 +1436,44 @@ class MainActivity : Activity() {
     private var pcRepAmt: SeekBar? = null
     private var pcRepMon: SeekBar? = null
     private var pcRepT: TextView? = null
+    private var pcRepSub: TextView? = null
+    private var pcRepAmtV: TextView? = null
+    private var pcRepMonV: TextView? = null
+    private var pcRepAmtHi: TextView? = null
+    private var pcRepCap = 0.0
+    // money in millions of $: under a billion in millions, then billions, then trillions
+    private fun money(m: Double): String {
+        val a = Math.abs(m)
+        return when {
+            a >= 1e6 -> "$" + String.format(java.util.Locale.US, "%.2f", m / 1e6) + " трлн"
+            a >= 1e3 -> { val v = m / 1e3; "$" + String.format(java.util.Locale.US, if (v >= 100) "%.0f" else "%.1f", v) + " млрд" }
+            a >= 10 -> "$" + String.format(java.util.Locale.US, "%.0f", m) + " млн"
+            else -> "$" + String.format(java.util.Locale.US, "%.1f", m) + " млн"
+        }
+    }
+    // a term in months: under 12 in months, from 12 on in years and months
+    private fun term(n: Int): String {
+        if (n < 12) return "$n мес."
+        val y = n / 12; val m = n % 12
+        val w = if (y % 10 == 1 && y % 100 != 11) "год" else if (y % 10 in 2..4 && y % 100 !in 12..14) "года" else "лет"
+        return if (m == 0) "$y $w" else "$y $w $m мес."
+    }
+    // reparation figures from the sliders' current positions (instant, while dragging)
+    private fun pcRepShow() {
+        val st = pcRepAmt?.progress ?: 0
+        val n = (pcRepMon?.progress ?: 5) + 1
+        val pm = pcRepCap * st / 10.0
+        pcRepAmtV?.text = if (st == 0) "нет" else money(pm) + "/мес"
+        pcRepMonV?.text = term(n)
+        pcRepAmtHi?.text = "макс " + money(pcRepCap) + "/мес"
+        if (st == 0) {
+            pcRepT?.text = "Без репараций"; pcRepT?.setTextColor(C.MUT)
+            pcRepSub?.text = "Сдвиньте «Сумму в месяц», чтобы потребовать выплаты"
+        } else {
+            pcRepT?.text = money(pm * n); pcRepT?.setTextColor(Color.rgb(63, 208, 122))
+            pcRepSub?.text = money(pm) + " в месяц · " + term(n) + " · " + (st * 10) + "% от максимума"
+        }
+    }
     private var pcRepTouch = false
     private var pcTab = 0
     private var pcTools = HashMap<String, View>()
@@ -1459,11 +1500,12 @@ class MainActivity : Activity() {
         pcPupBtn?.tag = pup
         pcPupT?.text = if (pup) "Марионетка: да" else "Сделать марионеткой"
         pcPupBtn?.background = if (pup) u.bg(Color.argb(60, 242, 193, 78), 10f, Color.argb(160, 242, 193, 78)) else u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
-        pcRepT?.text = pc.optString("rep_text")
+        pcRepCap = pc.optDouble("rep_cap", 0.0)
         if (!pcRepTouch) {
             pcRepAmt?.progress = pc.optInt("rep_step")
             pcRepMon?.progress = (pc.optInt("rep_n", 6) - 1).coerceIn(0, 23)
         }
+        pcRepShow()
         val items = pc.optJSONArray("items") ?: JSONArray()
         pcItems?.removeAllViews()
         if (items.length() == 0) pcItems?.addView(u.text("Пока пусто: без условий всё вернётся противнику", 12f, C.MUT))
@@ -1583,19 +1625,64 @@ class MainActivity : Activity() {
         ps.addView(u.text("Остаток страны станет вашей марионеткой: союзник, платит дань 20% дохода, войну ей объявить нельзя.", 10.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(5), u.dp(2), 0) })
         // reparations
         val rp = section("репарации")
-        pcRepT = u.text("", 12.5f, C.TXT, true)
-        rp.addView(pcRepT)
-        fun repBar(max: Int): SeekBar = SeekBar(this).apply {
+        val green = Color.rgb(63, 208, 122)
+        val gold = Color.rgb(242, 193, 78)
+        // total of the treaty: big figure + term, or a hint when nothing is demanded
+        pcRepT = u.text("", 18f, C.TXT, true)
+        pcRepSub = u.text("", 11.5f, C.MUT)
+        rp.addView(u.col().apply {
+            background = u.bg(Color.argb(70, 0, 0, 0), 10f, Color.argb(26, 255, 255, 255))
+            setPadding(u.dp(12), u.dp(9), u.dp(12), u.dp(10))
+            addView(u.text("ИТОГО К ВЫПЛАТЕ", 9.5f, C.MUT, true).apply { letterSpacing = 0.08f })
+            addView(u.space(1, 3))
+            addView(pcRepT)
+            addView(u.space(1, 2))
+            addView(pcRepSub)
+        }, LinearLayout.LayoutParams(-1, -2))
+        // one slider: title on the left, live value chip on the right, scale ends under the track
+        fun repBar(max: Int, col: Int): SeekBar = SeekBar(this).apply {
             this.max = max
+            val track = GradientDrawable().apply { cornerRadius = u.dp(4).toFloat(); setColor(Color.argb(40, 255, 255, 255)); setSize(-1, u.dp(8)) }
+            val fill = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.argb(200, Color.red(col), Color.green(col), Color.blue(col)), col)).apply { cornerRadius = u.dp(4).toFloat(); setSize(-1, u.dp(8)) }
+            progressDrawable = android.graphics.drawable.LayerDrawable(arrayOf(track, android.graphics.drawable.ClipDrawable(fill, Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL))).apply {
+                setId(0, android.R.id.background); setId(1, android.R.id.progress)
+            }
+            thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE); setStroke(u.dp(4), col); setSize(u.dp(22), u.dp(22)) }
+            splitTrack = false
+            if (android.os.Build.VERSION.SDK_INT >= 29) { minHeight = u.dp(8); maxHeight = u.dp(8) }
+            setPadding(u.dp(11), u.dp(10), u.dp(11), u.dp(10))
+            background = null
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) { if (f) Native.cmd("pcrep", (pcRepAmt?.progress ?: 0).toLong(), ((pcRepMon?.progress ?: 5) + 1).toLong(), ""); if (f) requestRefresh() }
+                override fun onProgressChanged(sb: SeekBar?, p: Int, f: Boolean) {
+                    pcRepShow()
+                    if (f) { Native.cmd("pcrep", (pcRepAmt?.progress ?: 0).toLong(), ((pcRepMon?.progress ?: 5) + 1).toLong(), ""); requestRefresh() }
+                }
                 override fun onStartTrackingTouch(sb: SeekBar?) { pcRepTouch = true }
                 override fun onStopTrackingTouch(sb: SeekBar?) { pcRepTouch = false; refreshUi() }
             })
         }
-        pcRepAmt = repBar(10); pcRepMon = repBar(23)
-        rp.addView(u.row(u.text("Сумма", 12f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(u.dp(52), -2) }, pcRepAmt!!.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4).apply { setPadding(0, u.dp(6), 0, 0) })
-        rp.addView(u.row(u.text("Срок", 12f, C.MUT).apply { layoutParams = LinearLayout.LayoutParams(u.dp(52), -2) }, pcRepMon!!.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }, gap = 4))
+        fun chip(col: Int): TextView = u.text("", 12.5f, col, true).apply {
+            background = u.bg(Color.argb(38, Color.red(col), Color.green(col), Color.blue(col)), 8f, Color.argb(110, Color.red(col), Color.green(col), Color.blue(col)))
+            setPadding(u.dp(8), u.dp(3), u.dp(8), u.dp(3))
+        }
+        fun slider(title: String, bar: SeekBar, value: TextView, lo: TextView, hi: TextView) {
+            rp.addView(u.space(1, 12))
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            head.addView(u.text(title, 12.5f, Color.argb(225, 238, 243, 255), true), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(value, LinearLayout.LayoutParams(-2, -2))
+            rp.addView(head, LinearLayout.LayoutParams(-1, -2))
+            rp.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(-u.dp(11), u.dp(2), -u.dp(11), 0) })
+            val sc = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            sc.addView(lo, LinearLayout.LayoutParams(0, -2, 1f))
+            sc.addView(hi.apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+            rp.addView(sc, LinearLayout.LayoutParams(-1, -2))
+        }
+        pcRepAmt = repBar(10, green); pcRepMon = repBar(23, gold)
+        pcRepAmtV = chip(green); pcRepMonV = chip(gold)
+        pcRepAmtHi = u.text("", 10f, C.MUT)
+        slider("Сумма в месяц", pcRepAmt!!, pcRepAmtV!!, u.text("нет", 10f, C.MUT), pcRepAmtHi!!)
+        slider("Срок выплаты", pcRepMon!!, pcRepMonV!!, u.text("1 мес.", 10f, C.MUT), u.text(term(24), 10f, C.MUT))
+        rp.addView(u.text("Максимум — половина месячного дохода противника. Чем больше требуете, тем труднее ему согласиться.", 10.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(8), u.dp(2), 0) })
         pcItems = u.col()
         section("условия договора").addView(pcItems)
         selTab(pcTab)

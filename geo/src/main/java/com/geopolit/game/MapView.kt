@@ -156,8 +156,15 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (hypot(x - downX, y - downY) > 12 * resources.displayMetrics.density) moved = true
-                if (drawing) {
-                    queueEvent { if (pcMode) Native.pcTouch(1, x, y) else Native.drawTouch(1, x, y) }
+                if (drawing && pcMode) {
+                    // every touch sample since the last event (not only the latest), so the stroke follows the finger
+                    val n = e.historySize
+                    val pts = FloatArray(n * 2 + 2)
+                    for (i in 0 until n) { pts[i * 2] = e.getHistoricalX(i); pts[i * 2 + 1] = e.getHistoricalY(i) }
+                    pts[n * 2] = x; pts[n * 2 + 1] = y
+                    queueEvent { var i = 0; while (i < pts.size) { Native.pcTouch(1, pts[i], pts[i + 1]); i += 2 } }
+                } else if (drawing) {
+                    queueEvent { Native.drawTouch(1, x, y) }
                 } else {
                     val fx = focusX(e); val fy = focusY(e)
                     val dx = fx - lx; val dy = fy - ly

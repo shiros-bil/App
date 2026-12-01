@@ -34,6 +34,9 @@ pub struct Peace {
     pub puppet: bool,
     pub rep_step: i64,
     pub rep_n: i64,
+    // cells changed since the last upload to the GPU (x0, y0, x1, y1), and the last brush point of the stroke
+    pub dirty: Option<[usize; 4]>,
+    pub last: Option<[f32; 2]>,
 }
 
 pub const ADJ: &[(&str, &str)] = &[
@@ -45,6 +48,36 @@ pub const ADJ: &[(&str, &str)] = &[
     ("ch", "Швейцарск"), ("nl", "Голландск"), ("be", "Бельгийск"), ("gr", "Греческ"), ("rs", "Сербск"), ("md", "Молдавск"), ("lt", "Литовск"), ("lv", "Латвийск"), ("ee", "Эстонск"),
     ("cz", "Чешск"), ("sk", "Словацк"), ("bg", "Болгарск"), ("uz", "Узбекск"), ("tm", "Туркменск"), ("kg", "Киргизск"), ("tj", "Таджикск"), ("dnr", "Донецк"), ("lnr", "Луганск"),
 ];
+
+// money in millions of $: up to a billion in millions, then billions, then trillions ("$850 млн", "$12.4 млрд")
+pub fn money_ru(m: f64) -> String {
+    let a = m.abs();
+    if a >= 1e6 {
+        format!("${:.2} трлн", m / 1e6)
+    } else if a >= 1e3 {
+        let v = m / 1e3;
+        if v >= 100.0 { format!("${:.0} млрд", v) } else { format!("${:.1} млрд", v) }
+    } else if a >= 10.0 {
+        format!("${:.0} млн", m)
+    } else {
+        format!("${:.1} млн", m)
+    }
+}
+// a term in months: under a year in months, from 12 on in years (and the months left): "7 мес.", "1 год", "1 год 6 мес."
+pub fn term_ru(n: i64) -> String {
+    if n < 12 {
+        return format!("{} мес.", n);
+    }
+    let (y, m) = (n / 12, n % 12);
+    let w = if y % 10 == 1 && y % 100 != 11 {
+        "год"
+    } else if (2..=4).contains(&(y % 10)) && !(12..=14).contains(&(y % 100)) {
+        "года"
+    } else {
+        "лет"
+    };
+    if m == 0 { format!("{} {}", y, w) } else { format!("{} {} {} мес.", y, w, m) }
+}
 
 impl Sim {
     pub fn auto_name(&self, o: u16, r: u32) -> String {
@@ -97,7 +130,7 @@ impl Sim {
         for &i in &av {
             avs[i as usize] = true;
         }
-        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6 });
+        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None });
         self.dirty_ui = true;
     }
     // the most a defeated nation can be made to pay per month: half of its own monthly earnings
@@ -120,6 +153,46 @@ impl Sim {
         if pc.ps[i] != v {
             pc.ps[i] = v;
             pc.ver += 1;
+            let (x, y) = (i % GW, i / GW);
+            pc.dirty = Some(match pc.dirty {
+                Some(d) => [d[0].min(x), d[1].min(y), d[2].max(x), d[3].max(y)],
+                None => [x, y, x, y],
+            });
+        }
+    }
+    // one brush stroke: phase 0 starts it, every next point paints the whole segment from the previous one
+    // (stamps half a radius apart), so a quick swipe leaves a continuous band and not a row of dots
+    pub fn pc_stroke(&mut self, phase: i32, cx: f32, cy: f32) {
+        let (prev, step, tool) = match self.pc.as_ref() {
+            Some(p) => (if phase == 0 { None } else { p.last }, (p.br * 0.45).max(0.5), p.tool.clone()),
+            None => return,
+        };
+        if tool == "zone" {
+            if phase == 0 {
+                self.pc_brush(cx, cy);
+            }
+            return;
+        }
+        match prev {
+            Some([px, py]) => {
+                let mut dx = cx - px;
+                // the shorter way round the antimeridian
+                if dx > GW as f32 / 2.0 {
+                    dx -= GW as f32;
+                } else if dx < -(GW as f32) / 2.0 {
+                    dx += GW as f32;
+                }
+                let dy = cy - py;
+                let n = ((dx * dx + dy * dy).sqrt() / step).ceil().clamp(1.0, 4000.0) as i32;
+                for k in 1..=n {
+                    let t = k as f32 / n as f32;
+                    self.pc_brush((px + dx * t).rem_euclid(GW as f32), py + dy * t);
+                }
+            }
+            None => self.pc_brush(cx, cy),
+        }
+        if let Some(p) = self.pc.as_mut() {
+            p.last = if phase == 2 { None } else { Some([cx, cy]) };
         }
     }
     pub fn pc_brush(&mut self, cx: f32, cy: f32) {
@@ -145,6 +218,9 @@ impl Sim {
         let ry = pc.br;
         let rx = ry / ((90.0 - cy / GH as f32 * 180.0) * std::f32::consts::PI / 180.0).cos().max(0.2);
         let erase = pc.tool == "erase";
+        if pc.av.is_empty() || cx + rx < pc.x0 as f32 || cx - rx > (pc.x1 + 1) as f32 || cy + ry < pc.y0 as f32 || cy - ry > (pc.y1 + 1) as f32 {
+            return;
+        }
         for j in (cy - ry).floor() as i64..=(cy + ry).ceil() as i64 {
             if j < 0 || j >= GH as i64 {
                 continue;
@@ -246,12 +322,13 @@ impl Sim {
             items.push(serde_json::json!({"k":-1,"label":format!("{} становится марионеткой", self.nm(pc.x)),"pop":format!("дань {}%", (crate::sim::PUP_TRIBUTE * 100.0) as i64),"color":"#f2c14e"}));
         }
         if rep_m > 0.0 {
-            items.push(serde_json::json!({"k":-2,"label":format!("Репарации: ${} за {} мес.", fmt(rep_m * pc.rep_n as f64), pc.rep_n),"pop":format!("${}/мес", fmt(rep_m)),"color":"#3fd07a"}));
+            items.push(serde_json::json!({"k":-2,"label":format!("Репарации: {} за {}", money_ru(rep_m * pc.rep_n as f64), term_ru(pc.rep_n)),"pop":format!("{}/мес", money_ru(rep_m)),"color":"#3fd07a"}));
         }
         serde_json::json!({
             "x": pc.x, "me": me, "meName": self.nm(me), "xName": self.nm(pc.x),
             "puppet": pc.puppet, "rep_step": pc.rep_step, "rep_n": pc.rep_n,
-            "rep_text": if rep_m > 0.0 { format!("${} всего · ${}/мес · {} мес.", fmt(rep_m * pc.rep_n as f64), fmt(rep_m), pc.rep_n) } else { format!("Без репараций (максимум ${}/мес)", fmt(cap)) },
+            "rep_text": if rep_m > 0.0 { format!("{} всего · {}/мес · {}", money_ru(rep_m * pc.rep_n as f64), money_ru(rep_m), term_ru(pc.rep_n)) } else { format!("Без репараций (максимум {}/мес)", money_ru(cap)) },
+            "rep_cap": cap, "rep_m": rep_m,
             "meFlag": self.w.nations[me as usize].f, "xFlag": self.w.nations[pc.x as usize].f,
             "info": info, "tool": pc.tool, "br": pc.br,
             "regs": list.iter().map(|&r| serde_json::json!([r, self.rn[r as usize]])).collect::<Vec<_>>(),
@@ -495,7 +572,7 @@ impl Sim {
         let rep_m = self.rep_cap(x) * pc.rep_step as f64 / 10.0;
         if rep_m > 0.0 && pc.rep_n > 0 {
             self.g.reps.push(crate::sim::Rep { from: x, to: me, m: rep_m, n: pc.rep_n });
-            extra.push(format!("репарации ${}/мес на {} мес.", fmt(rep_m), pc.rep_n));
+            extra.push(format!("репарации {}/мес на {}", money_ru(rep_m), term_ru(pc.rep_n)));
         }
         if bufs > 0 {
             extra.push("буферная зона".into());
@@ -536,71 +613,38 @@ impl Sim {
         self.pc = None;
         self.dirty_ui = true;
     }
-    // hi-res selection overlay (4x, smooth threshold), RGBA, covering cells x0..x1, y0..y1
-    pub fn pc_hi(&self) -> Option<(usize, usize, Vec<u8>)> {
-        let pc = self.pc.as_ref()?;
+    // selection cells for the map fill shader, box (x0, y0, w, h): 0 = not ours to take, 1 = free, 2 = brushed, 3+ = item.
+    // Everything at the first call (or `full`), then only the rectangle changed since; None if nothing to send.
+    pub fn pc_cells(&mut self, full: bool) -> Option<([i32; 4], bool, [usize; 4], Vec<u8>)> {
+        let pc = self.pc.as_mut()?;
         if pc.av.is_empty() {
             return None;
         }
-        let (w, h) = (pc.x1 - pc.x0 + 1, pc.y1 - pc.y0 + 1);
-        let o = 4usize;
-        let v = |i: i64, j: i64| -> u8 {
-            if i < 0 || j < 0 || i >= w as i64 || j >= h as i64 {
-                0
-            } else {
-                pc.ps[(pc.y0 + j as usize) * GW + pc.x0 + i as usize]
+        let bx = [pc.x0 as i32, pc.y0 as i32, (pc.x1 - pc.x0 + 1) as i32, (pc.y1 - pc.y0 + 1) as i32];
+        let [a0, b0, a1, b1] = if full {
+            [pc.x0, pc.y0, pc.x1, pc.y1]
+        } else {
+            match pc.dirty {
+                Some(d) => [d[0].max(pc.x0), d[1].max(pc.y0), d[2].min(pc.x1), d[3].min(pc.y1)],
+                None => return None,
             }
         };
-        let w2 = w + 2;
-        let mut f = vec![0f32; w2 * (h + 2)];
-        for j in -1..=h as i64 {
-            for i in -1..=w as i64 {
-                let mut a = 0f32;
-                for dj in -1..=1 {
-                    for di in -1..=1 {
-                        if v(i + di, j + dj) != 0 {
-                            a += (if di != 0 { 1.0 } else { 2.0 }) * (if dj != 0 { 1.0 } else { 2.0 });
-                        }
-                    }
-                }
-                f[(j + 1) as usize * w2 + (i + 1) as usize] = a / 16.0;
-            }
-        }
-        let (pw, ph) = (w * o, h * o);
-        if pw * ph > 16_000_000 {
+        pc.dirty = None;
+        if a1 < a0 || b1 < b0 {
             return None;
         }
-        let mut d = vec![0u8; pw * ph * 4];
-        for py in 0..ph {
-            let vy = (py as f32 + 0.5) / o as f32 - 0.5;
-            let j0 = vy.floor();
-            let fy = vy - j0;
-            for px in 0..pw {
-                let vx = (px as f32 + 0.5) / o as f32 - 0.5;
-                let i0 = vx.floor();
-                let fx = vx - i0;
-                let q = ((j0 as i64 + 1) as usize) * w2 + (i0 as i64 + 1) as usize;
-                let fv = f[q] * (1.0 - fx) * (1.0 - fy) + f[q + 1] * fx * (1.0 - fy) + f[q + w2] * (1.0 - fx) * fy + f[q + w2 + 1] * fx * fy;
-                if fv < 0.5 {
-                    continue;
+        let (w, h) = (a1 - a0 + 1, b1 - b0 + 1);
+        let mut d = vec![0u8; w * h];
+        for j in 0..h {
+            let row = (b0 + j) * GW;
+            for i in 0..w {
+                let c = row + a0 + i;
+                if pc.avs[c] {
+                    d[j * w + i] = pc.ps[c].min(250) + 1;
                 }
-                let mut c = v(vx.round() as i64, vy.round() as i64);
-                if c == 0 {
-                    let (a, b) = (i0 as i64, j0 as i64);
-                    c = [v(a, b), v(a + 1, b), v(a, b + 1), v(a + 1, b + 1)].into_iter().find(|&x| x != 0).unwrap_or(0);
-                }
-                if c == 0 {
-                    continue;
-                }
-                let p = (py * pw + px) * 4;
-                let (col, al) = if c == 1 { ([255u8, 225, 74], 210u8) } else { (PCOL[(c as usize - 2) % PCOL.len()], 235u8) };
-                d[p] = col[0];
-                d[p + 1] = col[1];
-                d[p + 2] = col[2];
-                d[p + 3] = al;
             }
         }
-        Some((pw, ph, d))
+        Some((bx, full, [a0 - pc.x0, b0 - pc.y0, w, h], d))
     }
 }
 

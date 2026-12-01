@@ -4,6 +4,7 @@ use crate::batch::{rgba, Atlas, Batch, Col};
 use crate::colors::nat_color;
 use crate::labels::Labels;
 use crate::render::{Renderer, View, TW};
+use crate::peace::PCOL;
 use crate::sim::{fmt, fmt_n, Sim, SPEEDS};
 
 // minimum sim time per frame (ms) at each game speed
@@ -888,13 +889,14 @@ impl App {
             let occ_foe = 1.0 - s.held_share(x);
             let occ_me = s.lost_share(x);
             let (am, ax) = (s.g.nat[me as usize].army.max(1.0), s.g.nat[x as usize].army.max(1.0));
-            let mine = (0.5 + 0.5 * (occ_foe - occ_me) + 0.1 * (am - ax) / (am + ax)).clamp(0.02, 0.98);
+            // a capitulated enemy has nothing left to fight with: the balance is entirely ours
+            let mine = if s.g.capit.contains(&x) { 1.0 } else { (0.5 + 0.5 * (occ_foe - occ_me) + 0.1 * (am - ax) / (am + ax)).clamp(0.02, 0.98) };
             let agg_me = s.g.war_me.contains(&x);
             let (ra, ba) = if agg_me { (me, x) } else { (x, me) };
             let red_share = if agg_me { mine } else { 1.0 - mine };
             let cap = |occ: f64| ((occ / (1.0 - crate::sim::CAPIT_SHARE)) * 100.0).clamp(0.0, 100.0);
             let member = |n: u16| {
-                let occ = if n == me { occ_me } else { occ_foe };
+                let occ = if n == me { occ_me } else if s.g.capit.contains(&n) { 1.0 } else { occ_foe };
                 json!({"name":s.nm(n),"flag":self.flag(n),"part":"100%",
                   "divs": s.g.divs.iter().filter(|d| d.o == n).count().to_string(),
                   "army":fmt_n(s.g.nat[n as usize].army),"cap":cap(occ),"capit": n != me && s.g.capit.contains(&n)})
@@ -1353,7 +1355,7 @@ impl App {
         let k = pc.cam[2];
         let mx = (x - pc.cam[0]) / k;
         let my = (y - pc.cam[1]) / k;
-        self.s.pc_brush(mx * GW as f32 / MW, my * GH as f32 / MH);
+        self.s.pc_stroke(phase, mx * GW as f32 / MW, my * GH as f32 / MH);
         if phase == 2 {
             self.ui_ver += 1;
         }
@@ -2412,23 +2414,39 @@ impl App {
     fn render_pc(&mut self) {
         let now = self.last_ms;
         // selection overlay texture
-        let ver = self.s.pc.as_ref().map(|p| p.ver).unwrap_or(0);
-        let need = self.s.pc.as_ref().map(|p| p.hi_ver != p.ver).unwrap_or(false);
-        if need && now - self.pc_hi_t > 80.0 {
-            self.pc_hi_t = now;
-            if let Some((w, h, d)) = self.s.pc_hi() {
-                unsafe { self.r.as_mut().unwrap().upload_pc(w, h, &d) };
-            }
-            if let Some(pc) = self.s.pc.as_mut() {
-                pc.hi_ver = ver;
-            }
-        }
-        let (cam, rect_cells) = {
+        // selection cells go to the map fill shader every frame they change (only the changed rectangle)
+        let _ = now;
+        let full = {
             let pc = self.s.pc.as_ref().unwrap();
-            (pc.cam, [pc.x0 as f32 * MW / GW as f32, pc.y0 as f32 * MH / GH as f32, (pc.x1 - pc.x0 + 1) as f32 * MW / GW as f32, (pc.y1 - pc.y0 + 1) as f32 * MH / GH as f32])
+            let bx = [pc.x0 as i32, pc.y0 as i32, (pc.x1 - pc.x0 + 1) as i32, (pc.y1 - pc.y0 + 1) as i32];
+            pc.hi_ver == 0 || self.r.as_ref().unwrap().ps_box != bx
         };
+        let has = !self.s.pc.as_ref().unwrap().av.is_empty();
+        if let Some((bx, f, sub, d)) = self.s.pc_cells(full) {
+            unsafe { self.r.as_mut().unwrap().upload_ps(bx, f, sub, &d) };
+        }
+        let cols = {
+            let pc = self.s.pc.as_mut().unwrap();
+            pc.hi_ver = 1;
+            let mut c = [0f32; 48];
+            c[0..3].copy_from_slice(&[1.0, 0.882, 0.29]);
+            for k in 1..16 {
+                let it = pc.items.get(k - 1);
+                let rgb = if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
+                for q in 0..3 {
+                    c[k * 3 + q] = rgb[q] as f32 / 255.0;
+                }
+            }
+            c
+        };
+        let cam = self.s.pc.as_ref().unwrap().cam;
         let px = [self.s.g.player as i32, self.s.pc.as_ref().map(|p| p.x as i32).unwrap_or(-1)];
-        self.r.as_mut().unwrap().pc_px = px;
+        {
+            let r = self.r.as_mut().unwrap();
+            r.pc_px = px;
+            r.pc_on = has;
+            r.pc_cols = cols;
+        }
         let r = self.r.as_ref().unwrap();
         let gl = &r.gl;
         let [rx, ry, rw, rh] = self.pc_rect;
@@ -2447,9 +2465,9 @@ impl App {
             let v = self.view(cam[0], cam[1], kd);
             let k = kd / self.s0();
             r.draw_map(&v, k.max(12.0), self.dpr, 1, true, true, 1.0);
-            r.draw_pc_overlay(&v, rect_cells);
             gl.disable(glow::SCISSOR_TEST);
         }
+        self.r.as_mut().unwrap().pc_on = false;
     }
 }
 

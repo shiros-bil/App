@@ -414,6 +414,30 @@ fn main() {
                 eprintln!("{}", app.s.pc_state_json());
             }
             "pcall" => { app.cmd("pcall", 1, 0, ""); }
+            // occ <x iso> <n> <r>: the player occupies discs of radius r (map units) around n of x's provinces
+            "occ" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let n: usize = p[2].parse().unwrap();
+                let rr: f32 = p[3].parse().unwrap();
+                let me = app.s.g.player;
+                let regs: Vec<u32> = app.s.terr(i).iter().take(n).cloned().collect();
+                for r in regs {
+                    let lp = app.w.lp(r as usize);
+                    let mut t = 0.0f32;
+                    while t < 6.28 { app.s.occ_paint(me, lp[0] + rr * 0.6 * t.cos(), lp[1] + rr * 0.6 * t.sin(), rr); t += 0.5; }
+                    app.s.occ_paint(me, lp[0], lp[1], rr);
+                }
+                let b = std::mem::take(&mut app.s.dbl);
+                for (bx, o) in b { app.s.occ_smooth_box(o, bx); }
+                app.s.zone_full = true;
+            }
+            // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
+            "pcdraw" => {
+                let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
+                app.pc_touch(0, v[0], v[1]);
+                app.pc_touch(1, v[2], v[3]);
+                app.pc_touch(2, v[2], v[3]);
+            }
             "pcsign" => { app.cmd("pcsign", 0, 0, ""); }
             "debug" => { app.cmd("debug", 0, 0, ""); }
             "ui" => eprintln!("{}", app.ui_json()),
@@ -554,7 +578,7 @@ fn main() {
                 eprintln!("route ok {} points {} samples {} in lakes {} | water cells {}", ok, path.len(), n, inl, zero);
             }
             "atk" => {
-                for f in &app.s.g.fronts { eprintln!("front divs {} atk {} exec {}", f.divs.len(), f.atk.len(), f.exec); }
+                for f in &app.s.g.fronts { if f.o == app.s.g.player || f.t == Some(app.s.g.player) { eprintln!("front o {} t {:?} divs {} atk {} exec {}", f.o, f.t, f.divs.len(), f.atk.len(), f.exec); } }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();
                 let g: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d == 0).count()).sum();
                 eprintln!("cover slots filled {} empty {}", c, g);

@@ -77,6 +77,11 @@ pub struct Renderer {
     pub content: Option<crate::content_gl::ContentGl>,
     pub pc_dim: [usize; 2],
     pub pc_px: [i32; 2], // peace conference: player and enemy (their zones are not greyed)
+    // peace conference selection: per cell of the box (x0, y0, w, h) 0 = not ours to take, 1 = free, 2 = brushed, 3+ = treaty item
+    pub ps_t: glow::Texture,
+    pub ps_box: [i32; 4],
+    pub pc_on: bool,
+    pub pc_cols: [f32; 48],
 }
 
 const HDR: &str = "#version 300 es\nprecision highp float;precision highp int;\nuniform vec2 uRes;uniform float uK;uniform vec2 uOff;uniform vec2 uCen;\nvec4 toClip(vec2 s){vec2 c=s/uRes*2.0-1.0;return vec4(c.x,-c.y,0.,1.);}\nivec2 rid(int i){return ivec2(i%4096,i/4096);}\n";
@@ -216,20 +221,29 @@ impl Renderer {
             &format!("{HDR}layout(location=0) in vec2 aP;layout(location=1) in float aR;\nuniform sampler2D uCol;out vec4 vC;out vec2 vM;flat out int vR;\nvoid main(){{gl_Position=toClip((aP-uCen)*uK+uOff);vR=int(aR+.5);vC=texelFetch(uCol,rid(vR),0);vM=aP;}}"),
             &format!(
                 "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform vec2 uCen;uniform float uPh;uniform int uZon;uniform vec4 uGray;uniform ivec2 uPx;\n\
+uniform highp usampler2D uPs;uniform ivec4 uPb;uniform int uPcOn;uniform vec3 uPcC[16];\n\
+uint psAt(ivec2 c){{ivec2 l=c-uPb.xy;if(l.x<0||l.y<0||l.x>=uPb.z||l.y>=uPb.w)return 0u;return texelFetch(uPs,l,0).r;}}\n\
 uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;out vec4 o;\n\
 void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
-  if(uZon==1){{ivec2 ci=ivec2(clamp(vM*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));uvec4 inf=uvec4(0u);bool ok=false;\n\
+  if(uZon==1){{ivec2 ci=ivec2(clamp(vM*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));uvec4 inf=uvec4(0u);bool ok=false;uint bz=0u;ivec2 fc=ivec2(-1);\n\
     // where two zones meet inside a province: the zone with the most bilinear weight among the 4 cells around
     // the pixel wins, so the edge between them is a smooth curve and not a staircase of cells
     {{vec2 pp=vM*vec2({sx:.4},{sy:.4})-.5;ivec2 c0=ivec2(floor(pp));vec2 fr=fract(pp);uint zz[4];float ww[4];\n\
       for(int q=0;q<4;q++){{ivec2 cq=clamp(c0+ivec2(q%2,q/2),ivec2(0),ivec2({gw},{gh}));zz[q]=texelFetch(uZid,cq,0).r&32767u;\n\
         ww[q]=(q%2==1?fr.x:1.-fr.x)*(q/2==1?fr.y:1.-fr.y);}}\n\
       float bw=-1.;for(int q=0;q<4;q++){{if(zz[q]==0u)continue;float sw=0.;for(int r=0;r<4;r++)if(zz[r]==zz[q])sw+=ww[r];\n\
-        if(sw>bw){{uvec4 f=texelFetch(uZin,ivec2(int(zz[q])%4096,int(zz[q])/4096),0);if(int(f.r)==vR){{bw=sw;inf=f;ok=true;}}}}}}}}\n\
+        if(sw>bw){{uvec4 f=texelFetch(uZin,ivec2(int(zz[q])%4096,int(zz[q])/4096),0);if(int(f.r)==vR){{bw=sw;inf=f;ok=true;bz=zz[q];}}}}}}}}\n\
     if(!ok)for(int k=0;k<9;k++){{ivec2 o=ivec2(k%3-1,k/3-1);if(k==0)o=ivec2(0);else if(k==4)o=ivec2(-1);\n\
-      uint z=texelFetch(uZid,clamp(ci+o,ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==vR){{inf=f;ok=true;break;}}}}}}\n\
+      uint z=texelFetch(uZid,clamp(ci+o,ivec2(0),ivec2({gw},{gh})),0).r&32767u;if(z>0u){{uvec4 f=texelFetch(uZin,ivec2(int(z)%4096,int(z)/4096),0);if(int(f.r)==vR){{inf=f;ok=true;bz=z;fc=clamp(ci+o,ivec2(0),ivec2({gw},{gh}));break;}}}}}}\n\
     if(ok&&texture(uZf,vM/vec2(2000.,1000.)).r>.5){{zoned=int(inf.b)==uPx.x||int(inf.b)==uPx.y;uint g=inf.g;vec3 zc=vec3(float((g>>16)&255u),float((g>>8)&255u),float(g&255u))/255.;\n\
-      if(inf.a>=2147483648u&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=mix(c,zc,.4);else c=zc;}}}}\n\
+      if(inf.a>=2147483648u&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=mix(c,zc,.4);else c=zc;\n\
+      // peace conference selection: the very pixels the zone itself covers (same winning zone, same field, same province\n\
+      // polygon); inside the zone the selected/unselected edge is the same bilinear-majority curve as between zones\n\
+      if(uPcOn==1){{uint sv=0u;\n\
+        if(fc.x>=0)sv=psAt(fc);else{{vec2 pp=vM*vec2({sx:.4},{sy:.4})-.5;ivec2 c0=ivec2(floor(pp));vec2 fr=fract(pp);uint pv[4];float pw[4];\n\
+          for(int q=0;q<4;q++){{ivec2 cq=clamp(c0+ivec2(q%2,q/2),ivec2(0),ivec2({gw},{gh}));pv[q]=(texelFetch(uZid,cq,0).r&32767u)==bz?psAt(cq):0u;pw[q]=(q%2==1?fr.x:1.-fr.x)*(q/2==1?fr.y:1.-fr.y);}}\n\
+          float bw2=-1.;for(int q=0;q<4;q++){{if(pv[q]==0u)continue;float sw=0.;for(int r=0;r<4;r++)if(pv[r]==pv[q])sw+=pw[r];if(sw>bw2){{bw2=sw;sv=pv[q];}}}}}}\n\
+        if(sv>=2u){{vec3 sc=uPcC[min(int(sv)-2,15)];c=mix(c,sc,sv==2u?.78:.86);}}}}}}}}\n\
   if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=c*.62;\n\
   if(uGray.a>0.&&vC.a<.5&&!zoned)c=uGray.rgb;\n\
   o=vec4(c,uA);}}",
@@ -319,6 +333,8 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         let zf_t = tex(&gl, glow::LINEAR as i32);
         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, 1, 1, 0, glow::RED, glow::UNSIGNED_BYTE, Some(&[0]));
         let atlas_t = tex(&gl, glow::LINEAR as i32);
+        let ps_t = tex(&gl, glow::NEAREST as i32);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8UI as i32, 1, 1, 0, glow::RED_INTEGER, glow::UNSIGNED_BYTE, Some(&[0]));
         let ov_vao = gl.create_vertex_array()?;
         let ov_vbo = gl.create_buffer()?;
         gl.bind_vertex_array(Some(ov_vao));
@@ -363,6 +379,10 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             pc_t: None,
             pc_dim: [0, 0],
             pc_px: [-1, -1],
+            ps_t,
+            ps_box: [0, 0, 0, 0],
+            pc_on: false,
+            pc_cols: [0.0; 48],
             det: None,
             globe: None,
             mcache: None,
@@ -476,6 +496,18 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
                 sub[j * rw * 4..(j + 1) * rw * 4].copy_from_slice(&rgba[s..s + rw * 4]);
             }
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, x0 as i32, y0 as i32, rw as i32, rh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(&sub));
+        }
+    }
+    // selection cells of the peace conference: the whole box (full) or a sub-rectangle [x, y, w, h] of it
+    pub unsafe fn upload_ps(&mut self, bx: [i32; 4], full: bool, sub: [usize; 4], d: &[u8]) {
+        let gl = &self.gl;
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.ps_t));
+        if full || self.ps_box != bx {
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8UI as i32, bx[2], bx[3], 0, glow::RED_INTEGER, glow::UNSIGNED_BYTE, Some(d));
+            self.ps_box = bx;
+        } else {
+            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, sub[0] as i32, sub[1] as i32, sub[2] as i32, sub[3] as i32, glow::RED_INTEGER, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(d));
         }
     }
     pub unsafe fn upload_pc(&mut self, w: usize, h: usize, rgba: &[u8]) {
@@ -632,6 +664,12 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.uniform_1_i32(p.u("uZf"), 3);
         gl.uniform_1_i32(p.u("uZon"), self.zon as i32);
         gl.uniform_2_i32(p.u("uPx"), self.pc_px[0], self.pc_px[1]);
+        gl.active_texture(glow::TEXTURE4);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.ps_t));
+        gl.uniform_1_i32(p.u("uPs"), 4);
+        gl.uniform_1_i32(p.u("uPcOn"), self.pc_on as i32);
+        gl.uniform_4_i32(p.u("uPb"), self.ps_box[0], self.ps_box[1], self.ps_box[2], self.ps_box[3]);
+        gl.uniform_3_f32_slice(p.u("uPcC"), &self.pc_cols);
         if gray_mode {
             gl.uniform_4_f32(p.u("uGray"), 0.2, 0.23, 0.286, 1.0);
         } else {

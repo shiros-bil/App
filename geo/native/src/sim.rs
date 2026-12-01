@@ -776,6 +776,14 @@ impl Sim {
             // its army lays down its arms
             let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == x).collect();
             self.remove_divs(idx);
+            // nothing is left to fight: our fronts against it and its fronts against us are disbanded
+            let ao = self.ao;
+            self.ao = me;
+            self.drop_dead_fronts(x);
+            self.ao = x;
+            self.drop_dead_fronts(me);
+            self.ao = ao;
+            self.dirty_ui = true;
             self.own_ver += 1;
             let s = format!("{}: капитуляция! Вся оставшаяся территория под вашим контролем — условия мира можно продиктовать на мирной конференции.", self.nm(x));
             self.add_log(s.clone());
