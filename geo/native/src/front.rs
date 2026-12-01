@@ -235,7 +235,11 @@ impl Sim {
             }
             dist.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         }
-        let mut out: Vec<u32> = dist.iter().take(need).map(|x| x.1).collect();
+        // only divisions already on this stretch of the front (within ~25 map units, about 500 km, of where the
+        // arrow starts) attack; the rest of the front never leaves its posts for it
+        const ATK_REACH: f32 = 25.0;
+        let near_n = dist.iter().filter(|x| x.0 <= ATK_REACH).count().max(1);
+        let mut out: Vec<u32> = dist.iter().take(need.min(near_n)).map(|x| x.1).collect();
         let line = self.g.fronts[fi].line.clone();
         // two groups on the attack sector: a strike group that breaks through, and a holding group (every
         // third division along the line) that stays on the front and follows the advance, covering the
@@ -1257,6 +1261,88 @@ impl Sim {
             let r = flood(true, &mut side_k);
             all = r.0;
             set = r.1;
+        }
+        // an arrow that cuts the enemy apart (from our border to the sea or another border): the whole piece it
+        // cuts off on our side is the target, not only a band along the arrow. The arrow (carried on to the edge
+        // of the enemy's land) is a wall; the enemy land reachable from our border without crossing it is the
+        // piece (the one holding most of our front with that enemy). It counts only if the arrow really cut: the
+        // piece touches the arrow and leaves the enemy at least 8% of its land (otherwise the band stays)
+        // (the player's arrows only: the computer plans its own operations)
+        if me == self.g.player {
+            let tt = self.g.fronts[fi].t;
+            let tot_enemy: u64 = tt.map(|t| self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum()).unwrap_or(0);
+            // only the land of this front's enemy (a war with its neighbours must not join them into one piece)
+            let en_t = |k: usize| -> bool { self.w.reg[k] != 0 && Some(self.ctrl_of(k)) == tt };
+            let lim = ((tot_enemy as f64 * 0.92) as usize).min(1_500_000);
+            let mut seen: HashSet<u32> = HashSet::new();
+            let mut keep: Vec<u32> = Vec::new();
+            let mut best_front = 0usize;
+            let nb4 = |k: usize| -> [usize; 4] {
+                let (x, y) = (k % GW, k / GW);
+                [y * GW + (x + GW - 1) % GW, y * GW + (x + 1) % GW, k - GW, k + GW]
+            };
+            // where our front with this enemy runs: the piece holding most of it is the one cut off for us
+            let mut fseeds: Vec<usize> = seeds.clone();
+            for q in self.g.fronts[fi].line.iter() {
+                let k0 = self.cell_at(q[0], q[1]);
+                let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
+                for dj in -1i64..=1 {
+                    for di in -1i64..=1 {
+                        let j = cj + dj;
+                        if j >= 1 && j < GH as i64 - 1 {
+                            fseeds.push(j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize);
+                        }
+                    }
+                }
+            }
+            let fset: HashSet<usize> = fseeds.iter().copied().filter(|&k| !bar.contains(&k) && en_t(k)).collect();
+            for &s0 in &fseeds {
+                if seen.contains(&(s0 as u32)) || bar.contains(&s0) || !en_t(s0) {
+                    continue;
+                }
+                let mut comp: Vec<u32> = vec![s0 as u32];
+                let mut st = vec![s0];
+                seen.insert(s0 as u32);
+                let (mut touch, mut big) = (false, false);
+                while let Some(k) = st.pop() {
+                    for n in nb4(k) {
+                        if n < GW || n >= GW * (GH - 1) {
+                            continue;
+                        }
+                        if bar.contains(&n) {
+                            touch = true;
+                            continue;
+                        }
+                        if seen.contains(&(n as u32)) || !en_t(n) {
+                            continue;
+                        }
+                        seen.insert(n as u32);
+                        comp.push(n as u32);
+                        st.push(n);
+                    }
+                    if comp.len() > lim {
+                        big = true;
+                        break;
+                    }
+                }
+                if big {
+                    // the arrow does not cut the country (or the walk was cut short): no piece at all
+                    keep.clear();
+                    break;
+                }
+                if !touch || lim == 0 {
+                    continue;
+                }
+                let nf = comp.iter().filter(|&&k| fset.contains(&(k as usize))).count();
+                if nf > best_front {
+                    best_front = nf;
+                    keep = comp;
+                }
+            }
+            if keep.len() > all.len() {
+                set = keep.iter().copied().collect();
+                all = keep;
+            }
         }
         all.sort();
         let c = pl_len(&p, 0.0);

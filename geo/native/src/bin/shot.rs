@@ -613,6 +613,26 @@ fn main() {
                 app.s.exec_plans();
 
             }
+            // atkfar: distances of the player's attackers from the start of their front's arrow
+            "atkfar" => {
+                let me = app.s.g.player;
+                for f in app.s.g.fronts.iter().filter(|f| f.o == me && f.exec) {
+                    let p0 = f.plan.as_ref().and_then(|p| p.first().copied()).unwrap_or([0.0, 0.0]);
+                    let mut v: Vec<f32> = f.atk.iter().filter_map(|&id| app.s.div_index(id)).map(|i| { let d = &app.s.g.divs[i]; (d.x - p0[0]).hypot(d.y - p0[1]) }).collect();
+                    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                    eprintln!("atkfar: front divs {} attackers {} dist from arrow start {:?}", f.divs.len(), v.len(), v.iter().map(|x| x.round() as i32).collect::<Vec<_>>());
+                }
+            }
+            // planll lon0 lat0 lon1 lat1: an arrow between two points (degrees), then the offensive starts
+            "planll" => {
+                let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
+                let to = |lon: f32, lat: f32| [(lon + 180.0) / 360.0 * 2000.0, (90.0 - lat) / 180.0 * 1000.0];
+                let (a, b) = (to(v[0], v[1]), to(v[2], v[3]));
+                let pl: Vec<[f32; 2]> = (0..=20).map(|i| { let t = i as f32 / 20.0; [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] }).collect();
+                app.s.make_plan(pl);
+                app.s.exec_plans();
+                for f in app.s.g.fronts.iter() { if f.o == app.s.g.player && (f.exec || f.plan.is_some()) { eprintln!("plan exec {} area cells {}", f.exec, app.s.parea.get(&f.id).map(|a| a.cells.len()).unwrap_or(0)); } }
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
