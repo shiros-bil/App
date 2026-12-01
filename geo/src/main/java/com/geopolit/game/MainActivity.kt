@@ -26,6 +26,29 @@ class MainActivity : Activity() {
     private lateinit var u: Ui
     private lateinit var root: FrameLayout
     private lateinit var map: MapView
+    // selection box drawn over the map while the player drags after a long press
+    private val selRect = android.graphics.RectF()
+    private var selOn = false
+    private val selView by lazy {
+        object : View(this) {
+            val fill = android.graphics.Paint().apply { color = Color.argb(46, 88, 166, 255); style = android.graphics.Paint.Style.FILL }
+            val edge = android.graphics.Paint().apply { color = Color.argb(230, 120, 185, 255); style = android.graphics.Paint.Style.STROKE; strokeWidth = resources.displayMetrics.density * 1.6f; isAntiAlias = true
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(resources.displayMetrics.density * 6f, resources.displayMetrics.density * 4f), 0f) }
+            override fun onDraw(c: android.graphics.Canvas) {
+                if (!selOn) return
+                val r = resources.displayMetrics.density * 4f
+                c.drawRoundRect(selRect, r, r, fill)
+                c.drawRoundRect(selRect, r, r, edge)
+            }
+        }.apply { isClickable = false; isFocusable = false }
+    }
+    fun selBox(x0: Float, y0: Float, x1: Float, y1: Float, on: Boolean = true) {
+        runOnUiThread {
+            selOn = on
+            selRect.set(minOf(x0, x1), minOf(y0, y1), maxOf(x0, x1), maxOf(y0, y1))
+            selView.invalidate()
+        }
+    }
     private lateinit var hud: LinearLayout
     private lateinit var tbox: LinearLayout
     private lateinit var panel: ScrollView
@@ -60,6 +83,7 @@ class MainActivity : Activity() {
         root.setBackgroundColor(Color.rgb(10, 42, 74))
         map = MapView(this, this)
         root.addView(map, FrameLayout.LayoutParams(-1, -1))
+        root.addView(selView, FrameLayout.LayoutParams(-1, -1))
         buildHud()
         panel = ScrollView(this).apply { visibility = View.GONE; background = u.bg(C.PANEL, 16f); isVerticalScrollBarEnabled = false }
         panelBox = u.col().apply { setPadding(u.dp(14), u.dp(14), u.dp(14), u.dp(14)) }

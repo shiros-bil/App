@@ -1073,6 +1073,48 @@ impl App {
             }
             "close" => self.close_panel(),
             "scr" => return self.scr_point(a as u16, b),
+            // box selection (long press and drag): the player's divisions inside the screen rectangle "x0,y0,x1,y1"
+            "selbox" => {
+                let v: Vec<f32> = sarg.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+                if v.len() == 4 && self.started {
+                    let (x0, x1) = (v[0].min(v[2]), v[0].max(v[2]));
+                    let (y0, y1) = (v[1].min(v[3]), v[1].max(v[3]));
+                    let k = self.kk();
+                    let ww = MW * k;
+                    let p = self.s.g.player;
+                    let mut ids: Vec<u32> = Vec::new();
+                    for d in &self.s.g.divs {
+                        if d.o != p {
+                            continue;
+                        }
+                        let mut c = -1;
+                        while (c as f32) <= (self.sw / ww).ceil() + 1.0 {
+                            let x = d.x * k + self.cam.x + c as f32 * ww;
+                            let y = d.y * k + self.cam.y;
+                            if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                                ids.push(d.id);
+                                break;
+                            }
+                            c += 1;
+                        }
+                    }
+                    let n = ids.len();
+                    self.sel_front = None;
+                    self.close_panel();
+                    if n == 0 {
+                        self.s.sels.clear();
+                        self.s.sel_div = None;
+                        self.s.toast("В рамке нет ваших дивизий");
+                    } else {
+                        self.s.sel_div = if n == 1 { Some(ids[0]) } else { None };
+                        self.s.sels = ids;
+                        let w = if n % 10 == 1 && n % 100 != 11 { "дивизия" } else if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) { "дивизии" } else { "дивизий" };
+                        self.s.toast(format!("Выделено: {} {} — нажмите куда идти", n, w));
+                    }
+                    self.ui_ver += 1;
+                    self.s.dirty_ui = true;
+                }
+            }
             "selall" => {
                 let p = self.s.g.player;
                 let mine: Vec<u32> = self.s.g.divs.iter().filter(|d| d.o == p).map(|d| d.id).collect();

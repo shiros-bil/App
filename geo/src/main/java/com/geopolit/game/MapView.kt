@@ -126,6 +126,15 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
     private var moved = false
     private var multi = false
     private var drawing = false
+    // long press, then drag: a selection box for the player's divisions
+    private var boxing = false
+    private val longPress = Runnable {
+        if (!moved && !multi && !drawing && !pcMode && !drawMode) {
+            boxing = true
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            host.selBox(downX, downY, downX, downY)
+        }
+    }
     private val scaler = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
             val f = d.scaleFactor
@@ -144,18 +153,23 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
         val y = e.y
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                lx = x; ly = y; downX = x; downY = y; downT = System.currentTimeMillis(); moved = false; multi = false; drawing = false
+                lx = x; ly = y; downX = x; downY = y; downT = System.currentTimeMillis(); moved = false; multi = false; drawing = false; boxing = false
+                removeCallbacks(longPress)
                 if (pcMode && !pcPan) { drawing = true; queueEvent { Native.pcTouch(0, x, y) } }
                 else if (drawMode) { drawing = true; queueEvent { Native.drawTouch(0, x, y) } }
                 else if (frontSel && Native.drawTouch(0, x, y)) { drawing = true }
+                if (!drawing && !pcMode && !drawMode) postDelayed(longPress, 350)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 multi = true
+                removeCallbacks(longPress)
+                if (boxing) { boxing = false; host.selBox(0f, 0f, 0f, 0f, false) }
                 if (drawing) { drawing = false; queueEvent { if (pcMode) Native.pcTouch(2, x, y) else Native.drawTouch(2, x, y) } }
                 lx = focusX(e); ly = focusY(e)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (hypot(x - downX, y - downY) > 12 * resources.displayMetrics.density) moved = true
+                if (boxing) { host.selBox(downX, downY, x, y); return true }
+                if (hypot(x - downX, y - downY) > 12 * resources.displayMetrics.density) { moved = true; removeCallbacks(longPress) }
                 if (drawing && pcMode) {
                     // every touch sample since the last event (not only the latest), so the stroke follows the finger
                     val n = e.historySize
@@ -180,6 +194,16 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
                 if (n > 0) { lx = sx / n; ly = sy / n }
             }
             MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                if (boxing) {
+                    boxing = false
+                    host.selBox(0f, 0f, 0f, 0f, false)
+                    // held but not dragged: nothing to select
+                    if (hypot(x - downX, y - downY) < 12 * resources.displayMetrics.density) return true
+                    val s = "$downX,$downY,$x,$y"
+                    queueEvent { Native.cmd("selbox", 0, 0, s); host.runOnUiThread { host.refreshUi() } }
+                    return true
+                }
                 if (drawing) {
                     drawing = false
                     queueEvent { if (pcMode) Native.pcTouch(2, x, y) else Native.drawTouch(2, x, y); host.runOnUiThread { host.refreshUi() } }
@@ -191,6 +215,8 @@ class MapView(ctx: Context, private val host: MainActivity) : GLSurfaceView(ctx)
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress)
+                if (boxing) { boxing = false; host.selBox(0f, 0f, 0f, 0f, false) }
                 if (drawing) { drawing = false; queueEvent { if (pcMode) Native.pcTouch(2, x, y) else Native.drawTouch(2, x, y) } }
             }
         }
