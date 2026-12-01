@@ -2006,9 +2006,11 @@ impl Sim {
             let rc = self.w.rc[r as usize].max(1) as f64;
             let sh = if self.g.socc.get(&r) == Some(&w) { 1.0 } else { cells.len() as f64 / rc };
             // only what is held: a whole province only when all of it is occupied, otherwise exactly the occupied part
+            // (a raid's thin trail through a province is no conquest: tiny parts are left out, so the border
+            // does not come out in scraps)
             if sh >= 1.0 {
                 whole.insert(r);
-            } else if !cells.is_empty() {
+            } else if cells.len() as f64 >= (rc * 0.04).max(15.0) {
                 part.insert(r);
             }
         }
@@ -2038,6 +2040,44 @@ impl Sim {
         if annex_all {
             whole.extend(remain.iter().copied());
             part.clear();
+        }
+        // the loser is beaten almost entirely: the winner decides how much it keeps. Sometimes all of it (then
+        // no buffer zone: there is nobody left to keep out), more often it gives the heartland back — the
+        // provinces farthest from its own border, a third to two thirds of the country
+        let cells_of = |s: &Sim, r: u32| s.w.rc[r as usize] as u64;
+        let l_tot: u64 = self.terr(l).iter().map(|&r| cells_of(self, r)).sum::<u64>().max(1);
+        let taken: u64 = whole.iter().map(|&r| cells_of(self, r)).sum::<u64>() + part.iter().map(|r| per.get(r).map(|c| c.len() as u64).unwrap_or(0)).sum::<u64>();
+        if total && taken as f64 >= l_tot as f64 * 0.85 && self.rand() >= 0.3 + 0.4 * self.aggr(w) {
+            let share = 0.35 + 0.3 * self.rand();
+            // depth of each of the loser's provinces from the winner's own land (province graph)
+            let mut depth: HashMap<u32, u32> = HashMap::new();
+            let mut q: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+            for &r in self.terr(l) {
+                if self.w.nb[r as usize].iter().any(|&n| self.g.owner[n as usize] == w) {
+                    depth.insert(r, 0);
+                    q.push_back(r);
+                }
+            }
+            while let Some(r) = q.pop_front() {
+                let d = depth[&r];
+                for &n in &self.w.nb[r as usize] {
+                    if self.g.owner[n as usize] == l && !depth.contains_key(&n) {
+                        depth.insert(n, d + 1);
+                        q.push_back(n);
+                    }
+                }
+            }
+            let mut regs: Vec<u32> = self.terr(l).clone();
+            regs.sort_by_key(|r| std::cmp::Reverse(depth.get(r).copied().unwrap_or(u32::MAX)));
+            let mut back = 0u64;
+            for r in regs {
+                if back as f64 >= l_tot as f64 * share {
+                    break;
+                }
+                back += cells_of(self, r);
+                whole.remove(&r);
+                part.remove(&r);
+            }
         }
         let mut whole_v: Vec<u32> = whole.iter().copied().collect();
         whole_v.sort();
@@ -2536,43 +2576,118 @@ impl Sim {
                 0
             }
         };
-        for _ in 0..3 {
+        // a clean new border, not the ragged trail of the divisions: (1) notches and holes up to two cells
+        // wide are closed, (2) strips and spikes one or two cells thin are cut off, (3) the edge is smoothed by
+        // the majority of the neighbours, (4) small pieces cut off from the rest are dropped
+        let v_at = |s: &Sim, m: &Vec<u8>, ii: i64, jj: i64| -> u8 {
+            let (ax, ay) = (x0 as i64 + ii, y0 as i64 + jj);
+            if ay < 0 || ay >= GH as i64 {
+                return 2;
+            }
+            let k = ay as usize * GW + ax.rem_euclid(GW as i64) as usize;
+            if ii >= 0 && jj >= 0 && ii < bw as i64 && jj < bh as i64 && s.w.reg[k] == r1 {
+                m[jj as usize * bw + ii as usize]
+            } else {
+                outside(s, k)
+            }
+        };
+        const N8: [(i64, i64); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+        let in_reg = |s: &Sim, i: usize, j: usize| s.w.reg[(y0 + j) * GW + x0 + i] == r1;
+        // (1) closing, only ever adding: dilate, then keep an added cell only if it is closed in all round
+        {
+            let mut dil = m.clone();
+            for j in 0..bh {
+                for i in 0..bw {
+                    if m[j * bw + i] == 0 && in_reg(self, i, j) && N8.iter().any(|&(di, dj)| v_at(self, &m, i as i64 + di, j as i64 + dj) == 1) {
+                        dil[j * bw + i] = 1;
+                    }
+                }
+            }
             let mut nm = m.clone();
             for j in 0..bh {
                 for i in 0..bw {
-                    let k = (y0 + j) * GW + x0 + i;
-                    if self.w.reg[k] != r1 {
-                        continue;
-                    }
-                    let (mut inn, mut land) = (0, 0);
-                    for dj in -1i64..=1 {
-                        for di in -1i64..=1 {
-                            if di == 0 && dj == 0 {
-                                continue;
-                            }
-                            let (ii, jj) = (i as i64 + di, j as i64 + dj);
-                            if ii < 0 || jj < 0 || ii >= bw as i64 || jj >= bh as i64 {
-                                continue;
-                            }
-                            let kk = (y0 + jj as usize) * GW + x0 + ii as usize;
-                            let v = if self.w.reg[kk] == r1 { m[jj as usize * bw + ii as usize] } else { outside(self, kk) };
-                            if v == 2 {
-                                continue;
-                            }
-                            land += 1;
-                            if v == 1 {
-                                inn += 1;
-                            }
-                        }
-                    }
-                    let li = j * bw + i;
-                    // only trimmed (ragged teeth off), never grown: nothing that was not occupied is annexed
-                    if m[li] == 1 && land > 0 && inn * 8 < land * 3 {
-                        nm[li] = 0;
+                    if m[j * bw + i] == 0 && dil[j * bw + i] == 1 && N8.iter().all(|&(di, dj)| v_at(self, &dil, i as i64 + di, j as i64 + dj) != 0) {
+                        nm[j * bw + i] = 1;
                     }
                 }
             }
             m = nm;
+        }
+        // (2) opening, only ever removing: a cell stays if some cell of its 3x3 block has all its neighbours in
+        {
+            let core = |s: &Sim, m: &Vec<u8>, i: i64, j: i64| -> bool { v_at(s, m, i, j) != 0 && N8.iter().all(|&(di, dj)| v_at(s, m, i + di, j + dj) != 0) };
+            let mut nm = m.clone();
+            for j in 0..bh {
+                for i in 0..bw {
+                    if m[j * bw + i] == 1 && !core(self, &m, i as i64, j as i64) && !N8.iter().any(|&(di, dj)| core(self, &m, i as i64 + di, j as i64 + dj)) {
+                        nm[j * bw + i] = 0;
+                    }
+                }
+            }
+            m = nm;
+        }
+        // (3) majority smoothing: teeth off, small bays filled (the winner's land around counts as in)
+        for _ in 0..3 {
+            let mut nm = m.clone();
+            for j in 0..bh {
+                for i in 0..bw {
+                    if !in_reg(self, i, j) {
+                        continue;
+                    }
+                    let (mut inn, mut land) = (0, 0);
+                    for &(di, dj) in &N8 {
+                        let v = v_at(self, &m, i as i64 + di, j as i64 + dj);
+                        if v == 2 {
+                            continue;
+                        }
+                        land += 1;
+                        if v == 1 {
+                            inn += 1;
+                        }
+                    }
+                    let li = j * bw + i;
+                    if m[li] == 1 && land > 0 && inn * 8 < land * 3 {
+                        nm[li] = 0;
+                    } else if m[li] == 0 && land > 0 && inn * 8 >= land * 6 {
+                        nm[li] = 1;
+                    }
+                }
+            }
+            m = nm;
+        }
+        // (4) pieces not touching the winner's land and smaller than 16 cells go back
+        {
+            let mut seen = vec![false; bw * bh];
+            for s0 in 0..bw * bh {
+                if m[s0] != 1 || seen[s0] {
+                    continue;
+                }
+                let mut comp = vec![s0];
+                let mut st = vec![s0];
+                seen[s0] = true;
+                let mut tied = false;
+                while let Some(c) = st.pop() {
+                    let (ci, cj) = ((c % bw) as i64, (c / bw) as i64);
+                    for &(di, dj) in &N8 {
+                        let (ni, nj) = (ci + di, cj + dj);
+                        if ni >= 0 && nj >= 0 && ni < bw as i64 && nj < bh as i64 && in_reg(self, ni as usize, nj as usize) {
+                            let q = nj as usize * bw + ni as usize;
+                            if m[q] == 1 && !seen[q] {
+                                seen[q] = true;
+                                comp.push(q);
+                                st.push(q);
+                            }
+                        } else if v_at(self, &m, ni, nj) == 1 {
+                            tied = true;
+                        }
+                    }
+                }
+                if !tied && comp.len() < 16 {
+                    for c in comp {
+                        m[c] = 0;
+                    }
+                }
+            }
         }
         let gid = {
             self.g.gid += 1;

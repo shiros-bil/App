@@ -147,7 +147,7 @@ fn main() {
                 let a = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
                 let b = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
                 app.s.ai.force_buf = true;
-                app.s.sign_peace(a, b, false);
+                app.s.sign_peace(a, b, p.get(3) == Some(&"total"));
                 app.s.ai.force_buf = false;
             }
             "log" => {
@@ -216,8 +216,11 @@ fn main() {
             "ticks" => {
                 let nn: usize = p[1].parse().unwrap();
                 let t = std::time::Instant::now();
+                let mut hs: Vec<(f64, i64)> = Vec::new();
                 for _ in 0..nn {
+                    let th = std::time::Instant::now();
                     app.hour_tick();
+                    hs.push((th.elapsed().as_secs_f64() * 1e3, app.s.g.hour % 24));
                     now += 1.0;
                     app.s.now_ms = now;
                     app.s.step_pockets();
@@ -529,6 +532,35 @@ fn main() {
                     let ops = app.s.g.fronts.iter().filter(|f| f.o == x && f.exec).count();
                     eprintln!("divcount {}: money {:.0} inc/day {:.0} divcost {:.0} | {} divs, army reserve {:.0}k, fronts attacking {}, held {:.1}%", iso, app.s.g.nat[x as usize].money, app.s.income(x), app.s.div_cost_of(x), app.s.g.divs.iter().filter(|d| d.o == x).count(), app.s.g.nat[x as usize].army / 1000.0, ops, app.s.held_frac(x) * 100.0);
                 }
+            }
+            // prof <hours>: simulation profile (hour_tick parts) over that many hours, plus divisions on the map
+            "prof" => {
+                let nn: usize = p[1].parse().unwrap();
+                app.pf_acc.clear();
+                app.pf_ticks = 0;
+                geopolit::front::RQ_STAT.with(|st| *st.borrow_mut() = (0, 0, 0.0));
+                let t = std::time::Instant::now();
+                let mut hs: Vec<(f64, i64)> = Vec::new();
+                for _ in 0..nn {
+                    let th = std::time::Instant::now();
+                    app.hour_tick();
+                    hs.push((th.elapsed().as_secs_f64() * 1e3, app.s.g.hour % 24));
+                    now += 1.0;
+                    app.s.now_ms = now;
+                    app.s.step_pockets();
+                    let b = std::mem::take(&mut app.s.dbl);
+                    for (bx, o) in b { app.s.occ_smooth_box(o, bx); }
+                }
+                let el = t.elapsed().as_secs_f64() * 1e3;
+                let mut v: Vec<(&str, f64)> = app.pf_acc.iter().map(|(k, v)| (*k, *v)).collect();
+                v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                eprintln!("prof: {} divs, {:.2} ms/hour", app.s.g.divs.len(), el / nn as f64);
+                let mut hs2 = hs.clone(); hs2.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                eprintln!("  slowest hours: {:?}", hs2.iter().take(8).map(|x| format!("{:.1}ms@h{}", x.0, x.1)).collect::<Vec<_>>());
+                let mut byh = [0f64; 24]; for x in &hs { byh[x.1 as usize] += x.0; }
+                eprintln!("  by hour of day: {:?}", byh.iter().map(|v| (v / (nn as f64 / 24.0)).round() as i64).collect::<Vec<_>>());
+                geopolit::front::RQ_STAT.with(|st| { let st = st.borrow(); if st.0 > 0 { eprintln!("  RQ routes {} own-fail {} ms {:.0} ({:.2} ms each), queue left {}", st.0, st.1, st.2, st.2 / st.0 as f64, app.s.rq.len()); } });
+                for (k, ms) in v.iter().take(25) { eprintln!("  {:<28} {:8.3} ms/hour", k, ms / nn as f64); }
             }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {

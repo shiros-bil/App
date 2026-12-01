@@ -2791,13 +2791,11 @@ impl Sim {
         let mut owners: Vec<u16> = self.g.fronts.iter().filter(|f| f.t.is_some()).map(|f| f.o).collect();
         owners.sort();
         owners.dedup();
-        if self.g.hour % 6 == 0 {
-            for &o in &owners {
-                // the player every 6 hours (leftover specks are painted over soon), computer nations once a day
-                // each (staggered)
-                if o != self.g.player && (self.g.hour % 12 != 0 || (self.g.hour / 12 + o as i64) % 2 != 0) {
-                    continue;
-                }
+        for &o in &owners {
+            // the player every 6 hours (leftover specks are painted over soon), computer nations once a day each,
+            // spread over the hours of the day (never all in the same hour: no spikes)
+            let due = if o == self.g.player { self.g.hour % 6 == 0 } else { (self.g.hour + o as i64 * 7) % 24 == 0 };
+            if due {
                 self.ao = o;
                 self.close_pockets();
             }
@@ -2831,8 +2829,10 @@ impl Sim {
         }
         // scraps of our occupation cut off deep in enemy land with none of our troops near them (left by a
         // division that fell, or by a raid that turned back) are not held by anybody: the land goes back
-        if self.g.hour % 6 == 2 {
-            for &o in &owners {
+        for &o in &owners {
+            // the player every 6 hours, computer nations once a day (spread over the day)
+            let due = if o == self.g.player { (self.g.hour + o as i64) % 6 == 2 } else { (self.g.hour + o as i64 * 5) % 24 == 2 };
+            if due {
                 self.drop_lost_occ(o);
             }
         }
@@ -2877,21 +2877,17 @@ impl Sim {
                     if !dv.path.is_empty() || dv.enc || bad || self.rq_t.contains_key(&dv.id) || (dv.x - c[0]).hypot(dv.y - c[1]) < CFG.arrive_dist * 2.0 {
                         continue;
                     }
+                    // routed through the march queue (a few per hour), not all at once in this hour; the queue
+                    // gives up an unreachable post itself
                     let r = self.region_at(c[0], c[1]);
-                    let mut ok = false;
-                    if r >= 0 {
-                        self.route_own = true;
-                        ok = self.order_div(d, c[0], c[1], r as u32, true);
-                        self.route_own = false;
-                        if !ok {
-                            self.route_safe = true;
-                            ok = self.order_div(d, c[0], c[1], r as u32, true);
-                            self.route_safe = false;
-                        }
-                    }
                     self.g.divs[d].hold = true;
                     self.g.divs[d].pf = 0;
-                    if !ok {
+                    if r >= 0 {
+                        let id = self.g.divs[d].id;
+                        if self.rq_t.insert(id, [c[0], c[1], r as f32]).is_none() {
+                            self.rq.push_back(id);
+                        }
+                    } else {
                         self.g.divs[d].cv = None;
                         lost = true;
                     }
@@ -2915,7 +2911,7 @@ impl Sim {
             }
             let f = &self.g.fronts[fi];
             // computer nations re-lay their lines less often than the player's (same rules, half the cost)
-            let (ch, cs) = if f.o == self.g.player { (CFG.cover_h, CFG.cover_safety_h) } else { (CFG.cover_h * 2, CFG.cover_safety_h * 2) };
+            let (ch, cs) = if f.o == self.g.player { (CFG.cover_h, CFG.cover_safety_h) } else { (CFG.cover_h * 3, CFG.cover_safety_h * 3) };
             if f.cv_v != self.ctl_ver || f.cv_s != sig || now - f.cv_t > cs {
                 if now - f.cv_t < ch && (f.cv_s == sig || f.o != self.g.player) {
                     continue;
@@ -2926,7 +2922,8 @@ impl Sim {
                 f.cv_v = cv;
                 f.cv_s = sig;
                 self.cover_front(fi, false);
-            } else {
+            } else if (now + fi as i64) % 2 == 0 {
+                // post states (for the gap markers) every other hour per front
                 let id = f.id;
                 let pos: HashMap<u32, (f32, f32)> = ds.iter().map(|&d| (self.g.divs[d].id, (self.g.divs[d].x, self.g.divs[d].y))).collect();
                 if let Some(c) = self.cover.get_mut(&id) {

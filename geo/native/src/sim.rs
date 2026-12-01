@@ -1288,9 +1288,11 @@ impl Sim {
         };
         for k in 1..=n {
             let t = (s0 + l * k as f32 / n as f32) / 5.0;
-            let ry = 1.25 + 0.55 * (t * 0.83 + sd).sin() + 0.35 * (t * 2.1 + sd * 1.7).sin() + 0.2 * (t * 4.7 + sd * 0.3).sin();
+            // a wide band with a gently wavy edge (long, low waves, no blotches): neighbouring divisions' bands
+            // merge into one front line moving forward instead of separate fingers
+            let ry = 1.7 + 0.3 * (t * 0.55 + sd).sin() + 0.15 * (t * 1.3 + sd * 1.7).sin();
             let f = k as f32 / n as f32;
-            self.occ_paint(me, ax + (bx - ax) * f, ay + (by - ay) * f, ry.max(0.9));
+            self.occ_paint(me, ax + (bx - ax) * f, ay + (by - ay) * f, ry.max(1.2));
         }
         if let Some(i) = di {
             self.g.divs[i].dist = s0 + l;
@@ -1428,7 +1430,7 @@ impl Sim {
                             }
                         }
                     }
-                    if land >= 8 && mine * 100 >= land * 68 {
+                    if land >= 8 && mine * 100 >= land * 60 {
                         fl.push(k);
                     }
                 }
