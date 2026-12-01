@@ -47,21 +47,6 @@ pub struct Area {
     pub fl: Vec<u32>,
     pub seq: u64,
     pub ov: u64,
-    // a cut-off piece: lanes run along our front (start point and direction of the line across it)
-    pub chord: Option<([f32; 2], f32, f32, f32)>,
-}
-
-// position of (x, y) along a chord (start, dx, dy, length²), across the antimeridian
-pub fn chord_proj(c: &([f32; 2], f32, f32, f32), x: f32, y: f32) -> f32 {
-    let (a0, dx, dy, l2) = *c;
-    let mut ex = x - a0[0];
-    while ex > MW / 2.0 {
-        ex -= MW;
-    }
-    while ex < -MW / 2.0 {
-        ex += MW;
-    }
-    (ex * dx + (y - a0[1]) * dy) / l2
 }
 
 #[derive(Clone)]
@@ -1284,134 +1269,20 @@ impl Sim {
             all = r.0;
             set = r.1;
         }
-        // an arrow that cuts the enemy apart (from our border to the sea or another border): the whole piece it
-        // cuts off on our side is the target, not only a band along the arrow. The arrow (carried on to the edge
-        // of the enemy's land) is a wall; the enemy land reachable from our border without crossing it is the
-        // piece. It counts only if the arrow really cut: the piece touches the arrow, lies on our side of it
-        // and leaves the enemy at least 8% of its land (otherwise it is just the whole country: the band stays)
-        let mut cut = false;
-        // (the player's arrows only: the computer plans its own operations)
-        if me == self.g.player {
-            let tot_enemy: u64 = self.g.fronts[fi].t.map(|t| self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum()).unwrap_or(0);
-            let lim = ((tot_enemy as f64 * 0.92) as usize).min(1_500_000);
-            let mut seen: HashSet<u32> = HashSet::new();
-            let mut keep: Vec<u32> = Vec::new();
-            let mut best_front = 0usize;
-            let nb4 = |k: usize| -> [usize; 4] {
-                let (x, y) = (k % GW, k / GW);
-                [y * GW + (x + GW - 1) % GW, y * GW + (x + 1) % GW, k - GW, k + GW]
-            };
-            // where our front with this enemy runs: the piece holding most of it is the one cut off for us
-            let mut fseeds: Vec<usize> = seeds.clone();
-            for q in self.g.fronts[fi].line.iter() {
-                let k0 = self.cell_at(q[0], q[1]);
-                let (ci, cj) = ((k0 % GW) as i64, (k0 / GW) as i64);
-                for dj in -1i64..=1 {
-                    for di in -1i64..=1 {
-                        let j = cj + dj;
-                        if j >= 1 && j < GH as i64 - 1 {
-                            fseeds.push(j as usize * GW + (ci + di).rem_euclid(GW as i64) as usize);
-                        }
-                    }
-                }
-            }
-            let fset: HashSet<usize> = fseeds.iter().copied().filter(|&k| !bar.contains(&k) && en(k)).collect();
-            for &s0 in &fseeds {
-                if seen.contains(&(s0 as u32)) || bar.contains(&s0) || !en(s0) {
-                    continue;
-                }
-                let mut comp: Vec<u32> = vec![s0 as u32];
-                let mut st = vec![s0];
-                seen.insert(s0 as u32);
-                let (mut touch, mut big) = (false, false);
-                while let Some(k) = st.pop() {
-                    for n in nb4(k) {
-                        if n < GW || n >= GW * (GH - 1) {
-                            continue;
-                        }
-                        if bar.contains(&n) {
-                            touch = true;
-                            continue;
-                        }
-                        if seen.contains(&(n as u32)) || !en(n) {
-                            continue;
-                        }
-                        seen.insert(n as u32);
-                        comp.push(n as u32);
-                        st.push(n);
-                    }
-                    if comp.len() > lim {
-                        big = true;
-                        break;
-                    }
-                }
-                if big {
-                    // the arrow does not cut the country (or the walk was cut short): no piece at all
-                    keep.clear();
-                    break;
-                }
-                if !touch || lim == 0 {
-                    continue;
-                }
-                let nf = comp.iter().filter(|&&k| fset.contains(&(k as usize))).count();
-                if nf > best_front {
-                    best_front = nf;
-                    keep = comp;
-                }
-            }
-            if keep.len() > all.len() {
-                set = keep.iter().copied().collect();
-                all = keep;
-                cut = true;
-            }
-        }
         all.sort();
         let c = pl_len(&p, 0.0);
         let mut cache: HashMap<usize, f32> = HashMap::new();
-        // lanes: along the arrow; for a cut-off piece along our front line (each division pushes its own sector
-        // of the front forward into the piece), measured on the line from one end of the front to the other
-        let fl = self.g.fronts[fi].line.clone();
-        let chord = if cut && fl.len() >= 2 {
-            let (a0, mut b0) = (fl[0], fl[fl.len() - 1]);
-            while b0[0] - a0[0] > MW / 2.0 {
-                b0[0] -= MW;
-            }
-            while b0[0] - a0[0] < -MW / 2.0 {
-                b0[0] += MW;
-            }
-            let (dx, dy) = (b0[0] - a0[0], b0[1] - a0[1]);
-            let l2 = dx * dx + dy * dy;
-            if l2 > 1.0 { Some((a0, dx, dy, l2)) } else { None }
-        } else {
-            None
-        };
-        let mut t: Vec<f32> = all
+        let t: Vec<f32> = all
             .iter()
             .map(|&k| {
                 let k = k as usize;
-                let (x, y) = (((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy);
-                if let Some(ch) = &chord {
-                    return chord_proj(ch, x, y);
-                }
                 let bk = ((k / GW) / 3) * 2048 + (k % GW) / 3;
-                *cache.entry(bk).or_insert_with(|| pl_proj(&p, &c, x, y))
+                *cache.entry(bk).or_insert_with(|| pl_proj(&p, &c, ((k % GW) as f32 + 0.5) / sx, ((k / GW) as f32 + 0.5) / sy))
             })
             .collect();
-        // a cut-off piece: lanes of equal size (by rank along the front), the land beyond the front's ends shared
-        // out too instead of all of it piling into the two outer lanes
-        if chord.is_some() && !t.is_empty() {
-            let mut sorted = t.clone();
-            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let m = sorted.len();
-            let rank = |v: f32| -> f32 {
-                let i = sorted.partition_point(|&x| x < v);
-                i as f32 / m as f32
-            };
-            t = t.iter().map(|&v| rank(v)).collect();
-        }
         let ix: HashMap<u32, u32> = all.iter().enumerate().map(|(i, &k)| (k, i as u32)).collect();
         let id = self.g.fronts[fi].id;
-        self.parea.insert(id, Area { cells: all, t, set, ix, nd: 0, tot: vec![], tot_n: 0, lv_h: 0, left: 0, fr: vec![], in_l: vec![], gen: 0, lf: vec![], rem: vec![], fl: vec![], seq: 0, ov: 0, chord });
+        self.parea.insert(id, Area { cells: all, t, set, ix, nd: 0, tot: vec![], tot_n: 0, lv_h: 0, left: 0, fr: vec![], in_l: vec![], gen: 0, lf: vec![], rem: vec![], fl: vec![], seq: 0, ov: 0 });
     }
 
     pub fn plan_bubble(&mut self, di: usize) {
@@ -1565,8 +1436,7 @@ impl Sim {
         let plan = self.g.fronts[fi].plan.clone().unwrap_or_default();
         if a.nd != n {
             let pc = pl_len(&plan, 0.0);
-            // a cut-off piece: divisions in the order of their place along our front (as its lanes are)
-            let mut o: Vec<(usize, f32)> = ds.iter().map(|&d| (d, match &a.chord { Some(ch) => chord_proj(ch, self.g.divs[d].x, self.g.divs[d].y), None => pl_proj(&plan, &pc, self.g.divs[d].x, self.g.divs[d].y) })).collect();
+            let mut o: Vec<(usize, f32)> = ds.iter().map(|&d| (d, pl_proj(&plan, &pc, self.g.divs[d].x, self.g.divs[d].y))).collect();
             o.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
             for (i, (d, _)) in o.iter().enumerate() {
                 self.g.divs[*d].ln = Some(i);
