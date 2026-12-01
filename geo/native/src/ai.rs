@@ -36,9 +36,9 @@ const WAR_RATIO_PLAYER: f64 = 2.0;
 // no new war between two nations for this many days after a peace
 const TRUCE_DAYS: i64 = 720;
 // most divisions a computer nation fields
-const MAX_DIVS: usize = 140;
+const MAX_DIVS: usize = 400;
 // most new divisions per army pass (every 6 hours) — no endless spam
-const DIVS_PER_PASS: usize = 5;
+const DIVS_PER_PASS: usize = 12;
 
 #[derive(Default)]
 pub struct AiState {
@@ -985,15 +985,34 @@ impl Sim {
         // a nation that was attacked builds up harder (it must hold and then hit back); the aggressor keeps a
         // steady edge over what it faces
         let defending = sect.iter().any(|s| s.1 && !self.aggressor(o, s.0));
-        let edge = if defending { 1.5 } else { 1.3 };
-        let need = ((total / 1.1 + 2.0) as usize).max((en as f32 * edge) as usize + 2);
+        let edge = if defending { 2.0 } else { 1.8 };
+        let live_war = sect.iter().any(|s| s.1);
         let have = self.g.divs.iter().filter(|d| d.o == o).count();
-        let pool = (self.g.nat[o as usize].army / 10000.0 * 0.85).max(0.0) as usize;
+        // a nation at war mobilises: up to 2% of its people under arms (a big country fields hundreds of
+        // divisions, a small one a handful), paid from the treasury
+        if live_war {
+            let cap_men = self.pop_of(o) * 0.02;
+            let under = have as f64 * 10000.0 + self.g.nat[o as usize].army;
+            let c = self.income(o) * 0.002 + 10.0;
+            if self.g.nat[o as usize].army < 150000.0 && under < cap_men && self.g.nat[o as usize].money + self.income(o) * 0.15 > c {
+                let add = (self.g.nat[o as usize].army * 0.15).max(60000.0).min(cap_men - under);
+                let n = &mut self.g.nat[o as usize];
+                n.army += add;
+                n.money -= c;
+            }
+        }
+        let pool = (self.g.nat[o as usize].army / 10000.0).max(0.0) as usize;
+        // enough to man every border thickly and well more than the enemy brings; at war, most of what the
+        // reserve of men allows
+        let mut need = ((total / 0.7 + 4.0) as usize).max((en as f32 * edge) as usize + 4);
+        if live_war {
+            need = need.max(have + pool * 7 / 10);
+        }
         let target = need.min(have + pool).min(MAX_DIVS);
         let mut made = 0;
         // a nation at war mobilises on credit (its treasury may go into the red; debt costs stability later)
-        let credit = if sect.iter().any(|s| s.1) { self.income(o) * 0.06 } else { 0.0 };
-        let per_pass = if defending { DIVS_PER_PASS + 2 } else { DIVS_PER_PASS };
+        let credit = if sect.iter().any(|s| s.1) { self.income(o) * 0.15 } else { 0.0 };
+        let per_pass = if defending { DIVS_PER_PASS + 4 } else { DIVS_PER_PASS };
         while have + made < target && made < per_pass {
             let c = self.div_cost_of(o);
             let n = &self.g.nat[o as usize];
@@ -1531,7 +1550,7 @@ impl Sim {
         let (gms, ges, gorg) = self.war_balance(o, t);
         let gr = gms / ges.max(1.0);
         let held = self.held_frac(o);
-        let attack = if agg { !(held < 0.85 && gr < 1.0) } else { gr >= 1.8 && held > 0.97 };
+        let attack = if agg { !(held < 0.8 && gr < 0.9) } else { gr >= 1.4 && held > 0.95 };
         let mut used: HashSet<usize> = HashSet::new();
         // a bulge of the enemy into our land is cut off at its neck (more readily on the defence)
         if held < 0.995 && self.rand() < if attack { 0.3 } else { 0.6 } {
@@ -1539,7 +1558,7 @@ impl Sim {
                 used.insert(fi);
             }
         }
-        if attack && (gr < 0.8 || gorg < 0.5) && held > 0.9 {
+        if attack && (gr < 0.6 || gorg < 0.35) && held > 0.9 {
             // operational pause: hold the line and bring up divisions before the next push
             return;
         }
@@ -1550,7 +1569,7 @@ impl Sim {
                 continue;
             }
             let (ms, mn) = self.front_str(fi);
-            if mn < 3 {
+            if mn < 2 {
                 continue;
             }
             let l = self.g.fronts[fi].line.clone();
@@ -1570,7 +1589,7 @@ impl Sim {
             let eorg = if seen.is_empty() { 1.0 } else { eorg / seen.len() as f32 };
             sup.push((fi, ratio, seen.len(), eorg));
         }
-        let need = 1.6 - 0.45 * a;
+        let need = 1.25 - 0.4 * a;
         // pincers: two neighbouring sectors both strong enough close in behind the enemy where they meet
         for w in 0..sup.len() {
             for v in w + 1..sup.len() {
@@ -1620,7 +1639,7 @@ impl Sim {
                 // empty stretch to break into
                 ratio >= need + 0.6 || (eorg < 0.45 && ratio >= 1.0) || (en == 0 && ratio > 0.0)
             };
-            let pr = if attack { 0.35 + 0.5 * a } else { 0.5 };
+            let pr = if attack { 0.65 + 0.35 * a } else { 0.6 };
             if !go || self.rand() as f32 > pr {
                 continue;
             }
@@ -1630,8 +1649,8 @@ impl Sim {
         }
         // the main blow: stronger overall but with no sector strong enough on its own, the aggressor still
         // strikes on its best sector (the offensive draws more divisions in as it goes)
-        if attack && used.is_empty() && gr >= 1.2 && self.rand() < 0.5 {
-            if let Some(&(fi, _, _, _)) = sup.iter().filter(|x| x.1 >= 0.8).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()) {
+        if attack && used.is_empty() && gr >= 1.0 && self.rand() < 0.8 {
+            if let Some(&(fi, _, _, _)) = sup.iter().filter(|x| x.1 >= 0.6).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()) {
                 self.thrust(o, t, fi);
             }
         }
@@ -1725,7 +1744,7 @@ impl Sim {
             if !f.exec {
                 if self.ai.ops.remove(&id).is_some() {
                     // the offensive reached its goal: the troops rest a few days
-                    self.ai.cool.insert(id, h + 24 * 3);
+                    self.ai.cool.insert(id, h + 24);
                 }
                 continue;
             }
@@ -1747,7 +1766,7 @@ impl Sim {
                 self.cancel_plan(fi);
                 self.ai.st[2] += 1;
                 self.ai.ops.remove(&id);
-                self.ai.cool.insert(id, h + 24 * if bled || broken { 6 } else { 2 });
+                self.ai.cool.insert(id, h + 24 * if bled || broken { 3 } else { 1 });
             }
         }
     }

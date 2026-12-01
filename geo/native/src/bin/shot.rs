@@ -523,6 +523,13 @@ fn main() {
                 let idx: Vec<usize> = (0..app.s.g.divs.len()).filter(|&i| app.s.g.divs[i].o == x).collect();
                 app.s.remove_divs(idx);
             }
+            "divcount" => {
+                for iso in &p[1..] {
+                    let x = app.w.nations.iter().position(|n| n.iso == *iso).unwrap() as u16;
+                    let ops = app.s.g.fronts.iter().filter(|f| f.o == x && f.exec).count();
+                    eprintln!("divcount {}: money {:.0} inc/day {:.0} divcost {:.0} | {} divs, army reserve {:.0}k, fronts attacking {}, held {:.1}%", iso, app.s.g.nat[x as usize].money, app.s.income(x), app.s.div_cost_of(x), app.s.g.divs.iter().filter(|d| d.o == x).count(), app.s.g.nat[x as usize].army / 1000.0, ops, app.s.held_frac(x) * 100.0);
+                }
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();

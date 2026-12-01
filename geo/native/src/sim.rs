@@ -672,7 +672,9 @@ impl Sim {
         self.div_cost_of(self.g.player)
     }
     pub fn div_cost_of(&self, o: u16) -> f64 {
-        self.income(o) * 0.004 + 8.0
+        let c = self.income(o) * 0.004 + 8.0;
+        // computer nations run a war economy: a division costs them a third (so a big country fields hundreds)
+        if o == self.g.player { c } else { c * 0.3 }
     }
 
     // occupy a sliver province: its few cells become an occupation zone and the whole polygon is drawn as
