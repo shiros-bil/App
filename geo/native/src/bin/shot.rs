@@ -438,6 +438,25 @@ fn main() {
                 app.pc_set_rect(0.0, 0.0, sw as f32 * 0.7, sh as f32);
                 eprintln!("{}", app.s.pc_state_json());
             }
+            // gozone: the player's nearest division is sent into land annexed by treaty (a zone inside a foreign province)
+            "gozone" => {
+                let me = app.s.g.player;
+                let zi = app.s.g.zones.iter().position(|z| z.k == 'a' && z.o == me && z.c > 0 && app.s.g.owner[z.r as usize] != me).expect("no annexed part");
+                let k = (0..app.s.ctl.len()).find(|&k| app.s.ctl[k] as usize == zi + 1).unwrap();
+                let gw = geopolit::world::GW;
+                let (tx, ty) = (((k % gw) as f32 + 0.5) * 2000.0 / gw as f32, ((k / gw) as f32 + 0.5) * 1000.0 / 2048.0);
+                let r = app.s.g.zones[zi].r;
+                let di = (0..app.s.g.divs.len()).filter(|&i| app.s.g.divs[i].o == me).min_by(|&a, &b| {
+                    let (da, db) = (&app.s.g.divs[a], &app.s.g.divs[b]);
+                    ((da.x - tx).powi(2) + (da.y - ty).powi(2)).partial_cmp(&((db.x - tx).powi(2) + (db.y - ty).powi(2))).unwrap()
+                }).unwrap();
+                app.s.ao = me;
+                let ok = app.s.order_div(di, tx, ty, r, false);
+                eprintln!("gozone reg {} owner {} -> order {} path {} toasts {:?}", r, app.s.g.owner[r as usize], ok, app.s.g.divs[di].path.len(), app.s.toasts);
+                for _ in 0..600 { app.hour_tick(); }
+                let d = &app.s.g.divs[di];
+                eprintln!("after: at {:.2},{:.2} target {:.2},{:.2} path left {} toasts {:?}", d.x, d.y, tx, ty, d.path.len(), app.s.toasts);
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();

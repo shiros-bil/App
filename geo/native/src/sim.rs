@@ -628,7 +628,20 @@ impl Sim {
         }
         self.g.ai_war.iter().any(|w| (w[0] == a && w[1] == b) || (w[0] == b && w[1] == a))
     }
+    // a province a division may enter: by its owner (war, ally, puppet), or one where part of the land is ours
+    // (a part annexed by a treaty stays inside the old owner's province, and we march over our own land)
     pub fn can_enter(&self, r: u32) -> bool {
+        self.can_enter_owner(r) || self.holds_part(self.ao, r)
+    }
+    pub fn holds_part(&self, me: u16, r: u32) -> bool {
+        self.g.zones.iter().any(|z| z.r == r && z.o == me && z.c > 0 && (z.k == 'a' || z.k == 'o'))
+    }
+    // a map cell a division may step on: our own land always, otherwise by the province's owner
+    pub fn can_enter_k(&self, k: usize) -> bool {
+        let r = self.w.reg[k];
+        r != 0 && (self.ctrl_of(k) == self.ao || self.can_enter_owner(r as u32 - 1))
+    }
+    pub fn can_enter_owner(&self, r: u32) -> bool {
         let o = self.g.owner[r as usize];
         let me = self.ao;
         if o == me || self.at_war(me, o) {

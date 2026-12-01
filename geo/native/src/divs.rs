@@ -135,7 +135,7 @@ impl Sim {
         let r = r as usize;
         if a.ce_st[r] != a.ce_gen {
             a.ce_st[r] = a.ce_gen;
-            a.ce_c[r] = self.can_enter(r as u32) as u8;
+            a.ce_c[r] = self.can_enter_owner(r as u32) as u8;
         }
         a.ce_c[r] == 1
     }
@@ -156,6 +156,10 @@ impl Sim {
         // demilitarised buffer zones: no troops
         if self.is_buf(k) {
             return false;
+        }
+        // our own land (also a part of a province annexed by treaty, the province itself still the old owner's)
+        if self.ctrl_of(k) == self.ao {
+            return true;
         }
         self.ce_ok(a, r as u32 - 1)
     }
@@ -657,7 +661,10 @@ impl Sim {
         while tx - dx < -MW / 2.0 {
             tx += MW;
         }
-        if !self.can_enter(tr) {
+        // the target cell itself: our land in a province that is still the old owner's is fine, the rest of it not
+        let tk = self.cell_at(tx, ty);
+        let ok = if self.w.reg[tk] != 0 { self.can_enter_k(tk) } else { self.can_enter(tr) };
+        if !ok {
             if !quiet {
                 let s = format!("Нельзя: нет войны ({})", self.nm(self.g.owner[tr as usize]));
                 self.toast(s);
@@ -861,7 +868,7 @@ impl Sim {
             while left > 0.0 && !self.g.divs[di].path.is_empty() {
                 let q = self.g.divs[di].path[0];
                 let dr = self.g.divs[di].r;
-                if q[2] >= 0.0 && q[2] as u32 != dr && !self.can_enter(q[2] as u32) {
+                if q[2] >= 0.0 && q[2] as u32 != dr && !self.can_enter_k(self.cell_at(q[0], q[1])) && !self.can_enter_owner(q[2] as u32) {
                     self.g.divs[di].path.clear();
                     if me == self.g.player {
                         let s = format!("{}: граница закрыта", self.g.divs[di].n);
@@ -964,7 +971,7 @@ impl Sim {
                 }
                 if nr >= 0 && nr as u32 != self.g.divs[di].r {
                     let nr = nr as u32;
-                    if !self.can_enter(nr) {
+                    if !self.can_enter_k(self.cell_at(nx, ny)) && !self.can_enter_owner(nr) {
                         // never a step onto land of a nation we may not enter, even to cut a corner on the way to
                         // somewhere we may go: the division stays on this side and is routed again
                         let (id, cv, hold) = {
