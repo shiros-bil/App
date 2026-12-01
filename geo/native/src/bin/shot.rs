@@ -760,7 +760,7 @@ fn main() {
                 eprintln!("route ok {} points {} samples {} in lakes {} | water cells {}", ok, path.len(), n, inl, zero);
             }
             "atk" => {
-                for (fi, f) in app.s.g.fronts.iter().enumerate() { if f.o == app.s.g.player { eprintln!("facing {} minh {} mn divs {}", app.s.enemy_facing(fi), app.s.min_holders(fi), app.s.g.divs.iter().filter(|d| d.o == f.t.unwrap_or(0)).count()); } if f.o == app.s.g.player || f.t == Some(app.s.g.player) { eprintln!("front o {} t {:?} divs {} atk {} exec {}", f.o, f.t, f.divs.len(), f.atk.len(), f.exec); } }
+                for f in &app.s.g.fronts { if f.o == app.s.g.player || f.t == Some(app.s.g.player) { eprintln!("front o {} t {:?} divs {} atk {} exec {}", f.o, f.t, f.divs.len(), f.atk.len(), f.exec); } }
                 let c: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d != 0).count()).sum();
                 let g: usize = app.s.cover.values().map(|v| v.iter().filter(|s| s.d == 0).count()).sum();
                 eprintln!("cover slots filled {} empty {}", c, g);
