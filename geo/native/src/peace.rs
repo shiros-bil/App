@@ -486,7 +486,7 @@ impl Sim {
                     a += 1;
                     // keep walking the whole component (so none of it is mistaken for a small hole later);
                     // it just can't be filled
-                    if q.len() > 80 {
+                    if q.len() > crate::ai::SPECK_MAX {
                         ok = false;
                     }
                     for o in [-1i64, 1, -(GW as i64), GW as i64] {
@@ -692,7 +692,9 @@ impl Sim {
         if !extra.is_empty() {
             s = format!("{}; {}", s, extra.join(", "));
         }
-        s.push('.');
+        if !s.ends_with('.') {
+            s.push('.');
+        }
         self.add_log(s.clone());
         self.toast(s);
         self.recalc();

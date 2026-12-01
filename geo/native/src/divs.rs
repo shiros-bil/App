@@ -157,9 +157,14 @@ impl Sim {
         if self.is_buf(k) {
             return false;
         }
-        // our own land (also a part of a province annexed by treaty, the province itself still the old owner's)
-        if self.ctrl_of(k) == self.ao {
+        // by who holds the cell: our own land always (also a part of a province annexed by treaty), someone
+        // else's piece inside a province (annexed from us after a peace, occupied) by that holder
+        let c = self.ctrl_of(k);
+        if c == self.ao {
             return true;
+        }
+        if c != self.g.owner[r as usize - 1] {
+            return self.can_enter_nat(c);
         }
         self.ce_ok(a, r as u32 - 1)
     }
@@ -666,7 +671,8 @@ impl Sim {
         let ok = if self.w.reg[tk] != 0 { self.can_enter_k(tk) } else { self.can_enter(tr) };
         if !ok {
             if !quiet {
-                let s = format!("Нельзя: нет войны ({})", self.nm(self.g.owner[tr as usize]));
+                let holder = if self.w.reg[tk] != 0 { self.ctrl_of(tk) } else { self.g.owner[tr as usize] };
+                let s = format!("Нельзя: нет войны ({})", self.nm(holder));
                 self.toast(s);
             }
             return false;
@@ -868,7 +874,7 @@ impl Sim {
             while left > 0.0 && !self.g.divs[di].path.is_empty() {
                 let q = self.g.divs[di].path[0];
                 let dr = self.g.divs[di].r;
-                if q[2] >= 0.0 && q[2] as u32 != dr && !self.can_enter_k(self.cell_at(q[0], q[1])) && !self.can_enter_owner(q[2] as u32) {
+                if q[2] >= 0.0 && q[2] as u32 != dr && !self.can_enter_k(self.cell_at(q[0], q[1])) && (self.w.reg[self.cell_at(q[0], q[1])] != 0 || !self.can_enter_owner(q[2] as u32)) {
                     self.g.divs[di].path.clear();
                     if me == self.g.player {
                         let s = format!("{}: граница закрыта", self.g.divs[di].n);
@@ -953,6 +959,23 @@ impl Sim {
                         }
                     }
                 }
+                // every step, not only at a province border: land held by a nation we may not enter (a piece of
+                // our own province annexed by it after a peace) stops the march (a division already standing on
+                // such land may still walk off it)
+                {
+                    let (k0, k1) = (self.cell_at(sx, sy), self.cell_at(nx, ny));
+                    if self.w.reg[k1] != 0 && !self.can_enter_k(k1) && (self.w.reg[k0] == 0 || self.can_enter_k(k0)) {
+                        let d = &mut self.g.divs[di];
+                        d.x = sx;
+                        d.y = sy;
+                        d.path.clear();
+                        if me == self.g.player {
+                            let s = format!("{}: граница закрыта", self.g.divs[di].n);
+                            self.toast(s);
+                        }
+                        break;
+                    }
+                }
                 // a demilitarised buffer zone stops any march (also routes found over the region graph)
                 if self.is_buf(self.cell_at(nx, ny)) {
                     let d = &mut self.g.divs[di];
@@ -971,7 +994,8 @@ impl Sim {
                 }
                 if nr >= 0 && nr as u32 != self.g.divs[di].r {
                     let nr = nr as u32;
-                    if !self.can_enter_k(self.cell_at(nx, ny)) && !self.can_enter_owner(nr) {
+                    let nk = self.cell_at(nx, ny);
+                    if if self.w.reg[nk] != 0 { !self.can_enter_k(nk) } else { !self.can_enter_owner(nr) } {
                         // never a step onto land of a nation we may not enter, even to cut a corner on the way to
                         // somewhere we may go: the division stays on this side and is routed again
                         let (id, cv, hold) = {

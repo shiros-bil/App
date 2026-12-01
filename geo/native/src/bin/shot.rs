@@ -487,6 +487,37 @@ fn main() {
                 }
                 eprintln!("revwatch: max held {} came back {} war {:?}", maxh, back, app.s.g.war);
             }
+            // held <land iso> <by iso>: cells of the land's original provinces that `by` controls
+            "heldby" => {
+                let a = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let b = app.w.nations.iter().position(|n| n.iso == p[2]).unwrap() as u16;
+                let mut c = 0;
+                for k in 0..app.s.ctl.len() {
+                    let rg = app.w.reg[k];
+                    if rg != 0 && app.w.regions[rg as usize - 1].nat == a && app.s.ctrl_of(k) == b { c += 1; }
+                }
+                eprintln!("heldby {} {}: {} cells", p[1], p[2], c);
+            }
+            // goann <iso>: the player's nearest division is sent into a piece of the player's province annexed by <iso>
+            "goann" => {
+                let x = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let me = app.s.g.player;
+                let zi = match app.s.g.zones.iter().position(|z| z.k == 'a' && z.o == x && z.c > 0 && app.s.g.owner[z.r as usize] == me) { Some(z) => z, None => { eprintln!("goann: no annexed piece"); continue; } };
+                let k = (0..app.s.ctl.len()).find(|&k| app.s.ctl[k] as usize == zi + 1).unwrap();
+                let gw = geopolit::world::GW;
+                let (tx, ty) = (((k % gw) as f32 + 0.5) * 2000.0 / gw as f32, ((k / gw) as f32 + 0.5) * 1000.0 / 2048.0);
+                let r = app.s.g.zones[zi].r;
+                let di = (0..app.s.g.divs.len()).filter(|&i| app.s.g.divs[i].o == me).min_by(|&a, &b| {
+                    let (da, db) = (&app.s.g.divs[a], &app.s.g.divs[b]);
+                    ((da.x - tx).powi(2) + (da.y - ty).powi(2)).partial_cmp(&((db.x - tx).powi(2) + (db.y - ty).powi(2))).unwrap()
+                }).unwrap();
+                app.s.ao = me;
+                app.s.toasts.clear();
+                let before = app.s.g.zones[zi].c;
+                let ok = app.s.order_div(di, tx, ty, r, false);
+                for _ in 0..300 { app.hour_tick(); }
+                eprintln!("goann: order {} toasts {:?} zone cells {} -> {}", ok, app.s.toasts, before, app.s.g.zones[zi].c);
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();

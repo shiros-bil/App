@@ -77,6 +77,9 @@ pub struct AiState {
     pub res: HashMap<u16, Vec<u32>>,
 }
 
+// the largest piece of unoccupied land a treaty still hands over (closed in by the winner): leftovers only
+pub const SPECK_MAX: usize = 12;
+
 // a treaty worked out before it is signed (see peace_plan)
 #[derive(Clone, Default)]
 pub struct PeacePlan {
@@ -1983,9 +1986,10 @@ impl Sim {
         for (&r, cells) in &per {
             let rc = self.w.rc[r as usize].max(1) as f64;
             let sh = if self.g.socc.get(&r) == Some(&w) { 1.0 } else { cells.len() as f64 / rc };
-            if sh >= 0.5 {
+            // only what is held: a whole province only when all of it is occupied, otherwise exactly the occupied part
+            if sh >= 1.0 {
                 whole.insert(r);
-            } else if sh >= 0.12 && rc >= 20.0 {
+            } else if !cells.is_empty() {
                 part.insert(r);
             }
         }
@@ -2009,7 +2013,9 @@ impl Sim {
         part.retain(|r| keep.contains(r) && !whole.contains(r));
         // a crushed small nation is swallowed whole
         let remain: Vec<u32> = self.terr(l).iter().copied().filter(|r| !whole.contains(r)).collect();
-        let annex_all = total && l != p && (remain.len() <= 2 || self.income(l) < self.income(w) * 0.05) && self.rand() < 0.25 + 0.4 * self.aggr(w);
+        // (no more swallowing a crushed nation whole: the winner keeps only the land its troops hold)
+        let _ = p;
+        let annex_all = false;
         if annex_all {
             whole.extend(remain.iter().copied());
             part.clear();
@@ -2213,7 +2219,9 @@ impl Sim {
         if !extra.is_empty() {
             s = format!("{}; {}", s, extra.join(", "));
         }
-        s.push('.');
+        if !s.ends_with('.') {
+            s.push('.');
+        }
         if l == p && total {
             s = format!("Капитуляция! {}", s);
         }
@@ -2355,7 +2363,8 @@ impl Sim {
     // groups of l's provinces (many are municipalities with hardly any map cells) enclosed only by w's
     // provinces (and the sea): they pass to w
     fn absorb_small_regions(&mut self, w: u16, l: u16, l_cells: u64) {
-        let lim = (l_cells / 15).clamp(40, 800);
+        let _ = l_cells;
+        let lim = SPECK_MAX as u64;
         let regs: Vec<u32> = self.terr(l).clone();
         let mut seen: HashSet<u32> = HashSet::new();
         let mut moved = false;
@@ -2408,7 +2417,9 @@ impl Sim {
         if x1 < x0 || y1 < y0 || (x1 - x0 + 1) * (y1 - y0 + 1) > 4_000_000 {
             return;
         }
-        let lim = ((l_cells / 15) as usize).clamp(40, 800);
+        // only tiny leftovers (a few cells the occupation missed), not real land nobody took
+        let _ = l_cells;
+        let lim = SPECK_MAX;
         let mut seen: HashSet<usize> = HashSet::new();
         let mut take: Vec<Vec<usize>> = Vec::new();
         for j in y0..=y1 {
@@ -2536,10 +2547,9 @@ impl Sim {
                         }
                     }
                     let li = j * bw + i;
+                    // only trimmed (ragged teeth off), never grown: nothing that was not occupied is annexed
                     if m[li] == 1 && land > 0 && inn * 8 < land * 3 {
                         nm[li] = 0;
-                    } else if m[li] == 0 && land > 0 && inn * 8 >= land * 5 {
-                        nm[li] = 1;
                     }
                 }
             }
@@ -2564,8 +2574,8 @@ impl Sim {
         }
         if any {
             self.fill_holes(r, zid);
-            // nearly all of it ends up annexed: the whole province changes hands
-            if self.g.zones[zid as usize - 1].c as f64 >= self.w.rc[r as usize] as f64 * 0.9 {
+            // all of it ends up annexed: the whole province changes hands
+            if self.g.zones[zid as usize - 1].c >= self.w.rc[r as usize] {
                 self.g.owner[r as usize] = w;
                 self.occ_clear_region(r);
             }

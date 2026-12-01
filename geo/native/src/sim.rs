@@ -637,12 +637,14 @@ impl Sim {
         self.g.zones.iter().any(|z| z.r == r && z.o == me && z.c > 0 && (z.k == 'a' || z.k == 'o'))
     }
     // a map cell a division may step on: our own land always, otherwise by the province's owner
+    // by who holds the cell: a piece of our province annexed by another nation after a peace is theirs, not ours
     pub fn can_enter_k(&self, k: usize) -> bool {
-        let r = self.w.reg[k];
-        r != 0 && (self.ctrl_of(k) == self.ao || self.can_enter_owner(r as u32 - 1))
+        self.w.reg[k] != 0 && self.can_enter_nat(self.ctrl_of(k))
     }
     pub fn can_enter_owner(&self, r: u32) -> bool {
-        let o = self.g.owner[r as usize];
+        self.can_enter_nat(self.g.owner[r as usize])
+    }
+    pub fn can_enter_nat(&self, o: u16) -> bool {
         let me = self.ao;
         if o == me || self.at_war(me, o) {
             return true;
@@ -1261,11 +1263,13 @@ impl Sim {
                 if c == me {
                     continue;
                 }
-                if own == me {
-                    self.set_cell(i, 0);
+                // only land of a nation we are at war with changes hands (also our own province back from an
+                // enemy): a part annexed by someone at peace with us stays theirs
+                if !self.at_war(me, c) {
                     continue;
                 }
-                if !self.at_war(me, c) {
+                if own == me {
+                    self.set_cell(i, 0);
                     continue;
                 }
                 let z = self.occ_zone(r, me);
@@ -1345,7 +1349,7 @@ impl Sim {
             return false;
         }
         let c = self.ctrl_of(i);
-        c != me && (self.g.owner[rg as usize - 1] == me || self.at_war(me, c))
+        c != me && self.at_war(me, c)
     }
     fn mine(&self, me: u16, i: usize) -> bool {
         self.w.reg[i] != 0 && self.ctrl_of(i) == me
@@ -1567,9 +1571,12 @@ impl Sim {
                 if c == a.me {
                     continue;
                 }
+                if !self.at_war(a.me, c) {
+                    continue;
+                }
                 if self.g.owner[r as usize] == a.me {
                     self.set_cell(k, 0);
-                } else if self.at_war(a.me, c) {
+                } else {
                     let z = self.occ_zone(r, a.me);
                     self.set_cell(k, z);
                 }
