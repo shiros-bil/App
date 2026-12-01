@@ -251,6 +251,8 @@ pub struct Sim {
     pub zk: HashMap<(u32, u16), u16>,
     pub ctl_ver: u64,
     pub own_ver: u64,
+    // bumped only when provinces change owner (recalc): offensive areas rebuild on it, not on every map change
+    pub owner_ver: u64,
     // cells whose controller changed, in order (offensive areas update from it); clog_base counts entries dropped
     pub clog: Vec<u32>,
     pub clog_base: u64,
@@ -329,6 +331,7 @@ impl Sim {
             zk: HashMap::new(),
             ctl_ver: 1,
             own_ver: 1,
+            owner_ver: 1,
             clog: Vec::new(),
             clog_base: 0,
             econ_ver: 0,
@@ -570,6 +573,7 @@ impl Sim {
         self.zone_econ();
         self.lbl_dirty = true;
         self.own_ver += 1;
+        self.owner_ver += 1;
     }
     pub fn terr(&self, o: u16) -> &Vec<u32> {
         &self.ter[o as usize]

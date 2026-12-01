@@ -153,7 +153,7 @@ impl Sim {
             self.hmv = true;
         }
         // marches to front posts still waiting for a route (normally worked off between frames already)
-        self.route_queue(6.0, clock);
+        self.route_queue(4.0, clock);
         let t1b = clock();
         pf("бои:маршруты", t1b - t1);
         if !self.g.divs.is_empty() {

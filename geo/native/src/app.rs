@@ -1587,6 +1587,9 @@ impl App {
             let mut own = vec![0u32; TW * r.th * 4];
             let started = self.started;
             let me = self.s.g.player;
+            // colours and war flags once per nation (not per province)
+            let ncol: Vec<[u8; 3]> = self.w.nations.iter().enumerate().map(|(o, nd)| nat_color(o, &nd.iso, &nd.e)).collect();
+            let nwar: Vec<bool> = (0..self.w.nations.len()).map(|o| started && self.s.g.war.contains(&(o as u16))).collect();
             for i in 0..n {
                 let mut o = if started { self.s.g.owner[i] } else { self.w.regions[i].nat };
                 // occupied sliver: drawn in the occupier's colour, hatched (alpha flag 200)
@@ -1594,8 +1597,7 @@ impl App {
                 if let Some(oc) = socc {
                     o = oc;
                 }
-                let nd = &self.w.nations[o as usize];
-                let c = nat_color(o as usize, &nd.iso, &nd.e);
+                let c = ncol[o as usize];
                 let a = match pcx {
                     Some(x) => {
                         if o == me || o == x {
@@ -1619,12 +1621,12 @@ impl App {
                 };
                 col[4 * i..4 * i + 4].copy_from_slice(&[c[0], c[1], c[2], a]);
                 own[4 * i] = o as u32;
-                own[4 * i + 1] = if started && self.s.g.war.contains(&o) { 1 } else { 0 };
+                own[4 * i + 1] = nwar[o as usize] as u32;
                 own[4 * i + 2] = if started { self.s.g.rg.get(&(i as u32)).copied().unwrap_or(0) } else { 0 };
             }
             unsafe { r.upload_regions(&col, &own) };
         }
-        if self.zt.dirty.is_some() || self.zt.full {
+        if !self.zt.dirty.is_empty() || self.zt.full {
             let zh = (self.s.g.zones.len() + 1 + TW - 1) / TW;
             let zh = zh.max(1);
             let mut inf = vec![0u32; TW * zh * 4];
@@ -1637,9 +1639,9 @@ impl App {
                 inf[q + 2] = z.o as u32;
                 inf[q + 3] = z.g | if z.k == 'o' || z.k == 'b' { 0x80000000 } else { 0 };
             }
-            unsafe { r.upload_zones(&self.zt.zid, &self.zt.ff, self.zt.dirty, self.zt.full, &inf, zh) };
+            unsafe { r.upload_zones(&self.zt.zid, &self.zt.ff, &self.zt.dirty, self.zt.full, &inf, zh) };
             r.zon = self.s.g.zones.iter().any(|z| z.c > 0);
-            self.zt.dirty = None;
+            self.zt.dirty.clear();
             self.zt.full = false;
         }
         if self.anx_seen != self.zt.anx_ver {

@@ -434,7 +434,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.bind_texture(glow::TEXTURE_2D, Some(self.own_t));
         gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, TW as i32, self.th as i32, glow::RGBA_INTEGER, glow::UNSIGNED_INT, glow::PixelUnpackData::Slice(u32s(own)));
     }
-    pub unsafe fn upload_zones(&mut self, zid: &[u16], ff: &[u8], dirty: Option<[usize; 4]>, full: bool, inf: &[u32], zh: usize) {
+    pub unsafe fn upload_zones(&mut self, zid: &[u16], ff: &[u8], dirty: &[[usize; 4]], full: bool, inf: &[u32], zh: usize) {
         self.bump();
         let gl = &self.gl;
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
@@ -444,7 +444,8 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             gl.bind_texture(glow::TEXTURE_2D, Some(self.zf_t));
             gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, GW as i32, GH as i32, 0, glow::RED, glow::UNSIGNED_BYTE, Some(ff));
             self.z_alloc = true;
-        } else if let Some([x0, y0, x1, y1]) = dirty {
+        } else {
+            for &[x0, y0, x1, y1] in dirty {
             let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
             let mut za = vec![0u16; w * h];
             let mut fa = vec![0u8; w * h];
@@ -457,6 +458,7 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, x0 as i32, y0 as i32, w as i32, h as i32, glow::RED_INTEGER, glow::UNSIGNED_SHORT, glow::PixelUnpackData::Slice(u16s(&za)));
             gl.bind_texture(glow::TEXTURE_2D, Some(self.zf_t));
             gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, x0 as i32, y0 as i32, w as i32, h as i32, glow::RED, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(&fa));
+            }
         }
         gl.bind_texture(glow::TEXTURE_2D, Some(self.zin_t));
         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32UI as i32, TW as i32, zh as i32, 0, glow::RGBA_INTEGER, glow::UNSIGNED_INT, Some(u32s(inf)));

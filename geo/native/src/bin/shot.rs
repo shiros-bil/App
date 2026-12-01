@@ -198,6 +198,16 @@ fn main() {
                     app.s.new_div(r as u32, Some(x + (i % 3) as f32 * 0.3), Some(y + (i / 3) as f32 * 0.3), true);
                 }
             }
+            // testdivsnear <iso> <n>: n x 10 divisions of the player in its provinces nearest to that nation
+            "testdivsnear" => {
+                let me = app.s.g.player;
+                let t = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let nn: usize = p[2].parse().unwrap();
+                let tr = app.s.terr(t).clone();
+                let mut rs: Vec<(f32, u32)> = app.s.terr(me).iter().map(|&r| { let a = app.w.lp(r as usize); let d = tr.iter().map(|&q| { let b = app.w.lp(q as usize); (a[0]-b[0]).hypot(a[1]-b[1]) }).fold(f32::MAX, f32::min); (d, r) }).collect();
+                rs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                for i in 0..nn { app.s.test_divs(rs[i % rs.len().min(12)].1, 0); }
+            }
             "testdivs" => {
                 let me = app.s.g.player;
                 let rs = app.s.terr(me).clone();
@@ -256,6 +266,7 @@ fn main() {
                 let _ = cx;
                 app.s.make_plan(pl);
                 app.s.exec_plans();
+                for f in app.s.g.fronts.iter() { if f.o == app.s.g.player && f.exec { eprintln!("plan area cells {}", app.s.parea.get(&f.id).map(|a| a.cells.len()).unwrap_or(0)); } }
             }
             "bench" => {
                 // simulation benchmark: divisions on 5 fronts, offensive plans, 300 hourly ticks
@@ -588,6 +599,19 @@ fn main() {
                 v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
                 eprintln!("rt: {} divs, {:.1} ms/frame (worst {:.0}), game hours {} in {} frames", app.s.g.divs.len(), el / nn as f64, worst, app.s.g.hour - h0, nn);
                 for (k, ms) in v.iter().take(20) { eprintln!("  {:<24} {:8.3} ms/frame", k, ms / nn as f64); }
+            }
+            // bigplan <iso>: a wide arrow across the whole enemy (west to east through its middle) for every front
+            "bigplan" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap() as u16;
+                let rs = app.s.terr(i).clone();
+                let (mut x0, mut x1, mut y0, mut y1) = (1e9f32, -1e9f32, 1e9f32, -1e9f32);
+                for &r in &rs { let lp = app.w.lp(r as usize); x0 = x0.min(lp[0]); x1 = x1.max(lp[0]); y0 = y0.min(lp[1]); y1 = y1.max(lp[1]); }
+                let mut pl = vec![];
+                let mut t = 0.0f32;
+                while t <= 1.0 { pl.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * (0.5 + 0.3 * (t * 3.0).sin())]); t += 0.05; }
+                app.s.make_plan(pl);
+                app.s.exec_plans();
+
             }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {

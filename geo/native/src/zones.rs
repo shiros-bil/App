@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 pub struct ZoneTex {
     pub zid: Vec<u16>,
     pub ff: Vec<u8>,
-    pub dirty: Option<[usize; 4]>,
+    // changed rectangles still to be sent to the GPU: separate pieces of the map stay separate (a change in
+    // China and one in Africa are two small uploads, not one box over half the world)
+    pub dirty: Vec<[usize; 4]>,
     pub full: bool,
     pub cut: HashMap<u16, (u32, Vec<f32>)>,
     pub cutq: Vec<u32>,
@@ -17,9 +19,30 @@ pub struct ZoneTex {
     pub anx_ver: u64,
 }
 
+impl ZoneTex {
+    pub fn add_dirty(&mut self, b: [usize; 4]) {
+        let mut b = b;
+        // merge with every rectangle it touches or nearly touches (until nothing more merges)
+        loop {
+            let near = |a: &[usize; 4]| a[0] <= b[2] + 48 && b[0] <= a[2] + 48 && a[1] <= b[3] + 48 && b[1] <= a[3] + 48;
+            match self.dirty.iter().position(near) {
+                Some(i) => {
+                    let a = self.dirty.swap_remove(i);
+                    b = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+                }
+                None => break,
+            }
+        }
+        self.dirty.push(b);
+        if self.dirty.len() > 32 {
+            let u = self.dirty.iter().fold([GW, GH, 0, 0], |u, a| [u[0].min(a[0]), u[1].min(a[1]), u[2].max(a[2]), u[3].max(a[3])]);
+            self.dirty = vec![u];
+        }
+    }
+}
 impl Default for ZoneTex {
     fn default() -> Self {
-        ZoneTex { zid: vec![0; GW * GH], ff: vec![0; GW * GH], dirty: None, full: true, cut: HashMap::new(), cutq: Vec::new(), cut_ver: 1, anx_segs: vec![], anx_t: -1e9, anx_ver: 0 }
+        ZoneTex { zid: vec![0; GW * GH], ff: vec![0; GW * GH], dirty: Vec::new(), full: true, cut: HashMap::new(), cutq: Vec::new(), cut_ver: 1, anx_segs: vec![], anx_t: -1e9, anx_ver: 0 }
     }
 }
 
@@ -250,7 +273,6 @@ impl Sim {
             v
         };
         let t0 = clock();
-        let mut b = zt.dirty.unwrap_or([GW, GH, 0, 0]);
         for (r, sb) in regs {
             if !full && budget_ms > 0.0 && clock() - t0 > budget_ms {
                 if let Some(sb) = sb {
@@ -259,10 +281,9 @@ impl Sim {
                 continue;
             }
             let bb = self.zone_region(zt, r, sb);
-            b = [b[0].min(bb[0]), b[1].min(bb[1]), b[2].max(bb[2]), b[3].max(bb[3])];
-        }
-        if b[2] >= b[0] {
-            zt.dirty = Some(b);
+            if bb[2] >= bb[0] && bb[3] >= bb[1] {
+                zt.add_dirty(bb);
+            }
         }
         if full {
             self.cut_flush(zt, 0.0, clock);

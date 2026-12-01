@@ -458,9 +458,9 @@ impl Sim {
     pub fn front_geom(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
         let key = (self.ao, t);
         if let Some(c) = self.geo_cache.borrow().get(&key) {
-            // the player's fronts always follow the map exactly; computer nations may use a line up to two
-            // hours old (six) while the map keeps changing (same rules, far fewer rebuilds)
-            if c.1 == self.own_ver && (c.0 == self.ctl_ver || (self.ao != self.g.player && self.g.hour - c.3 < 6)) {
+            // the player's fronts follow the map within the game hour; computer nations may use a line up to six
+            // hours old while the map keeps changing (same rules, far fewer rebuilds)
+            if c.1 == self.owner_ver && (c.0 == self.ctl_ver || self.g.hour == c.3 || (self.ao != self.g.player && self.g.hour - c.3 < 6)) {
                 return c.2.clone();
             }
         }
@@ -469,7 +469,7 @@ impl Sim {
         if cache.len() > 256 {
             cache.clear();
         }
-        cache.insert(key, (self.ctl_ver, self.own_ver, g.clone(), self.g.hour));
+        cache.insert(key, (self.ctl_ver, self.owner_ver, g.clone(), self.g.hour));
         g
     }
     fn front_geom_raw(&self, t: u16) -> Option<(Vec<[f32; 2]>, Vec<f32>)> {
@@ -1411,6 +1411,9 @@ impl Sim {
     }
 
     pub fn plan_tick(&mut self, fi: usize) {
+        // routes are laid within a time budget per pass; divisions left over get theirs in the next hours
+        let t_route = std::time::Instant::now();
+        let mut routed = 0;
         let me = self.ao;
         let ds = self.atk_divs(&self.g.fronts[fi]);
         let id = self.g.fronts[fi].id;
@@ -1452,7 +1455,7 @@ impl Sim {
         // cells that changed hands since the last pass, with a full pass once a day (or when the log ran over,
         // or provinces changed owner) — not a walk over the whole area every hour
         let seq_now = self.clog_base + self.clog.len() as u64;
-        let full = a.lf.len() != a.cells.len() || a.rem.len() != n || a.seq < self.clog_base || self.g.hour - a.lv_h >= CFG.plan_full_ticks || a.ov != self.own_ver;
+        let full = a.lf.len() != a.cells.len() || a.rem.len() != n || a.seq < self.clog_base || self.g.hour - a.lv_h >= CFG.plan_full_ticks || a.ov != self.owner_ver;
         if full {
             let nc = a.cells.len();
             a.lf = vec![0; nc];
@@ -1473,7 +1476,7 @@ impl Sim {
                 }
             }
             a.lv_h = self.g.hour;
-            a.ov = self.own_ver;
+            a.ov = self.owner_ver;
         } else {
             let from = (a.seq - self.clog_base) as usize;
             for q in from..self.clog.len() {
@@ -1540,6 +1543,17 @@ impl Sim {
                     if self.ctrl_of(t as usize) != me {
                         continue;
                     }
+                    // its target was taken meanwhile, but it is still far away: it keeps marching toward the
+                    // front and picks a new target on the way in (not a new long route every time a cell falls)
+                    let (tx, ty) = (((t as usize % GW) as f32 + 0.5) * MW / GW as f32, ((t as usize / GW) as f32 + 0.5) * MH / GH as f32);
+                    let dv = &self.g.divs[di];
+                    let mut ex = (dv.x - tx).abs();
+                    if ex > MW / 2.0 {
+                        ex = MW - ex;
+                    }
+                    if ex.hypot(dv.y - ty) > 8.0 {
+                        continue;
+                    }
                 }
             }
             if self.g.divs[di].path.is_empty() {
@@ -1572,6 +1586,9 @@ impl Sim {
                         self.g.divs[di].tk = None;
                     }
                 }
+            }
+            if routed >= 3 && t_route.elapsed().as_secs_f64() > 0.012 {
+                continue;
             }
             let mut lane = own;
             if rem[own] == 0 {
@@ -1672,6 +1689,7 @@ impl Sim {
             // explore far is given up early (the second search goes over any passable land)
             self.route_own = true;
             self.astar_cap = 25_000;
+            routed += 1;
             let mut okr = self.order_div(di, tx, ty, rr, true);
             self.astar_cap = 400_000;
             self.route_own = false;
@@ -2512,7 +2530,10 @@ impl Sim {
                     }
                 }
             }
-            if let (Some(bt), Some(bm)) = (self.nat_box(t), self.nat_box(me)) {
+            // the walk over the whole overlap of both countries (for specks off any front) once a day only: for
+            // big neighbours it covers half a continent; the front-line seeds above are checked every time
+            let boxes = if me == self.g.player && self.g.hour % 24 != 0 { None } else { self.nat_box(t).zip(self.nat_box(me)) };
+            if let Some((bt, bm)) = boxes {
                 let (x0, y0) = (bt[0].max(bm[0]).max(1), bt[1].max(bm[1]).max(1));
                 let (x1, y1) = (bt[2].min(bm[2]).min(GW - 2), bt[3].min(bm[3]).min(GH - 2));
                 if x1 >= x0 && y1 >= y0 && (x1 - x0 + 1) * (y1 - y0 + 1) <= 3_000_000 {
@@ -2734,7 +2755,6 @@ impl Sim {
         for k in drop {
             self.set_cell(k, 0);
         }
-        self.own_ver += 1;
     }
     // an offensive in trouble (worn out or bled) gets two more divisions, the nearest holders of the front
     fn reinforce_attack(&mut self, fi: usize) {
