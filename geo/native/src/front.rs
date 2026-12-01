@@ -189,10 +189,8 @@ impl Sim {
         self.g.fronts[fi].fol.clear();
         let ds = self.plan_divs(&self.g.fronts[fi]);
         let id = self.g.fronts[fi].id;
-        // nobody of the enemy in front of us: there is no line to hold, every division of the front attacks; the
-        // same for a cut-off piece: the whole front moves forward into it
-        let whole = self.parea.get(&id).map(|a| a.chord.is_some()).unwrap_or(false);
-        if whole || (self.g.fronts[fi].t.is_some() && self.enemy_facing(fi) == 0) {
+        // nobody of the enemy in front of us: there is no line to hold, every division of the front attacks
+        if self.g.fronts[fi].t.is_some() && self.enemy_facing(fi) == 0 {
             return ds.iter().map(|&d| self.g.divs[d].id).collect();
         }
         let a = match self.parea.get(&id) {
@@ -1294,10 +1292,7 @@ impl Sim {
         let mut cut = false;
         // (the player's arrows only: the computer plans its own operations)
         if me == self.g.player {
-            let tt = self.g.fronts[fi].t;
-            let tot_enemy: u64 = tt.map(|t| self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum()).unwrap_or(0);
-            // only the land of this front's enemy (a war with its neighbours must not join them into one piece)
-            let en_t = |k: usize| -> bool { self.w.reg[k] != 0 && Some(self.ctrl_of(k)) == tt };
+            let tot_enemy: u64 = self.g.fronts[fi].t.map(|t| self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum()).unwrap_or(0);
             let lim = ((tot_enemy as f64 * 0.92) as usize).min(1_500_000);
             let mut seen: HashSet<u32> = HashSet::new();
             let mut keep: Vec<u32> = Vec::new();
@@ -1320,9 +1315,9 @@ impl Sim {
                     }
                 }
             }
-            let fset: HashSet<usize> = fseeds.iter().copied().filter(|&k| !bar.contains(&k) && en_t(k)).collect();
+            let fset: HashSet<usize> = fseeds.iter().copied().filter(|&k| !bar.contains(&k) && en(k)).collect();
             for &s0 in &fseeds {
-                if seen.contains(&(s0 as u32)) || bar.contains(&s0) || !en_t(s0) {
+                if seen.contains(&(s0 as u32)) || bar.contains(&s0) || !en(s0) {
                     continue;
                 }
                 let mut comp: Vec<u32> = vec![s0 as u32];
@@ -1338,7 +1333,7 @@ impl Sim {
                             touch = true;
                             continue;
                         }
-                        if seen.contains(&(n as u32)) || !en_t(n) {
+                        if seen.contains(&(n as u32)) || !en(n) {
                             continue;
                         }
                         seen.insert(n as u32);
@@ -1402,12 +1397,17 @@ impl Sim {
                 *cache.entry(bk).or_insert_with(|| pl_proj(&p, &c, x, y))
             })
             .collect();
-        // a cut-off piece: lanes follow our front (each division pushes straight ahead of where it stands); the
-        // land beyond the front's two ends goes to the outer lanes, and divisions whose lane is done move over
-        if chord.is_some() {
-            for v in t.iter_mut() {
-                *v = v.clamp(0.0, 1.0);
-            }
+        // a cut-off piece: lanes of equal size (by rank along the front), the land beyond the front's ends shared
+        // out too instead of all of it piling into the two outer lanes
+        if chord.is_some() && !t.is_empty() {
+            let mut sorted = t.clone();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let m = sorted.len();
+            let rank = |v: f32| -> f32 {
+                let i = sorted.partition_point(|&x| x < v);
+                i as f32 / m as f32
+            };
+            t = t.iter().map(|&v| rank(v)).collect();
         }
         let ix: HashMap<u32, u32> = all.iter().enumerate().map(|(i, &k)| (k, i as u32)).collect();
         let id = self.g.fronts[fi].id;
