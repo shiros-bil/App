@@ -562,6 +562,33 @@ fn main() {
                 geopolit::front::RQ_STAT.with(|st| { let st = st.borrow(); if st.0 > 0 { eprintln!("  RQ routes {} own-fail {} ms {:.0} ({:.2} ms each), queue left {}", st.0, st.1, st.2, st.2 / st.0 as f64, app.s.rq.len()); } });
                 for (k, ms) in v.iter().take(25) { eprintln!("  {:<28} {:8.3} ms/hour", k, ms / nn as f64); }
             }
+            // rt <frames> <speed>: real game loop (16 ms frames) at that speed; CPU per frame by system
+            "rt" => {
+                use glow::HasContext;
+                let nn: usize = p[1].parse().unwrap();
+                app.cmd("speed", p[2].parse().unwrap(), 0, "");
+                app.paused = false;
+                for _ in 0..5 { now += 16.0; app.frame(now); }
+                unsafe { app.r.as_ref().unwrap().gl.finish() };
+                app.pf_acc.clear();
+                app.pf_ticks = 0;
+                app.pf_t0 = 1e15;
+                let h0 = app.s.g.hour;
+                let t = std::time::Instant::now();
+                let mut worst = 0f64;
+                for _ in 0..nn {
+                    let tf = std::time::Instant::now();
+                    now += 16.0;
+                    app.frame(now);
+                    unsafe { app.r.as_ref().unwrap().gl.finish() };
+                    worst = worst.max(tf.elapsed().as_secs_f64() * 1e3);
+                }
+                let el = t.elapsed().as_secs_f64() * 1e3;
+                let mut v: Vec<(&str, f64)> = app.pf_acc.iter().map(|(k, v)| (*k, *v)).collect();
+                v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                eprintln!("rt: {} divs, {:.1} ms/frame (worst {:.0}), game hours {} in {} frames", app.s.g.divs.len(), el / nn as f64, worst, app.s.g.hour - h0, nn);
+                for (k, ms) in v.iter().take(20) { eprintln!("  {:<24} {:8.3} ms/frame", k, ms / nn as f64); }
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();

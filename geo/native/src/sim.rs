@@ -251,6 +251,9 @@ pub struct Sim {
     pub zk: HashMap<(u32, u16), u16>,
     pub ctl_ver: u64,
     pub own_ver: u64,
+    // cells whose controller changed, in order (offensive areas update from it); clog_base counts entries dropped
+    pub clog: Vec<u32>,
+    pub clog_base: u64,
     pub econ_ver: u64,
     pub chr: HashMap<u32, [usize; 4]>,
     pub dbl: Vec<([f32; 4], u16)>,
@@ -326,6 +329,8 @@ impl Sim {
             zk: HashMap::new(),
             ctl_ver: 1,
             own_ver: 1,
+            clog: Vec::new(),
+            clog_base: 0,
             econ_ver: 0,
             chr: HashMap::new(),
             dbl: Vec::new(),
@@ -1125,6 +1130,11 @@ impl Sim {
         }
         self.ctl[i] = z;
         self.ctl_ver += 1;
+        if self.clog.len() >= 400_000 {
+            self.clog_base += self.clog.len() as u64;
+            self.clog.clear();
+        }
+        self.clog.push(i as u32);
         if z != 0 && *DBG_NOWAR.get_or_init(|| std::env::var("DBG_NOWAR").is_ok()) {
             let zz = &self.g.zones[z as usize - 1];
             let own = self.g.owner[zz.r as usize];

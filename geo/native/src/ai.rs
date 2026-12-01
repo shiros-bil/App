@@ -157,7 +157,8 @@ impl Sim {
         let t1b = clock();
         pf("бои:маршруты", t1b - t1);
         if !self.g.divs.is_empty() {
-            if self.g.hour % 4 == 1 {
+            // pockets are checked every 6 hours (a global walk over the land around every division)
+            if self.g.hour % 6 == 1 {
                 self.encircle_tick();
             }
             let t1c = clock();
@@ -1561,7 +1562,15 @@ impl Sim {
             // operational pause: hold the line and bring up divisions before the next push
             return;
         }
-        // superiority of each sector against the enemy divisions in front of it (and how worn they are)
+        // superiority of each sector against the enemy divisions in front of it (and how worn they are); the
+        // enemy divisions are binned on a 6-unit grid once, not scanned whole for every point of every line
+        let egx = (MW / 6.0).ceil() as i32;
+        let mut egrid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (i, d) in self.g.divs.iter().enumerate() {
+            if d.o != o && self.at_war(o, d.o) {
+                egrid.entry(((d.x.rem_euclid(MW) / 6.0) as i32, (d.y / 6.0) as i32)).or_default().push(i);
+            }
+        }
         let mut sup: Vec<(usize, f32, usize, f32)> = Vec::new();
         for &fi in &fr {
             if !ready(self, fi) {
@@ -1576,11 +1585,19 @@ impl Sim {
             let mut eorg = 0.0;
             let mut seen: HashSet<u32> = HashSet::new();
             for q in l.iter().step_by(4) {
-                for d in &self.g.divs {
-                    if d.o != o && self.at_war(o, d.o) && !seen.contains(&d.id) && wrap_d(d.x, d.y, q[0], q[1]) < 6.0 {
-                        seen.insert(d.id);
-                        es += d.str_ * (0.35 + 0.65 * d.org) * self.g.nat[d.o as usize].tech as f32;
-                        eorg += d.org;
+                let (ci, cj) = ((q[0].rem_euclid(MW) / 6.0) as i32, (q[1] / 6.0) as i32);
+                for dj in -1..=1 {
+                    for di in -1..=1 {
+                        if let Some(v) = egrid.get(&((ci + di).rem_euclid(egx), cj + dj)) {
+                            for &e in v {
+                                let d = &self.g.divs[e];
+                                if !seen.contains(&d.id) && wrap_d(d.x, d.y, q[0], q[1]) < 6.0 {
+                                    seen.insert(d.id);
+                                    es += d.str_ * (0.35 + 0.65 * d.org) * self.g.nat[d.o as usize].tech as f32;
+                                    eorg += d.org;
+                                }
+                            }
+                        }
                     }
                 }
             }

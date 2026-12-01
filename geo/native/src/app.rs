@@ -1671,9 +1671,13 @@ impl App {
             self.lbl_t = now;
             self.s.lbl_dirty = false;
             let owners: Vec<u16> = if self.started { self.s.g.owner.clone() } else { self.w.regions.iter().map(|r| r.nat).collect() };
+            let tl = clock();
             self.lbl.compute(&self.s, &self.at, &owners);
+            self.pf("подписи", clock() - tl);
         }
+        let tu = clock();
         self.upload();
+        self.pf("загрузка", clock() - tu);
         let t0 = clock();
         let post = self.post_begin();
         if self.globe_on {

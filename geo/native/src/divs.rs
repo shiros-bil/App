@@ -30,8 +30,16 @@ pub struct AStar {
     ce_c: Vec<u8>,
     ce_st: Vec<u32>,
     ce_gen: u32,
-    crowd: Vec<u16>,
-    crowd_k: Vec<u32>,
+    // road load from each nation's routes, rebuilt at most once a game hour per nation (not per route)
+    crowd_c: std::collections::HashMap<u16, Crowd>,
+    crowd_cur: Option<u16>,
+}
+
+#[derive(Default)]
+struct Crowd {
+    h: i64,
+    v: Vec<u16>,
+    ks: Vec<u32>,
 }
 
 impl Sim {
@@ -50,8 +58,12 @@ impl Sim {
     fn cell_cost(&self, a: &AStar, k: usize) -> f32 {
         let c = self.road_c(k);
         let mut v = 1.0 / ROAD_MULT[c as usize];
-        if c > 0 && !a.crowd.is_empty() {
-            v += CROWD_COST * a.crowd[k].min(6) as f32;
+        if c > 0 {
+            if let Some(o) = a.crowd_cur {
+                if let Some(cr) = a.crowd_c.get(&o) {
+                    v += CROWD_COST * cr.v[k].min(6) as f32;
+                }
+            }
         }
         v
     }
@@ -74,36 +86,53 @@ impl Sim {
         c * l / n as f32
     }
     // other divisions' routes load the road cells they use (see CROWD_COST)
-    fn crowd_fill(&self, a: &mut AStar, skip: usize) {
-        if self.w.road.is_empty() {
+    // the road load of nation o's routes (cached for the game hour)
+    fn crowd_ready(&self, a: &mut AStar, o: u16) {
+        let h = self.g.hour;
+        let cr = a.crowd_c.entry(o).or_default();
+        if cr.v.len() == CGW * CGH && cr.h == h {
             return;
         }
-        if a.crowd.len() != CGW * CGH {
-            a.crowd = vec![0; CGW * CGH];
+        if cr.v.len() != CGW * CGH {
+            cr.v = vec![0; CGW * CGH];
+            cr.ks.clear();
         }
-        let own = self.g.divs.get(skip).map(|d| d.o).unwrap_or(self.ao);
-        for (j, d) in self.g.divs.iter().enumerate() {
-            if j == skip || d.o != own {
+        for &k in &cr.ks {
+            cr.v[k as usize] = 0;
+        }
+        cr.ks.clear();
+        cr.h = h;
+        for d in self.g.divs.iter() {
+            if d.o != o {
                 continue;
             }
             let mut last = usize::MAX;
             for q in &d.path {
                 let k = Sim::coarse_k(q[0], q[1]);
                 if k != last && self.road_c(k) > 0 {
-                    if a.crowd[k] == 0 {
-                        a.crowd_k.push(k as u32);
+                    if cr.v[k] == 0 {
+                        cr.ks.push(k as u32);
                     }
-                    a.crowd[k] = a.crowd[k].saturating_add(1);
+                    cr.v[k] = cr.v[k].saturating_add(1);
                 }
                 last = k;
             }
         }
     }
-    fn crowd_clear(a: &mut AStar) {
-        for &k in &a.crowd_k {
-            a.crowd[k as usize] = 0;
+    // the road cells of one division's own route (taken out of the load while it is routed)
+    fn own_road_cells(&self, di: usize) -> Vec<usize> {
+        let mut v = Vec::new();
+        let mut last = usize::MAX;
+        if let Some(d) = self.g.divs.get(di) {
+            for q in &d.path {
+                let k = Sim::coarse_k(q[0], q[1]);
+                if k != last && self.road_c(k) > 0 {
+                    v.push(k);
+                }
+                last = k;
+            }
         }
-        a.crowd_k.clear();
+        v
     }
     pub fn reg_spd(&self, r: u32) -> f32 {
         let a = self.w.rkm[r as usize].max(1.0) / 1000.0;
@@ -267,9 +296,31 @@ impl Sim {
     // route for division `di`: roads of other divisions' routes count as busier
     pub fn grid_route_div(&mut self, di: usize, sx: f32, sy: f32, tx: f32, ty: f32) -> Option<Vec<[f32; 2]>> {
         let mut a = std::mem::take(&mut self.astar);
-        self.crowd_fill(&mut a, di);
+        // a short free hop needs no road search (and no road load)
+        self.prep_ce(&mut a);
+        let short = ((tx - sx) * CGW as f32 / MW).hypot((ty - sy) * CGH as f32 / MH) < 1.5;
+        if (self.w.road.is_empty() || short) && self.los_ok(&mut a, sx, sy, tx, ty) {
+            self.astar = a;
+            return Some(vec![[tx, ty]]);
+        }
+        let o = self.g.divs.get(di).map(|d| d.o).unwrap_or(self.ao);
+        let own = if self.w.road.is_empty() { Vec::new() } else { self.own_road_cells(di) };
+        if !self.w.road.is_empty() {
+            self.crowd_ready(&mut a, o);
+            if let Some(cr) = a.crowd_c.get_mut(&o) {
+                for &k in &own {
+                    cr.v[k] = cr.v[k].saturating_sub(1);
+                }
+            }
+            a.crowd_cur = Some(o);
+        }
         let r = self.grid_route_in(&mut a, sx, sy, tx, ty);
-        Sim::crowd_clear(&mut a);
+        a.crowd_cur = None;
+        if let Some(cr) = a.crowd_c.get_mut(&o) {
+            for &k in &own {
+                cr.v[k] = cr.v[k].saturating_add(1);
+            }
+        }
         self.astar = a;
         r
     }

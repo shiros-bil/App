@@ -35,12 +35,18 @@ pub struct Area {
     pub nd: usize,
     pub tot: Vec<i32>,
     pub tot_n: usize,
-    pub lv: Option<Vec<u32>>,
+    // time of the last full pass over the area (once a day, the rest from the change log)
     pub lv_h: i64,
     pub left: usize,
     pub fr: Vec<u8>,
     pub in_l: Vec<u32>,
     pub gen: u32,
+    // still to be taken (per cell), how many per lane, frontier candidates, change-log position, owners version
+    pub lf: Vec<u8>,
+    pub rem: Vec<i32>,
+    pub fl: Vec<u32>,
+    pub seq: u64,
+    pub ov: u64,
 }
 
 #[derive(Clone)]
@@ -453,8 +459,8 @@ impl Sim {
         let key = (self.ao, t);
         if let Some(c) = self.geo_cache.borrow().get(&key) {
             // the player's fronts always follow the map exactly; computer nations may use a line up to two
-            // hours old while the map keeps changing (same rules, far fewer rebuilds)
-            if c.1 == self.own_ver && (c.0 == self.ctl_ver || (self.ao != self.g.player && self.g.hour - c.3 < 2)) {
+            // hours old (six) while the map keeps changing (same rules, far fewer rebuilds)
+            if c.1 == self.own_ver && (c.0 == self.ctl_ver || (self.ao != self.g.player && self.g.hour - c.3 < 6)) {
                 return c.2.clone();
             }
         }
@@ -1276,7 +1282,7 @@ impl Sim {
             .collect();
         let ix: HashMap<u32, u32> = all.iter().enumerate().map(|(i, &k)| (k, i as u32)).collect();
         let id = self.g.fronts[fi].id;
-        self.parea.insert(id, Area { cells: all, t, set, ix, nd: 0, tot: vec![], tot_n: 0, lv: None, lv_h: 0, left: 0, fr: vec![], in_l: vec![], gen: 0 });
+        self.parea.insert(id, Area { cells: all, t, set, ix, nd: 0, tot: vec![], tot_n: 0, lv_h: 0, left: 0, fr: vec![], in_l: vec![], gen: 0, lf: vec![], rem: vec![], fl: vec![], seq: 0, ov: 0 });
     }
 
     pub fn plan_bubble(&mut self, di: usize) {
@@ -1440,30 +1446,70 @@ impl Sim {
                 a.tot[lane_of(a.t[i], n)] += 1;
             }
             a.tot_n = n;
-            a.lv = None;
+            a.rem.clear();
         }
-        let mut rem = vec![0i32; n];
-        let mut left: Vec<u32> = Vec::new();
-        let use_src = a.lv.is_some() && self.g.hour - a.lv_h < CFG.plan_full_ticks;
-        if use_src {
-            for &i in a.lv.as_ref().unwrap() {
-                if self.ctrl_of(a.cells[i as usize] as usize) != me {
-                    left.push(i);
-                    rem[lane_of(a.t[i as usize], n)] += 1;
-                }
-            }
-        } else {
-            for i in 0..a.cells.len() {
-                if self.ctrl_of(a.cells[i] as usize) != me {
-                    left.push(i as u32);
-                    rem[lane_of(a.t[i], n)] += 1;
+        // what is still to be taken (per cell and per lane) and the frontier among it: kept up to date from the
+        // cells that changed hands since the last pass, with a full pass once a day (or when the log ran over,
+        // or provinces changed owner) — not a walk over the whole area every hour
+        let seq_now = self.clog_base + self.clog.len() as u64;
+        let full = a.lf.len() != a.cells.len() || a.rem.len() != n || a.seq < self.clog_base || self.g.hour - a.lv_h >= CFG.plan_full_ticks || a.ov != self.own_ver;
+        if full {
+            let nc = a.cells.len();
+            a.lf = vec![0; nc];
+            a.fr = vec![0; nc];
+            a.rem = vec![0; n];
+            a.fl.clear();
+            a.left = 0;
+            for i in 0..nc {
+                let k = a.cells[i] as usize;
+                if self.ctrl_of(k) != me {
+                    a.lf[i] = 1;
+                    a.rem[lane_of(a.t[i], n)] += 1;
+                    a.left += 1;
+                    if self.is_frontier(k) {
+                        a.fr[i] = 1;
+                        a.fl.push(i as u32);
+                    }
                 }
             }
             a.lv_h = self.g.hour;
+            a.ov = self.own_ver;
+        } else {
+            let from = (a.seq - self.clog_base) as usize;
+            for q in from..self.clog.len() {
+                let c = self.clog[q] as i64;
+                for o in [0i64, -1, 1, -(GW as i64), GW as i64] {
+                    let k = c + o;
+                    if k < 0 || k >= (GW * GH) as i64 {
+                        continue;
+                    }
+                    let j = match a.ix.get(&(k as u32)) {
+                        Some(&j) => j as usize,
+                        None => continue,
+                    };
+                    let l = (self.ctrl_of(k as usize) != me) as u8;
+                    if l != a.lf[j] {
+                        let ln = lane_of(a.t[j], n);
+                        if l == 1 {
+                            a.rem[ln] += 1;
+                            a.left += 1;
+                        } else {
+                            a.rem[ln] -= 1;
+                            a.left -= 1;
+                        }
+                        a.lf[j] = l;
+                    }
+                    let f = (l == 1 && self.is_frontier(k as usize)) as u8;
+                    if f == 1 && a.fr[j] == 0 {
+                        a.fl.push(j as u32);
+                    }
+                    a.fr[j] = f;
+                }
+            }
         }
-        a.left = left.len();
-        a.lv = Some(left.clone());
-        if left.is_empty() {
+        a.seq = seq_now;
+        let rem = a.rem.clone();
+        if a.left == 0 {
             self.parea.insert(id, a);
             for &d in &ds {
                 if self.g.divs[d].tk.is_some() {
@@ -1510,10 +1556,10 @@ impl Sim {
                                 for o in [0i64, -1, 1, -(GW as i64), GW as i64] {
                                     let k = (c as i64 + o) as u32;
                                     if let Some(&j) = a.ix.get(&k) {
-                                        if a.in_l[j as usize] != a.gen {
+                                        if a.lf[j as usize] == 0 {
                                             continue;
                                         }
-                                        let f = self.is_frontier(k as usize) as u8;
+                                        let f = (self.ctrl_of(k as usize) != me && self.is_frontier(k as usize)) as u8;
                                         if f == 1 && a.fr[j as usize] == 0 {
                                             ll[lane_of(a.t[j as usize], n)].push(j);
                                             fa.push(j);
@@ -1560,14 +1606,21 @@ impl Sim {
                 ll = vec![Vec::new(); n];
                 fa.clear();
                 a.gen = a.gen.wrapping_add(1);
-                for &i in &left {
-                    let f = self.is_frontier(a.cells[i as usize] as usize) as u8;
-                    a.fr[i as usize] = f;
-                    a.in_l[i as usize] = a.gen;
-                    if f == 1 {
-                        ll[lane_of(a.t[i as usize], n)].push(i);
-                        fa.push(i);
+                let g = a.gen;
+                // the frontier list: stale and repeated entries dropped
+                let (fr, in_l) = (&a.fr, &mut a.in_l);
+                a.fl.retain(|&j| {
+                    let j = j as usize;
+                    if fr[j] == 1 && in_l[j] != g {
+                        in_l[j] = g;
+                        true
+                    } else {
+                        false
                     }
+                });
+                for &i in &a.fl {
+                    ll[lane_of(a.t[i as usize], n)].push(i);
+                    fa.push(i);
                 }
             }
             let (dx, dy) = (self.g.divs[di].x * GW as f32 / MW, self.g.divs[di].y * GH as f32 / MH);
@@ -1615,8 +1668,12 @@ impl Sim {
             let ty = ((bk / GW) as f32 + 0.5) * MH / GH as f32;
             self.g.divs[di].tk = Some(bk as u32);
             let rr = self.w.reg[bk] as u32 - 1;
+            // over our own land first: a target next to our land is found quickly, so a search that has to
+            // explore far is given up early (the second search goes over any passable land)
             self.route_own = true;
+            self.astar_cap = 25_000;
             let mut okr = self.order_div(di, tx, ty, rr, true);
+            self.astar_cap = 400_000;
             self.route_own = false;
             if !okr {
                 okr = self.order_div(di, tx, ty, rr, true);
