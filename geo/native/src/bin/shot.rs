@@ -623,6 +623,27 @@ fn main() {
                 app.s.exec_plans();
                 for f in app.s.g.fronts.iter() { if f.o == app.s.g.player && (f.exec || f.plan.is_some()) { eprintln!("plan exec {} area cells {}", f.exec, app.s.parea.get(&f.id).map(|a| a.cells.len()).unwrap_or(0)); } }
             }
+            // divstat: the player's divisions on executing fronts: attackers / holders, idle, distance to the enemy
+            "divstat" => {
+                let me = app.s.g.player;
+                for f in app.s.g.fronts.iter().filter(|f| f.o == me) {
+                    let atk: std::collections::HashSet<u32> = f.atk.iter().copied().collect();
+                    let (mut na, mut nh, mut idle_a, mut far_a, mut far_h, mut tk_none) = (0, 0, 0, 0, 0, 0);
+                    let mut dsum = 0f32;
+                    for &id in &f.divs {
+                        let i = match app.s.div_index(id) { Some(i) => i, None => continue };
+                        let d = &app.s.g.divs[i];
+                        // distance to the nearest enemy-held cell (map units, coarse search)
+                        let k0 = app.s.cell_at(d.x, d.y);
+                        let gw = geopolit::world::GW as i64;
+                        let mut best = 99f32;
+                        'o: for r in 0..60i64 { for dj in -r..=r { for di in -r..=r { if dj.abs() != r && di.abs() != r { continue; } let k = k0 as i64 + dj * gw + di; if k < 0 || k as usize >= app.s.ctl.len() { continue; } let k = k as usize; if app.w.reg[k] != 0 { let c = app.s.ctrl_of(k); if c != me && app.s.at_war(me, c) { best = r as f32 * 2000.0 / gw as f32; break 'o; } } } } }
+                        dsum += best;
+                        if atk.contains(&id) { na += 1; if d.path.is_empty() { idle_a += 1; } if d.tk.is_none() { tk_none += 1; } if best > 3.0 { far_a += 1; } } else { nh += 1; if best > 3.0 { far_h += 1; } }
+                    }
+                    eprintln!("divstat front exec {} divs {} atk {} (idle {}, no target {}, >3 from enemy {}) hold {} (>3 from enemy {}) avg dist {:.1} area {}", f.exec, f.divs.len(), na, idle_a, tk_none, far_a, nh, far_h, dsum / f.divs.len().max(1) as f32, app.s.parea.get(&f.id).map(|a| a.cells.len()).unwrap_or(0));
+                }
+            }
             // pcdraw x0 y0 x1 y1: one brush stroke on screen (down, a single move, up)
             "pcdraw" => {
                 let v: Vec<f32> = p[1..5].iter().map(|x| x.parse().unwrap()).collect();
