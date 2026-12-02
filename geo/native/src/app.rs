@@ -735,6 +735,8 @@ impl App {
         if self.mode_now() == crate::mapmode::RESOURCES && self.sel >= 0 && self.sel_w.is_none() && self.sel_sea < 0 {
             if let Some(o) = v.as_object_mut() {
                 if o.get("type").and_then(|t| t.as_str()) == Some("region") {
+                    // only the resources: no population, GDP rows or action buttons in this mode
+                    o.retain(|k, _| matches!(k.as_str(), "type" | "title" | "flag" | "tag"));
                     o.insert("res".into(), self.reserves_json(self.sel as usize));
                     o.insert("resreg".into(), json!(self.w.regions[self.sel as usize].name));
                 }
