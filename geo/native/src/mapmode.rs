@@ -17,7 +17,8 @@ pub const N: u8 = 7;
 
 // natural resources: id (in data/resources.json for the mined ones), name, unit, how many base units the
 // file's figures are in, an indicative price per base unit (USD) to weigh them against each other, and whether
-// they count toward the map colour (sand, gravel, stone and clay are almost everywhere: listed, not coloured)
+// they are valuable (sand, gravel, stone and clay are almost everywhere: they weigh little in the map colour
+// and are listed apart)
 pub struct Res {
     pub id: &'static str,
     pub name: &'static str,
@@ -107,6 +108,9 @@ fn terrain_reserves(w: &crate::world::World, out: &mut [[f64; NRES]]) {
 // metals; OECD-NEA/IAEA Red Book 2022: uranium) with the share of each region that holds the fields, basins
 // and mines; a country without shares has them spread over its land by area
 const RES_JSON: &str = include_str!("../data/resources.json");
+// unrecognised states and the country whose land (and reserves) they sit on
+const ON_LAND_OF: &[(&str, &str)] = &[("dnr", "ua"), ("lnr", "ua"), ("abh", "ge"), ("sos", "ge"), ("pmr", "md"), ("art", "az"),
+    ("xk", "rs"), ("eh", "ma"), ("Сомалиленд", "so"), ("Северный Кипр", "cy")];
 const RES_LO: [f32; 3] = [234.0, 222.0, 242.0];
 const RES_MID: [f32; 3] = [176.0, 104.0, 206.0];
 const RES_HI: [f32; 3] = [86.0, 18.0, 118.0];
@@ -135,9 +139,13 @@ pub fn build_reserves(w: &crate::world::World) -> Vec<[f64; NRES]> {
     let n = w.nreg();
     let mut out = vec![[0f64; NRES]; n];
     let data: serde_json::Value = serde_json::from_str(RES_JSON).unwrap_or_default();
-    // the regions of a country: its own and those of the rebels inside it
+    // the regions of a country: its own, those of the rebels inside it and those of the unrecognised states
+    // on its land (the Donbas coal lies largely in the DNR and LNR, Bou Craa phosphate in Western Sahara...)
     let country_of = |r: usize| -> &str {
         let nd = &w.nations[w.regions[r].nat as usize];
+        if let Some(&(_, st)) = ON_LAND_OF.iter().find(|(k, _)| (!nd.iso.is_empty() && nd.iso == *k) || nd.n == *k) {
+            return st;
+        }
         match nd.par {
             Some(p) if (p as usize) < w.nations.len() => &w.nations[p as usize].iso,
             _ => &nd.iso,
@@ -352,13 +360,26 @@ impl App {
                 Some((0..n).map(|r| if un.get(self.region_owner(r) as usize).copied().unwrap_or(false) { UN_IN } else { UN_OUT }).collect())
             }
             RESOURCES => {
+                // shade by the valuable reserves per km²; a region with only sand, stone and the like (any land
+                // has them) gets the palest shade, never "nothing"
                 let rv = self.reserves();
-                let v: Vec<f64> = rv.iter().map(|x| (0..NRES).filter(|&k| RES[k].map).map(|k| x[k] * RES[k].usd).sum()).collect();
+                // per km²: how rich the land is, not how big the region is
+                let v: Vec<f64> = rv
+                    .iter()
+                    .enumerate()
+                    .map(|(r, x)| (0..NRES).filter(|&k| RES[k].map).map(|k| x[k] * RES[k].usd).sum::<f64>() / (self.w.rkm[r] as f64).max(1.0))
+                    .collect();
                 let rk = ranks(&v);
-                Some(rk.iter().map(|t| match t {
-                    Some(t) => ramp(*t, RES_LO, RES_MID, RES_HI),
-                    None => RES_NONE,
-                }).collect())
+                Some(
+                    rk.iter()
+                        .zip(rv.iter())
+                        .map(|(t, x)| match t {
+                            Some(t) => ramp(0.08 + 0.92 * *t, RES_LO, RES_MID, RES_HI),
+                            None if (0..NRES).any(|k| x[k] >= 1.0) => ramp(0.0, RES_LO, RES_MID, RES_HI),
+                            None => RES_NONE,
+                        })
+                        .collect(),
+                )
             }
             DISPUTED => {
                 let nn = &self.w.nations;

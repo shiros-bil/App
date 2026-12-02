@@ -466,9 +466,8 @@ class MainActivity : Activity() {
             4 -> { mmLegend.addView(title); mmLegend.addView(swatch(Color.rgb(74, 140, 222), "Член ООН")); mmLegend.addView(swatch(Color.rgb(150, 154, 162), "Не член ООН")) }
             6 -> {
                 mmLegend.addView(title)
-                mmLegend.addView(ramp(Color.rgb(234, 222, 242), Color.rgb(176, 104, 206), Color.rgb(86, 18, 118), "беднее", "богаче"))
-                mmLegend.addView(swatch(Color.rgb(70, 74, 84), "Ценных запасов нет"))
-                mmLegend.addView(u.text("Песок, гравий, камень и глина есть почти везде — в цвет не входят. Нажмите на регион — список его запасов", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
+                mmLegend.addView(ramp(Color.rgb(234, 222, 242), Color.rgb(176, 104, 206), Color.rgb(86, 18, 118), "только стройматериалы", "богаче на км²"))
+                mmLegend.addView(u.text("Цвет — ценность запасов на км². Нажмите на регион — список его запасов", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
             }
             5 -> {
                 mmLegend.addView(title)
