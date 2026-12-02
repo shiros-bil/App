@@ -75,6 +75,21 @@ fn main() {
             }
         }
         if hr == 150 {
+            // AISIM_PARROW=kp: an arrow from the middle of our front against it toward its biggest region
+            if let Ok(v) = std::env::var("AISIM_PARROW") {
+                let t = s.w.nations.iter().position(|n| n.iso == v).unwrap() as u16;
+                let me = s.g.player;
+                if let Some(f) = s.g.fronts.iter().find(|f| f.o == me && f.t == Some(t)) {
+                    let c = geopolit::front::pl_len(&f.line, 3.0);
+                    let a = geopolit::front::pl_at(&f.line, &c, 0.5);
+                    let r = s.terr(t).iter().copied().max_by_key(|&r| s.w.rc[r as usize]).unwrap();
+                    let b = s.w.lp(r as usize);
+                    let pl: Vec<[f32; 2]> = (0..=10).map(|i| { let u = i as f32 / 10.0; [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u] }).collect();
+                    s.make_plan(pl);
+                    s.exec_plans();
+                    for t in s.toasts.drain(..) { eprintln!("toast: {}", t); }
+                }
+            }
             if let Ok(v) = std::env::var("AISIM_PPLAN") {
                 let t = s.w.nations.iter().position(|n| n.iso == v).unwrap() as u16;
                 let rs = s.terr(t).clone();
@@ -203,6 +218,17 @@ fn main() {
                 }
             }
             eprintln!("DIAG {} divs {} in-front {} no-post {} moving {} far-idle {} at-post {} rq {} fronts {:?}", s.date_str(), ds.len(), ds.iter().filter(|d| infr.contains(&d.id)).count(), nocv, moving, far, arrived, s.rq.len(), s.g.fronts.iter().filter(|f| f.o == me).map(|f| (f.divs.len(), f.line.len(), f.exec)).collect::<Vec<_>>());
+        }
+        if std::env::var("OPDBG").is_ok() && hr % 6 == 0 {
+            let me = s.g.player;
+            for f in s.g.fronts.iter().filter(|f| f.o == me && f.exec) {
+                let c = geopolit::front::pl_len(&f.line, 0.0);
+                let mut pa: Vec<f32> = s.atk_divs(f).iter().map(|&d| geopolit::front::pl_proj(&f.line, &c, s.g.divs[d].x, s.g.divs[d].y)).collect();
+                pa.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let gaps = s.cover.get(&f.id).map(|v| v.iter().filter(|x| x.state >= 2).count()).unwrap_or(0);
+                let tgt: std::collections::HashSet<u32> = s.atk_divs(f).iter().filter_map(|&d| s.g.divs[d].tk).map(|t| t / 4096 / 6 * 4096 + t % 4096 / 6).collect();
+                eprintln!("OP {} h{} atk {} hold {} along {:.2}..{:.2} quartiles {:?} distinct-targets {} gaps {} left {}", s.date_str(), hr % 24, pa.len(), f.divs.len() - pa.len(), pa.first().unwrap_or(&0.0), pa.last().unwrap_or(&0.0), [pa.len() / 4, pa.len() / 2, pa.len() * 3 / 4].iter().map(|&i| (pa.get(i).copied().unwrap_or(0.0) * 100.0).round() / 100.0).collect::<Vec<_>>(), tgt.len(), gaps, s.parea.get(&f.id).map(|a| a.left).unwrap_or(0));
+            }
         }
         if std::env::var("RETDBG").is_ok() && hr % 12 == 0 {
             let me = s.g.player;

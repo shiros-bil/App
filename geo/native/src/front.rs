@@ -402,6 +402,8 @@ impl Sim {
             })
             .collect();
         dist.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        // distance of each to the contact line of the plan area (in map cells)
+        let contact = dist.clone();
         // only the divisions nearest to where the arrow starts attack, as many as the arrow's length calls for
         // (never most of the front: the rest keep holding the line; more come only if the attack stalls)
         let alen = self.g.fronts[fi].plan.as_ref().map(|p| pl_len(p, 0.0).last().copied().unwrap_or(0.0)).unwrap_or(0.0);
@@ -446,11 +448,57 @@ impl Sim {
             }
             dist.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         }
-        // only divisions already on this stretch of the front (within ~25 map units, about 500 km, of where the
-        // arrow starts) attack; the rest of the front never leaves its posts for it
+        // who attacks: the divisions standing along the stretch of our line that touches the plan area (each
+        // then pushes straight ahead from where it stands), picked evenly along it — every other one, not a
+        // block at the start of the arrow — so the holders left between them keep the line closed. Only if
+        // that stretch has too few, the nearest ones from up to ~800 km of where the arrow starts join in
         const ATK_REACH: f32 = 40.0;
-        let near_n = dist.iter().filter(|x| x.0 <= ATK_REACH).count().max(1);
-        let mut out: Vec<u32> = dist.iter().take(need.min(near_n)).map(|x| x.1).collect();
+        const CONTACT: f32 = 8.0;
+        let gpu = GW as f32 / MW;
+        let near_contact: Vec<u32> = contact.iter().filter(|x| x.0 <= CONTACT * gpu).map(|x| x.1).collect();
+        // at least every other division of that stretch attacks (a wide area is attacked on its whole width),
+        // as far as the line can spare them
+        // (the player's offensives: the computer sizes its own operations by the arrow)
+        let need = if me == self.g.player { need.max(near_contact.len() / 2).min(cap).max(1) } else { need };
+        let mut out: Vec<u32> = Vec::new();
+        {
+            let line = self.g.fronts[fi].line.clone();
+            let mut along: Vec<(f32, u32)> = if line.len() >= 2 {
+                let c = pl_len(&line, 0.0);
+                near_contact
+                    .iter()
+                    .filter_map(|&id| {
+                        let dv = &self.g.divs[self.div_index(id)?];
+                        let (x, y) = dv.cv.map(|c| (c[0], c[1])).unwrap_or((dv.x, dv.y));
+                        Some((pl_proj(&line, &c, x, y), id))
+                    })
+                    .collect()
+            } else {
+                near_contact.iter().map(|&id| (0.0, id)).collect()
+            };
+            along.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let m = along.len();
+            if m <= need {
+                out.extend(along.iter().map(|x| x.1));
+            } else {
+                for i in 0..need {
+                    let j = (((i as f32 + 0.5) * m as f32 / need as f32) as usize).min(m - 1);
+                    out.push(along[j].1);
+                }
+                out.dedup();
+            }
+        }
+        if out.len() < need {
+            let near_n = dist.iter().filter(|x| x.0 <= ATK_REACH).count().max(1);
+            for x in dist.iter().take(near_n) {
+                if out.len() >= need {
+                    break;
+                }
+                if !out.contains(&x.1) {
+                    out.push(x.1);
+                }
+            }
+        }
         let line = self.g.fronts[fi].line.clone();
         // two groups on the attack sector: a strike group that breaks through, and a holding group (every
         // third division along the line) that stays on the front and follows the advance, covering the
@@ -1843,6 +1891,8 @@ impl Sim {
         let mut fa: Vec<u32> = Vec::new();
         // whether any attacker still has (or found) enemy land to go for this hour
         let mut busy = false;
+        // spots (6x6 map cells) other attackers are already going for
+        let mut claimed: HashSet<usize> = ds.iter().filter_map(|&d| self.g.divs[d].tk).map(|t| (t as usize / GW) / 6 * 4096 + (t as usize % GW) / 6).collect();
         for &di in &ds {
             let own = self.g.divs[di].ln.unwrap_or(0).min(n - 1);
             let tk = self.g.divs[di].tk;
@@ -1956,6 +2006,9 @@ impl Sim {
                 }
             }
             let (dx, dy) = (self.g.divs[di].x * GW as f32 / MW, self.g.divs[di].y * GH as f32 / MH);
+            if let Some(t) = self.g.divs[di].tk {
+                claimed.remove(&((t as usize / GW) / 6 * 4096 + (t as usize % GW) / 6));
+            }
             let (mut bk, mut bd, mut bi) = (-1i64, f32::MAX, u32::MAX);
             // the advance takes the front line forward as a whole: first only 'solid' frontier cells (with plenty
             // of our land around them), so an attacker never keeps biting the tip of its own thin corridor and
@@ -1963,13 +2016,18 @@ impl Sim {
             // passes: solid cells of its own lane, solid cells of the two neighbouring lanes, any cell of its own
             // lane, then anything left
             let nb_l: Vec<u32> = [lane as i64 - 1, lane as i64 + 1].iter().filter(|&&l| l >= 0 && (l as usize) < n).flat_map(|&l| ll[l as usize].iter().copied()).collect();
-            for pass in 0..4 {
+            // first: a solid stretch of the enemy right in front of the division (within ~6 map units) that no
+            // other attacker is going for — each division pushes ahead from where it stands, side by side,
+            // instead of all of them crowding onto one spot; then the lanes as before
+            for pass in 0..5 {
                 let lst: &[u32] = match pass {
-                    0 | 2 => &ll[lane],
-                    1 => &nb_l,
+                    0 => &fa,
+                    1 | 3 => &ll[lane],
+                    2 => &nb_l,
                     _ => &fa,
                 };
-                let need_solid = pass < 2;
+                let need_solid = pass < 3;
+                let near_only = pass == 0;
                 for &ii in lst.iter() {
                     if a.fr[ii as usize] == 0 {
                         continue;
@@ -1981,6 +2039,9 @@ impl Sim {
                         ex = GW as f32 - ex;
                     }
                     let dd = ex * ex + (y - dy) * (y - dy);
+                    if near_only && (dd > 150.0 || claimed.contains(&((k / GW) / 6 * 4096 + (k % GW) / 6))) {
+                        continue;
+                    }
                     if (dd < bd || (dd == bd && ii < bi)) && (!need_solid || self.solid_front(me, k)) {
                         bd = dd;
                         bk = k as i64;
@@ -1996,6 +2057,7 @@ impl Sim {
                 continue;
             }
             let bk = bk as usize;
+            claimed.insert((bk / GW) / 6 * 4096 + (bk % GW) / 6);
             let tx = ((bk % GW) as f32 + 0.5) * MW / GW as f32;
             let ty = ((bk / GW) as f32 + 0.5) * MH / GH as f32;
             self.g.divs[di].tk = Some(bk as u32);
