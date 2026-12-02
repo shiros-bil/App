@@ -182,8 +182,8 @@ impl Sim {
                 return false;
             }
         }
-        // demilitarised buffer zones: no troops
-        if self.is_buf(k) {
+        // demilitarised buffer zones: no troops (a division withdrawing home after the peace may cross it)
+        if self.is_buf(k) && self.pass_nat.is_none() {
             return false;
         }
         // by who holds the cell: our own land always (also a part of a province annexed by treaty), someone
@@ -690,7 +690,13 @@ impl Sim {
     }
     pub fn order_div(&mut self, di: usize, tx: f32, ty: f32, tr: u32, quiet: bool) -> bool {
         let had = self.g.divs[di].path.last().copied();
+        // a division withdrawing home may be routed over the former enemy's land
+        let pn = self.pass_nat;
+        if self.g.divs[di].ret.is_some() {
+            self.pass_nat = self.g.divs[di].ret;
+        }
         let ok = self.order_div0(di, tx, ty, tr, quiet);
+        self.pass_nat = pn;
         if ok {
             let d = &mut self.g.divs[di];
             let same = had.map(|h| (h[0] - tx).hypot(h[1] - ty) < 0.3).unwrap_or(false);
@@ -902,6 +908,14 @@ impl Sim {
         for di in 0..self.g.divs.len() {
             let me = self.g.divs[di].o;
             self.ao = me;
+            // withdrawing home: the former enemy's land is open to it (unless the war is back on)
+            if let Some(x) = self.g.divs[di].ret {
+                if self.at_war(me, x) || self.g.divs[di].path.is_empty() {
+                    self.g.divs[di].ret = None;
+                }
+            }
+            let ret = self.g.divs[di].ret.is_some();
+            self.pass_nat = self.g.divs[di].ret;
             let mut left = hrs;
             // a division locked in battle does not advance into enemy land this hour
             // engaged, or encircled (it can only get out through a corridor its own side opens)
@@ -1027,8 +1041,9 @@ impl Sim {
                         break;
                     }
                 }
-                // a demilitarised buffer zone stops any march (also routes found over the region graph)
-                if self.is_buf(self.cell_at(nx, ny)) {
+                // a demilitarised buffer zone stops any march (also routes found over the region graph), except a
+                // withdrawal home
+                if !ret && self.is_buf(self.cell_at(nx, ny)) {
                     let d = &mut self.g.divs[di];
                     d.x = sx;
                     d.y = sy;
@@ -1079,6 +1094,10 @@ impl Sim {
                     }
                 }
                 self.g.divs[di].p_done += km_dist(sx, sy, nx, ny);
+                // a withdrawal takes nothing on its way
+                if ret {
+                    continue;
+                }
                 if self.g.divs[di].pf != 0 {
                     self.plan_bubble(di);
                 } else if !self.g.divs[di].hold {
@@ -1092,6 +1111,10 @@ impl Sim {
             if d.path.is_empty() && d.k != 0.0 {
                 d.k = 0.0;
             }
+            // home: the withdrawal is over
+            if d.path.is_empty() {
+                d.ret = None;
+            }
             if d.x < 0.0 || d.x >= MW {
                 let sh = if d.x < 0.0 { MW } else { -MW };
                 d.x += sh;
@@ -1101,6 +1124,7 @@ impl Sim {
             }
         }
         self.ao = ao0;
+        self.pass_nat = None;
         mv
     }
 

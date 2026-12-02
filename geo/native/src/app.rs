@@ -2270,7 +2270,7 @@ impl App {
             }
         };
         let sel = self.s.sel_div;
-        let sels = self.s.sels.clone();
+        let sels: std::collections::HashSet<u32> = self.s.sels.iter().copied().collect();
         let divs = &self.s.g.divs;
         let mut paths: Vec<(Vec<[f32; 2]>, bool)> = Vec::new();
         for d in divs {

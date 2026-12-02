@@ -2353,7 +2353,28 @@ impl Sim {
                 Some([lp[0], lp[1], r as f32])
             });
             if let Some(t) = to {
+                // the division walks home over the former enemy's land (taking nothing on its way); only one with
+                // no way back by land (an island, a cut-off coast) is brought home at once
+                {
+                    let d = &mut self.g.divs[di];
+                    d.path.clear();
+                    d.cv = None;
+                    d.tk = None;
+                    d.ln = None;
+                    d.pf = 0;
+                    d.enc = false;
+                    d.ret = Some(if o == w { l } else { w });
+                }
+                let cap = self.astar_cap;
+                self.astar_cap = crate::front::astar_cap_for((dx - t[0]).hypot(dy - t[1]), 6.0, 20_000, 150_000);
+                let ok = self.order_div(di, t[0], t[1], t[2] as u32, true);
+                self.astar_cap = cap;
+                if ok {
+                    self.g.divs[di].hold = false;
+                    continue;
+                }
                 let d = &mut self.g.divs[di];
+                d.ret = None;
                 d.x = t[0];
                 d.y = t[1];
                 d.vx = 0.0;
@@ -2495,7 +2516,28 @@ impl Sim {
                 Some([lp[0], lp[1], r as f32])
             });
             if let Some(t) = to {
+                // the division walks home over the former enemy's land (taking nothing on its way); only one with
+                // no way back by land (an island, a cut-off coast) is brought home at once
+                {
+                    let d = &mut self.g.divs[di];
+                    d.path.clear();
+                    d.cv = None;
+                    d.tk = None;
+                    d.ln = None;
+                    d.pf = 0;
+                    d.enc = false;
+                    d.ret = Some(x);
+                }
+                let cap = self.astar_cap;
+                self.astar_cap = crate::front::astar_cap_for((dx - t[0]).hypot(dy - t[1]), 6.0, 20_000, 150_000);
+                let ok = self.order_div(di, t[0], t[1], t[2] as u32, true);
+                self.astar_cap = cap;
+                if ok {
+                    self.g.divs[di].hold = false;
+                    continue;
+                }
                 let d = &mut self.g.divs[di];
+                d.ret = None;
                 d.x = t[0];
                 d.y = t[1];
                 d.ox = d.x;

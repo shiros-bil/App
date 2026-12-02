@@ -98,6 +98,12 @@ pub fn pl_proj(p: &[[f32; 2]], c: &[f32], x: f32, y: f32) -> f32 {
     }
     bt
 }
+// A* node budget for a route of about `d` map units: a box a few times the straight distance (in coarse
+// route cells, 1 map unit ≈ 0.5 cell), squared, times `k`; within [lo, hi]
+pub fn astar_cap_for(d: f32, k: f32, lo: usize, hi: usize) -> usize {
+    let c = d * 0.512 * 3.0 + 30.0;
+    ((c * c * k) as usize).clamp(lo, hi)
+}
 fn lane_of(t: f32, n: usize) -> usize {
     ((t * n as f32).floor() as i64).clamp(0, n as i64 - 1) as usize
 }
@@ -2000,11 +2006,13 @@ impl Sim {
             self.astar_cap = 25_000;
             routed += 1;
             let mut okr = self.order_div(di, tx, ty, rr, true);
-            self.astar_cap = 400_000;
             self.route_own = false;
             if !okr {
+                let dv = &self.g.divs[di];
+                self.astar_cap = astar_cap_for((dv.x - tx).hypot(dv.y - ty), 6.0, 20_000, 150_000);
                 okr = self.order_div(di, tx, ty, rr, true);
             }
+            self.astar_cap = 400_000;
             if !okr {
                 self.g.divs[di].tk = None;
             } else {
@@ -2330,7 +2338,11 @@ impl Sim {
             }
             self.ao = d.o;
             let ta = clock();
-            self.astar_cap = 120_000;
+            // the search is bounded by how far the post is: a post a few hundred km away that cannot be reached
+            // must not make the search walk over the whole country (that cost ~50 ms per failed route, every
+            // hour, and was most of the lag in big wars)
+            let cap = astar_cap_for((d.x - p[0]).hypot(d.y - p[1]), 4.0, 10_000, 80_000);
+            self.astar_cap = cap;
             self.route_own = true;
             let mut ok = self.order_div(di, p[0], p[1], p[2] as u32, true);
             self.route_own = false;
@@ -2345,6 +2357,10 @@ impl Sim {
                 self.route_safe = false;
             }
             self.astar_cap = 400_000;
+            if std::env::var("RQSLOW").is_ok() && clock() - ta > 4.0 {
+                let d = &self.g.divs[di];
+                eprintln!("RQSLOW {:.0} ms {} {} ok {} dist {:.1} rq {}", clock() - ta, self.nm(d.o), d.n, ok, (d.x - p[0]).hypot(d.y - p[1]), self.rq.len());
+            }
             if !ok {
                 // no way there: the post is given up; the front hands out a reachable one on its next pass
                 let h = self.g.hour;
@@ -2816,6 +2832,11 @@ impl Sim {
             return;
         }
         const LIMIT: usize = 4000;
+        self.cap_update();
+        // the cell of a nation's capital (as long as the nation still holds it)
+        let cap_cell = |s: &Sim, o: u16| -> Option<usize> {
+            s.caps.iter().find(|c| c.cap && c.ctl == o as i32 && c.k >= 0).map(|c| c.k as usize)
+        };
         let pending: HashSet<u32> = self.anq.iter().flat_map(|a| a.c[a.i..].iter().copied()).collect();
         let en = |s: &Sim, k: usize| -> bool {
             if s.w.reg[k] == 0 {
@@ -2942,7 +2963,10 @@ impl Sim {
                             // and only troops close a pocket: a side with no division near it takes nothing
                             // (land is not won just because the enemy's advance left a piece behind)
                             let cells: Vec<usize> = comp.iter().map(|&c| c as usize).collect();
-                            if (comp.len() as f64) < total as f64 * 0.4 && self.divs_near_cells(&[me], &cells, 8.0) {
+                            // ... or the piece is cut off from the enemy's capital (a small country cut in two:
+                            // the part without its capital is a pocket even if it is the bigger one)
+                            let cut_from_cap = cap_cell(self, main).map(|k| !comp.contains(&(k as u32))).unwrap_or(false);
+                            if ((comp.len() as f64) < total as f64 * 0.4 || cut_from_cap) && self.divs_near_cells(&[me], &cells, 8.0) {
                                 found.push(comp);
                             }
                         }

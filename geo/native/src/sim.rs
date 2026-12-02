@@ -83,6 +83,9 @@ pub struct Div {
     // cut off in a pocket: no supply, loses strength and organisation every hour, cannot break out alone
     #[serde(default)]
     pub enc: bool,
+    // withdrawing home after a peace: it may walk over this nation's land (the former enemy) and takes nothing
+    #[serde(default)]
+    pub ret: Option<u16>,
     // hours spent in the pocket (supply runs out after SUPPLY_GRACE, as in HOI4)
     #[serde(default)]
     pub enc_h: f32,
@@ -287,6 +290,8 @@ pub struct Sim {
     pub route_own: bool,
     // routing for a march to a post: own and friendly land only, never across land the enemy holds
     pub route_safe: bool,
+    // while routing or moving a withdrawing division: the nation whose land it may cross
+    pub pass_nat: Option<u16>,
     // marches to front posts waiting for their route (worked off a few ms at a time, so laying out a big front
     // never freezes the game): division id -> post, in order
     pub rq: std::collections::VecDeque<u32>,
@@ -364,6 +369,7 @@ impl Sim {
             caplog: None,
             route_own: false,
             route_safe: false,
+            pass_nat: None,
             rq: Default::default(),
             rq_t: Default::default(),
             rq_bad: Default::default(),
@@ -672,7 +678,7 @@ impl Sim {
     }
     pub fn can_enter_nat(&self, o: u16) -> bool {
         let me = self.ao;
-        if o == me || self.at_war(me, o) {
+        if o == me || self.at_war(me, o) || self.pass_nat == Some(o) {
             return true;
         }
         if me == self.g.player {

@@ -91,7 +91,7 @@ fn main() {
         let mut hp: Vec<(&'static str, f64)> = Vec::new();
         s.hour_step(&mut |k, dt| { *acc.entry(k).or_insert(0.0) += dt; hp.push((k, dt)); }, &clock);
         let he = clock() - a0;
-        if std::env::var("AISIM_SPIKE").is_ok() && he > 40.0 {
+        if std::env::var("AISIM_SPIKE").is_ok() && he > std::env::var("AISIM_SPIKE").unwrap().parse::<f64>().unwrap_or(40.0) {
             eprintln!("SPIKE {} h{} {:.0} ms {:?}", s.date_str(), hr % 24, he, hp.iter().filter(|x| x.1 > 3.0).map(|x| format!("{} {:.0}", x.0, x.1)).collect::<Vec<_>>());
         }
         s.now_ms += 1e6;
@@ -203,6 +203,14 @@ fn main() {
                 }
             }
             eprintln!("DIAG {} divs {} in-front {} no-post {} moving {} far-idle {} at-post {} rq {} fronts {:?}", s.date_str(), ds.len(), ds.iter().filter(|d| infr.contains(&d.id)).count(), nocv, moving, far, arrived, s.rq.len(), s.g.fronts.iter().filter(|f| f.o == me).map(|f| (f.divs.len(), f.line.len(), f.exec)).collect::<Vec<_>>());
+        }
+        if std::env::var("RETDBG").is_ok() && hr % 12 == 0 {
+            let me = s.g.player;
+            let ds: Vec<&geopolit::sim::Div> = s.g.divs.iter().filter(|d| d.o == me).collect();
+            let abroad = ds.iter().filter(|d| { let k = s.cell_at(d.x, d.y); s.w.reg[k] != 0 && s.ctrl_of(k) != me }).count();
+            let ret = ds.iter().filter(|d| d.ret.is_some()).count();
+            let occ: usize = s.g.zones.iter().filter(|z| z.o == me && z.k == 'o').map(|z| z.c as usize).sum();
+            eprintln!("RET {} h{} divs {} abroad {} withdrawing {} moving {} occupied-cells {}", s.date_str(), hr % 24, ds.len(), abroad, ret, ds.iter().filter(|d| !d.path.is_empty()).count(), occ);
         }
         if std::env::var("AUDIT").is_ok() && hr % 24 == 12 {
             audit(&s, &mut audit_seen);
