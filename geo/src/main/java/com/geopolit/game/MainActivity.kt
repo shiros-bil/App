@@ -386,7 +386,8 @@ class MainActivity : Activity() {
     // ---------------- minimap ----------------
     // bottom right: the world in miniature with a frame around what is on screen (a tap or drag moves the camera
     // there), the map modes under it: three main ones and "•••", which opens a second row with the rest.
-    // Mode ids are the core's (mapmode.rs): 0 political, 1 terrain, 2 GDP, 3 population, 4 UN
+    // Mode ids are the core's (mapmode.rs): 0 political, 1 terrain, 2 GDP per head, 3 population density, 4 UN,
+    // 5 disputed land. Above the minimap: what the colours of the current mode mean
     private lateinit var mmBox: LinearLayout
     private lateinit var mm: MiniMap
     private lateinit var mmMore: LinearLayout
@@ -394,14 +395,17 @@ class MainActivity : Activity() {
     private var mmMode = 0
     private var mmT = 0L
     private class MapMode(val id: Int, val icon: String, val name: String)
-    private val mmMain = listOf(MapMode(0, "crown", "Политическая"), MapMode(1, "map", "Местность"), MapMode(2, "coins", "Экономика (ВВП)"))
-    private val mmExtra = listOf(MapMode(3, "users", "Население"), MapMode(4, "globe", "ООН"))
+    private lateinit var mmLegend: LinearLayout
+    private val mmMain = listOf(MapMode(0, "crown", "Политическая"), MapMode(1, "map", "Местность"), MapMode(2, "coins", "Экономика (ВВП на душу)"))
+    private val mmExtra = listOf(MapMode(3, "users", "Плотность населения"), MapMode(4, "un", "ООН"), MapMode(5, "rifle_hand", "Спорные территории"))
     private val mmBtns = HashMap<Int, View>()
 
     private fun buildMiniMap() {
         mm = MiniMap(this) { fx, fy -> Native.cmd("mmgo", (fx * 10000).toLong(), (fy * 10000).toLong(), "") }
         fun modeBtn(m: MapMode) = FrameLayout(this).apply {
-            addView(u.icon(m.icon, C.TXT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
+            // the rifle icon keeps its own colours (a dark outline parts the fist from the rifle)
+            val ic = if (m.icon == "rifle_hand") ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_rifle_hand) } else u.icon(m.icon, C.TXT, 18)
+            addView(ic, FrameLayout.LayoutParams(u.dp(18), u.dp(18), Gravity.CENTER))
             contentDescription = "mapmode_${m.id}"
             setOnClickListener { setMapMode(m) }
             mmBtns[m.id] = this
@@ -419,10 +423,12 @@ class MainActivity : Activity() {
         // keeps the extra buttons as wide as the main ones (4 slots)
         repeat(mmMain.size + 1 - mmExtra.size) { mmMore.addView(View(this), LinearLayout.LayoutParams(0, u.dp(28), 1f)) }
         paintMmModes()
+        mmLegend = u.col().apply { visibility = View.GONE; setPadding(u.dp(3), u.dp(1), u.dp(3), u.dp(6)) }
         mmBox = u.col().apply {
             visibility = View.GONE
             background = u.bg(C.PANEL, 12f)
             setPadding(u.dp(5), u.dp(5), u.dp(5), u.dp(5))
+            addView(mmLegend, LinearLayout.LayoutParams(u.dp(184), -2))
             addView(mm, LinearLayout.LayoutParams(u.dp(184), u.dp(92)))
             addView(main, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(5) })
             addView(mmMore, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
@@ -434,7 +440,37 @@ class MainActivity : Activity() {
         Native.cmd("mapmode", m.id.toLong(), 0, "")
         paintMmModes()
         mmT = 0L // the minimap is redrawn in the new mode right away
-        toast("Карта: ${m.name}")
+        showMmLegend(m)
+    }
+    // what the colours mean (same colours as mapmode.rs); nothing for the political and terrain maps
+    private fun showMmLegend(m: MapMode) {
+        mmLegend.removeAllViews()
+        fun swatch(c: Int, label: String) = u.row(View(this).apply { background = u.bg(c, 3f, Color.TRANSPARENT) }, u.text(label, 11.5f, C.TXT), gap = 6).apply {
+            (getChildAt(0).layoutParams as LinearLayout.LayoutParams).apply { width = u.dp(14); height = u.dp(10) }
+            setPadding(0, u.dp(2), 0, u.dp(2))
+        }
+        fun ramp(lo: Int, mid: Int, hi: Int, a: String, b: String) = u.col().apply {
+            addView(View(this@MainActivity).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(lo, mid, hi)).apply { cornerRadius = u.dp(3).toFloat() }
+            }, LinearLayout.LayoutParams(-1, u.dp(10)).apply { topMargin = u.dp(3) })
+            addView(FrameLayout(this@MainActivity).apply {
+                addView(u.text(a, 10.5f, C.MUT), FrameLayout.LayoutParams(-2, -2, Gravity.START))
+                addView(u.text(b, 10.5f, C.MUT), FrameLayout.LayoutParams(-2, -2, Gravity.END))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(2) })
+        }
+        val title = u.text(m.name, 12.5f, C.TXT, true)
+        when (m.id) {
+            2 -> { mmLegend.addView(title); mmLegend.addView(ramp(Color.rgb(252, 244, 186), Color.rgb(230, 120, 60), Color.rgb(112, 18, 30), "беднее", "богаче")) }
+            3 -> { mmLegend.addView(title); mmLegend.addView(ramp(Color.rgb(222, 244, 206), Color.rgb(104, 186, 100), Color.rgb(10, 72, 34), "редко", "густо")) }
+            4 -> { mmLegend.addView(title); mmLegend.addView(swatch(Color.rgb(74, 140, 222), "Член ООН")); mmLegend.addView(swatch(Color.rgb(150, 154, 162), "Не член ООН")) }
+            5 -> {
+                mmLegend.addView(title)
+                mmLegend.addView(swatch(Color.rgb(226, 64, 52), "Спорные территории (ДНР, ЛНР, Крым, Кашмир…)"))
+                mmLegend.addView(swatch(Color.rgb(246, 168, 36), "Группировки и повстанцы"))
+                mmLegend.addView(swatch(Color.rgb(92, 98, 110), "Остальные"))
+            }
+        }
+        mmLegend.visibility = if (mmLegend.childCount > 0) View.VISIBLE else View.GONE
     }
     private fun paintMmModes() {
         for ((id, b) in mmBtns) b.background = if (id == mmMode) u.bg(C.ACC, 8f, Color.TRANSPARENT) else u.bg(C.PANEL2, 8f)

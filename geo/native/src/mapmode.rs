@@ -1,5 +1,6 @@
-// Map modes: political (nations), terrain, economy (GDP of each region), population of each region, and the
-// United Nations (member states). The main map and the minimap are coloured the same way.
+// Map modes: political (nations), terrain, economy (GDP per head of each region), population density of each
+// region, the United Nations (member states) and disputed land (unrecognised states and contested provinces, and
+// apart from them armed groups and rebels). The main map and the minimap are coloured the same way.
 use crate::app::App;
 use crate::colors::nat_color;
 use crate::world::{GH, GW};
@@ -9,7 +10,18 @@ pub const TERRAIN: u8 = 1;
 pub const GDP: u8 = 2;
 pub const POP: u8 = 3;
 pub const UN: u8 = 4;
-pub const N: u8 = 5;
+pub const DISPUTED: u8 = 5;
+pub const N: u8 = 6;
+
+// disputed land: unrecognised or partly recognised states and contested pieces (by iso or, without one, by name),
+// and provinces claimed by two states (by name)
+const DISP_NAT: &[&str] = &["dnr", "lnr", "abh", "sos", "pmr", "art", "xk", "tw", "eh", "ps", "fk", "gi", "Сомалиленд", "Северный Кипр",
+    "Сиачен", "Бир-Тавиль", "Ледник Патагонии", "Скарборо-Шол", "Бахо-Нуэво", "Серранилья-Банк", "Буферная зона ООН", "Гуантанамо"];
+const DISP_REG: &[&str] = &["Автономная Республика Крым", "Севастополь", "Джамму и Кашмир", "Ладакх", "Азад Кашмир", "Гилгит-Балтистан",
+    "Аруначал-Прадеш", "Кашмир", "Иерусалимский округ"];
+pub const DISP_COL: [u8; 3] = [226, 64, 52];
+pub const REBEL_COL: [u8; 3] = [246, 168, 36];
+const CALM_COL: [u8; 3] = [92, 98, 110];
 
 // terrain colours by class (terrain.rs order): plains, forest, jungle, hills, mountains, marsh, desert, urban, arctic
 pub const TER_COL: [[u8; 3]; crate::terrain::N] = [
@@ -128,12 +140,21 @@ impl App {
         let m = self.mode_now();
         match m {
             GDP | POP => {
+                // GDP per head and people per km²: a region's own wealth and crowding, not its size (a big
+                // province no longer looks rich or crowded only because it is big)
+                let (gdp, pop): (Vec<f64>, Vec<f64>) = if self.started {
+                    (self.s.g.gdp.clone(), self.s.g.pop.clone())
+                } else {
+                    (self.w.regions.iter().map(|r| r.gdp).collect(), self.w.regions.iter().map(|r| r.pop).collect())
+                };
                 let v: Vec<f64> = (0..n)
-                    .map(|r| match (m, self.started) {
-                        (GDP, true) => self.s.g.gdp[r],
-                        (GDP, false) => self.w.regions[r].gdp,
-                        (_, true) => self.s.g.pop[r],
-                        _ => self.w.regions[r].pop,
+                    .map(|r| {
+                        if m == GDP {
+                            if pop[r] > 0.0 { gdp[r] / pop[r] } else { 0.0 }
+                        } else {
+                            let km = self.w.rkm.get(r).copied().unwrap_or(0.0) as f64;
+                            if km > 0.0 { pop[r] / km } else { 0.0 }
+                        }
                     })
                     .collect();
                 let rk = ranks(&v);
@@ -150,6 +171,25 @@ impl App {
             UN => {
                 let un: Vec<bool> = self.w.nations.iter().map(|nd| !nd.iso.is_empty() && UN_MEMBERS.split_whitespace().any(|c| c == nd.iso)).collect();
                 Some((0..n).map(|r| if un.get(self.region_owner(r) as usize).copied().unwrap_or(false) { UN_IN } else { UN_OUT }).collect())
+            }
+            DISPUTED => {
+                let nn = &self.w.nations;
+                let disp: Vec<bool> = nn.iter().map(|nd| DISP_NAT.iter().any(|&k| (!nd.iso.is_empty() && nd.iso == k) || nd.n == k)).collect();
+                Some(
+                    (0..n)
+                        .map(|r| {
+                            let o = self.region_owner(r) as usize;
+                            let orig = self.w.regions[r].nat as usize;
+                            if nn.get(o).map_or(false, |nd| nd.par.is_some()) {
+                                REBEL_COL
+                            } else if disp.get(o).copied().unwrap_or(false) || disp.get(orig).copied().unwrap_or(false) || DISP_REG.contains(&self.w.regions[r].name.as_str()) {
+                                DISP_COL
+                            } else {
+                                CALM_COL
+                            }
+                        })
+                        .collect(),
+                )
             }
             _ => None,
         }
