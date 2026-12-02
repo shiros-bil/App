@@ -137,6 +137,10 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             click("mapmode_6"); sleep(1500); shot("03d_map_resources")
             tapNat(cn, 0, "resources panel"); shot("03e_res_panel"); closePanel()
             click("mapmode_0"); click("mapmode_more"); sleep(800)
+            // the state screen (the big flag): economy, then diplomacy
+            click("myflag"); sleep(1500); shot("03f_state")
+            click("statetab_diplomacy"); sleep(1000); shot("03g_state_diplomacy")
+            ui { a.onBackPressed() }; sleep(800)
             // divisions from the own region panel
             tapNat(cn, 0, "own region"); shot("04_panel")
             click("Тест: +10 дивизий"); click("Тест: +10 дивизий"); sleep(800); shot("05_divs")

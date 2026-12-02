@@ -32,7 +32,7 @@
 Флаги для значков дивизий — `assets/flags.bin` (`tools/flags/build.py` из `flagpng/`), кладутся в нижнюю полосу атласа текстур.
 
 ## Kotlin (`geo/src/main/java/com/geopolit/game`)
-`MainActivity.kt` (весь интерфейс), `MapView.kt` (GLSurfaceView и жесты), `MiniMap.kt` (миникарта в правом нижнем углу: картинка мира из `Native.minimap`, рамка экрана, переход по касанию; под ней режимы карты: три основных и «•••» со вторым рядом), `Ui.kt` (виджеты), `Native.kt` (JNI), `Saves.kt`, `Content.kt`, `Restart.kt`, `AutoTest.kt` (автотест в эмуляторе CI).
+`MainActivity.kt` (весь интерфейс; экран государства по нажатию на большой флаг — вкладки экономика, исследования, внутренняя политика, дипломатия, война из `state_json`), `MapView.kt` (GLSurfaceView и жесты), `MiniMap.kt` (миникарта в правом нижнем углу: картинка мира из `Native.minimap`, рамка экрана, переход по касанию; под ней режимы карты: три основных и «•••» со вторым рядом), `Ui.kt` (виджеты), `Native.kt` (JNI), `Saves.kt`, `Content.kt`, `Restart.kt`, `AutoTest.kt` (автотест в эмуляторе CI).
 
 ## Сборка и проверки
 CI (`.github/workflows/build.yml`): cargo-ndk → `jniLibs`, Gradle → APK, релиз `build-N`. Тесты ядра: `cargo test` в `geo/native`.

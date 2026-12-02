@@ -970,6 +970,63 @@ impl App {
         let tot = s.daily_inc(p) * 30.0;
         json!({"rows":rows,"total":if tot >= 0.0 { format!("+${}/мес", fmt(tot)) } else { format!("−${}/мес", fmt(-tot)) },"neg":tot < 0.0}).to_string()
     }
+    // the player's state screen (a tap on the big flag): economy, research, internal politics, diplomacy, war.
+    // Each tab: "rows" [label, value], "lists" [{title, items: [[flag, name, note]]}], optional "note"
+    pub fn state_json(&self) -> String {
+        let s = &self.s;
+        let p = s.g.player;
+        let n = &s.g.nat[p as usize];
+        let pop = s.pop_of(p);
+        let gdp = s.income(p);
+        let regs = s.terr(p).len();
+        let item = |o: u16, note: String| json!([self.flag(o), s.nm(o), note]);
+        // economy: the treasury, the economy and the monthly budget
+        let inc: Value = serde_json::from_str(&self.inc_json()).unwrap_or(Value::Null);
+        // dollars per person (the GDP is kept in millions), with thin spaces between thousands
+        let per_head = {
+            let d = (if pop > 0.0 { (gdp * 1e6 / pop).round() as i64 } else { 0 }).to_string();
+            let mut t = String::from("$");
+            for (i, ch) in d.chars().enumerate() {
+                if i > 0 && (d.len() - i) % 3 == 0 {
+                    t.push(' ');
+                }
+                t.push(ch);
+            }
+            t
+        };
+        let budget: Vec<Value> = inc["rows"].as_array().cloned().unwrap_or_default().iter().map(|r| json!(["", r[0], r[1]])).collect();
+        let economy = json!({"rows":[["Казна",format!("${}",fmt(n.money))],["Доход в месяц",inc["total"]],["ВВП",format!("${}",fmt(gdp))],
+            ["ВВП на душу",per_head],["Население",fmt_n(pop)],["Регионов",regs.to_string()]],
+            "lists":[{"title":"Бюджет в месяц","items":budget}]});
+        let research = json!({"rows":[["Уровень технологий",format!("ур. {:.1}",n.tech)],["Сила армии (армия × технологии)",fmt_n(s.power(p))]],
+            "note":"Ветки исследований появятся в следующих обновлениях"});
+        let stab = n.stab.round();
+        let mood = if stab >= 75.0 { "спокойно" } else if stab >= 50.0 { "напряжённо" } else if stab >= 30.0 { "волнения" } else { "на грани бунта" };
+        let internal = json!({"rows":[["Стабильность",format!("{}% · {}",stab,mood)],["Население",fmt_n(pop)],["Регионов",regs.to_string()],
+            ["Армия",fmt_n(n.army)],["Дивизий",s.div_count(p).to_string()]],
+            "note":"Стабильность влияет на доход: чем она выше, тем больше приносит экономика"});
+        // diplomacy: allies, puppets, the warmest and the coldest relations
+        let allies: Vec<Value> = s.g.allies.iter().map(|&o| item(o, "союзник".into())).collect();
+        let pups: Vec<Value> = s.nations().into_iter().filter(|&o| o != p && s.is_pup_of(o, p)).map(|o| item(o, "марионетка".into())).collect();
+        let mut rel: Vec<(u16, f64)> = s.g.rel.iter().filter(|(&o, _)| o != p && !s.terr(o).is_empty()).map(|(&o, &v)| (o, v)).collect();
+        rel.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let good: Vec<Value> = rel.iter().filter(|x| x.1 > 0.0).take(8).map(|&(o, v)| item(o, format!("{} · {:+.0}", s.rel_str(o), v))).collect();
+        let bad: Vec<Value> = rel.iter().rev().filter(|x| x.1 < 0.0).take(8).map(|&(o, v)| item(o, format!("{} · {:+.0}", s.rel_str(o), v))).collect();
+        let diplomacy = json!({"rows":[["Союзников",allies.len().to_string()],["Марионеток",pups.len().to_string()],["В состоянии войны",s.g.war.len().to_string()]],
+            "lists":[{"title":"Союзники","items":allies},{"title":"Марионетки","items":pups},{"title":"Лучшие отношения","items":good},{"title":"Худшие отношения","items":bad}]});
+        // war: the wars, who started them, how they go
+        let wars: Vec<Value> = s.g.war.iter().map(|&o| {
+            let note = format!("{} · перевес {}%", if s.g.war_me.contains(&o) { "мы напали" } else { "напали на нас" }, (s.war_share(o) * 100.0).round());
+            item(o, note)
+        }).collect();
+        let fronts = s.g.fronts.iter().filter(|f| f.o == p).count();
+        let war = json!({"rows":[["Войн",s.g.war.len().to_string()],["Армия",fmt_n(n.army)],["Дивизий",s.div_count(p).to_string()],["Фронтов",fronts.to_string()]],
+            "lists":[{"title":"Войны","items":wars}]});
+        json!({"name":s.nm(p),"flag":self.flag(p),"date":s.date_str(),
+          "tabs":[{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
+                  {"id":"internal","name":"Внутренняя политика","icon":"crown","body":internal},{"id":"diplomacy","name":"Дипломатия","icon":"handshake","body":diplomacy},
+                  {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
+    }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);
         let m = (h * 60.0) as i64;
@@ -1208,6 +1265,7 @@ impl App {
             "pcpup" => self.s.pc_puppet(a != 0),
             "pcrep" => self.s.pc_rep(a, b),
             "incinfo" => return self.inc_json(),
+            "state" => return self.state_json(),
             "pcsign" => {
                 self.s.pc_sign();
                 self.own_seen = 0;

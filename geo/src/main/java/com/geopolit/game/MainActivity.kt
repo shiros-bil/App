@@ -282,13 +282,13 @@ class MainActivity : Activity() {
         }
         moneyChip = u.row(u.icon("coins", C.GOLD, 16), moneyT, incT, gap = 5).apply { contentDescription = "income"; setOnClickListener { showIncome() } }
         // big framed flag in the corner (as in grand-strategy games), the stats bar beside it; a tap on the
-        // flag flies to the player's country
+        // flag opens the state screen
         meFlag = FrameLayout(this).apply {
             background = u.bg(Color.rgb(10, 14, 26), 8f, Color.argb(200, 242, 193, 78))
             setPadding(u.dp(3), u.dp(3), u.dp(3), u.dp(3))
             elevation = u.dp(4).toFloat()
             contentDescription = "myflag"
-            setOnClickListener { Native.cmd("mynat", 0, 0, "") }
+            setOnClickListener { openState() }
         }
         // all stats in one bar, separated by thin dividers (the country's name is not shown: the flag says it)
         fun sep() = View(this).apply { setBackgroundColor(C.LINE); layoutParams = LinearLayout.LayoutParams(u.dp(1), u.dp(16)) }
@@ -381,6 +381,113 @@ class MainActivity : Activity() {
             setOnClickListener { menu() }
         })
         root.addView(tbox, u.lp(-2, -2, Gravity.END or Gravity.TOP, 0, 8, 8, 0))
+    }
+
+    // ---------------- state screen ----------------
+    // full screen, opened by the big flag: tabs on the left (economy, research, internal politics, diplomacy,
+    // war), the chosen tab on the right; the core fills them (cmd "state")
+    private var stateView: FrameLayout? = null
+    private var stateTab = 0
+
+    private fun openState() {
+        if (stateView != null || pcView != null) return
+        val v = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(9, 13, 24))
+            isClickable = true // the map underneath gets no touches
+            contentDescription = "state"
+        }
+        stateView = v
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        fillState()
+    }
+    private fun closeState() {
+        stateView?.let { root.removeView(it) }
+        stateView = null
+    }
+    private fun fillState() {
+        val v = stateView ?: return
+        val j = try { JSONObject(Native.cmd("state", 0, 0, "")) } catch (_: Throwable) { return }
+        val tabs = j.optJSONArray("tabs") ?: JSONArray()
+        if (stateTab >= tabs.length()) stateTab = 0
+        v.removeAllViews()
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // left: the country and the tabs
+        val left = u.col().apply {
+            setPadding(u.dp(14), u.dp(14), u.dp(10), u.dp(14))
+            background = u.bg(Color.rgb(14, 20, 36), 0f, Color.TRANSPARENT)
+        }
+        left.addView(u.row(u.flag(j.optString("flag"), 48, 32).apply { background = u.bg(Color.WHITE, 3f, Color.TRANSPARENT) },
+            u.col().apply {
+                addView(u.text(j.optString("name"), 16f, C.TXT, true).apply { maxLines = 2 })
+                addView(u.text(j.optString("date"), 11.5f, C.MUT))
+            }, gap = 10), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(14) })
+        for (i in 0 until tabs.length()) {
+            val t = tabs.getJSONObject(i)
+            val on = i == stateTab
+            val b = u.row(u.icon(t.optString("icon"), if (on) Color.WHITE else C.MUT, 18), u.text(t.optString("name"), 14f, if (on) Color.WHITE else C.TXT, on).apply { maxLines = 2 }, gap = 10).apply {
+                setPadding(u.dp(12), u.dp(11), u.dp(10), u.dp(11))
+                background = if (on) u.bg(C.ACC, 10f, Color.TRANSPARENT) else u.bg(Color.TRANSPARENT, 10f, Color.TRANSPARENT)
+                contentDescription = "statetab_" + t.optString("id")
+                setOnClickListener { stateTab = i; fillState() }
+            }
+            left.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(4) })
+        }
+        left.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        left.addView(u.row(u.icon("map_pin", C.TXT, 16), u.text("Показать на карте", 13f, C.TXT), gap = 8).apply {
+            setPadding(u.dp(12), u.dp(10), u.dp(10), u.dp(10))
+            background = u.bg(C.PANEL2, 10f)
+            setOnClickListener { closeState(); Native.cmd("mynat", 0, 0, "") }
+        }, LinearLayout.LayoutParams(-1, -2))
+        row.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; isFillViewport = true; addView(left) },
+            LinearLayout.LayoutParams(minOf(u.dp(250), (root.width * 0.34f).toInt()), -1))
+        // right: the chosen tab
+        val tab = if (tabs.length() > 0) tabs.getJSONObject(stateTab) else JSONObject()
+        val body = tab.optJSONObject("body") ?: JSONObject()
+        val c = u.col().apply { setPadding(u.dp(22), u.dp(16), u.dp(22), u.dp(22)) }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(u.icon(tab.optString("icon"), C.GOLD, 22))
+        head.addView(u.space(10, 1))
+        head.addView(u.text(tab.optString("name"), 20f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(FrameLayout(this).apply {
+            addView(u.icon("x", C.TXT, 18), FrameLayout.LayoutParams(u.dp(18), u.dp(18), Gravity.CENTER))
+            background = u.bg(Color.argb(30, 255, 255, 255), 20f, Color.TRANSPARENT)
+            contentDescription = "close"
+            setOnClickListener { closeState() }
+        }, LinearLayout.LayoutParams(u.dp(40), u.dp(40)))
+        c.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(12) })
+        val rows = body.optJSONArray("rows") ?: JSONArray()
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            c.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(9), u.dp(12), u.dp(9))
+                if (i % 2 == 0) background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
+                addView(u.text(r.optString(0), 14f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text(r.optString(1), 14.5f, C.TXT, true))
+            })
+        }
+        body.optString("note").takeIf { it.isNotEmpty() }?.let {
+            c.addView(u.text(it, 12.5f, C.MUT).apply { setPadding(u.dp(12), u.dp(10), u.dp(12), 0) })
+        }
+        val lists = body.optJSONArray("lists") ?: JSONArray()
+        for (k in 0 until lists.length()) {
+            val l = lists.getJSONObject(k)
+            val items = l.optJSONArray("items") ?: JSONArray()
+            c.addView(u.text(l.optString("title"), 14f, C.TXT, true).apply { setPadding(0, u.dp(18), 0, u.dp(6)) })
+            if (items.length() == 0) c.addView(u.text("Нет", 13f, C.MUT).apply { setPadding(u.dp(12), 0, 0, 0) })
+            for (i in 0 until items.length()) {
+                val e = items.getJSONArray(i)
+                c.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(7), u.dp(12), u.dp(7))
+                    if (i % 2 == 0) background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
+                    val fl = e.optString(0)
+                    if (fl.isNotEmpty()) { addView(u.flag(fl, 27, 18)); addView(u.space(10, 1)) }
+                    addView(u.text(e.optString(1), 13.5f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(u.text(e.optString(2), 13f, C.MUT, true))
+                })
+            }
+        }
+        row.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(c) }, LinearLayout.LayoutParams(0, -1, 1f))
+        v.addView(row, FrameLayout.LayoutParams(-1, -1))
     }
 
     // ---------------- minimap ----------------
@@ -1065,6 +1172,7 @@ class MainActivity : Activity() {
         Native.cmd("restart", 0, 0, "")
     }
     private fun hideGameUi() {
+        closeState()
         if (pcView != null) closePcView()
         Native.cmd("close", 0, 0, "")
         panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; fctx.visibility = View.GONE
@@ -1988,6 +2096,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             modal != null -> { if (started || inMenu) closeModal() }
+            stateView != null -> closeState()
             setView != null -> (setBack ?: { closeSettings() })()
             inMenu -> {}
             pcView != null -> { Native.cmd("pcclose", 0, 0, ""); refreshUi() }
