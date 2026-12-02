@@ -180,6 +180,12 @@ impl Sim {
                 v += 40.0;
             }
         }
+        // aid buys goodwill, most of all among poorer nations (~+15 for 0.5 % of GDP)
+        if o == p {
+            let aid = self.bud(p).map(|b| b.spend.get(crate::econ::L_AID).copied().unwrap_or(0.0)).unwrap_or(0.0);
+            let poor = if self.gdp_pc(viewer) < 15000.0 { 1.5 } else { 1.0 };
+            v += (aid * 30.0 * poor).min(25.0);
+        }
         let ally = (o == p && self.g.allies.contains(&viewer)) || (viewer == p && self.g.allies.contains(&o));
         if ally {
             v += 40.0;

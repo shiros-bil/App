@@ -1215,6 +1215,23 @@ fn main() {
                     app.s.day_tick();
                 }
             }
+            // bcmd <what> <k> <d> <e>: a budget command of the player (econ.rs budget_cmd3); "iso:xx" as k or e names a nation
+            "bcmd" => {
+                let num = |t: &str| -> i64 {
+                    if let Some(iso) = t.strip_prefix("iso:") { app.w.nations.iter().position(|n| n.iso == iso).unwrap() as i64 } else { t.parse().unwrap() }
+                };
+                app.s.budget_cmd3(p[1], num(p[2]), num(p[3]), num(p[4]));
+                for t in std::mem::take(&mut app.s.toasts) { eprintln!("toast: {}", t); }
+            }
+            "loans" => {
+                let pl = app.s.g.player;
+                let b = app.s.bud(pl).cloned().unwrap_or_default();
+                let gdp = app.s.income(pl);
+                for l in &b.loans {
+                    eprintln!("loan kind {} lender {} region {} amount {:.0} rate {:.2} months {}", l.kind, l.lender, l.region, l.amount, l.rate, l.months);
+                }
+                eprintln!("debt {:.0} ({:.1}% gdp) market {:.0} interest {:.0} money {:.0} rate {:.2}", b.debt, b.debt / gdp * 100.0, b.market_debt(), app.s.interest_total(&b, pl), app.s.g.nat[pl as usize].money, b.rate);
+            }
             // restot: world totals of every resource
             "restot" => {
                 let rv = app.reserves();

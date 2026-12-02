@@ -23,38 +23,81 @@
 use crate::sim::Sim;
 use serde::{Deserialize, Serialize};
 
-pub const NTAX: usize = 4;
-pub const NSPEND: usize = 7;
+pub const NTAX: usize = 12;
+pub const NSPEND: usize = 20;
+// the seven functions of the macro model (COFOG groups); every spending line feeds one or more of them
+pub const NGRP: usize = 7;
 
-// taxes: name, base as a share of GDP, default rate (%), the range the player may set
+// taxes: name, base as a share of GDP (the mining tax: of the value of what is extracted), default rate (%),
+// the most the player may set, how hard a high rate shrinks its own base (Laffer), and what it does
 pub struct Tax {
     pub name: &'static str,
     pub base: f64,
     pub def: f64,
     pub max: f64,
+    pub laffer: f64,
+    pub hint: &'static str,
 }
 pub const TAXES: [Tax; NTAX] = [
-    Tax { name: "Подоходный налог", base: 0.42, def: 15.0, max: 60.0 },
-    Tax { name: "Налог на прибыль", base: 0.12, def: 20.0, max: 50.0 },
-    Tax { name: "НДС", base: 0.55, def: 15.0, max: 30.0 },
-    Tax { name: "Социальные взносы", base: 0.42, def: 14.0, max: 40.0 },
+    Tax { name: "Подоходный: низкие доходы", base: 0.13, def: 10.0, max: 50.0, laffer: 0.9, hint: "бьёт по бедным: стабильность" },
+    Tax { name: "Подоходный: средние доходы", base: 0.17, def: 15.0, max: 55.0, laffer: 0.9, hint: "основа бюджета" },
+    Tax { name: "Подоходный: высокие доходы", base: 0.12, def: 20.0, max: 75.0, laffer: 1.4, hint: "богатые уходят в тень и уезжают" },
+    Tax { name: "Налог на прибыль", base: 0.12, def: 20.0, max: 50.0, laffer: 1.1, hint: "меньше инвестиций" },
+    Tax { name: "НДС", base: 0.55, def: 15.0, max: 30.0, laffer: 0.9, hint: "дорожают товары: стабильность" },
+    Tax { name: "Социальные взносы", base: 0.42, def: 14.0, max: 40.0, laffer: 0.9, hint: "дороже нанимать: безработица" },
+    Tax { name: "Акцизы (алкоголь, табак, топливо)", base: 0.06, def: 30.0, max: 100.0, laffer: 0.5, hint: "меньше пьют и курят" },
+    Tax { name: "Таможенные пошлины", base: 0.22, def: 4.0, max: 50.0, laffer: 2.0, hint: "меньше торговли: рост" },
+    Tax { name: "Налог на имущество", base: 3.0, def: 0.4, max: 3.0, laffer: 30.0, hint: "недовольство владельцев" },
+    Tax { name: "НДПИ (налог на добычу сырья)", base: 1.0, def: 33.0, max: 80.0, laffer: 0.6, hint: "доля сырьевой выручки" },
+    Tax { name: "Налог на дивиденды и капитал", base: 0.06, def: 13.0, max: 50.0, laffer: 1.2, hint: "меньше инвестиций" },
+    Tax { name: "Налог на богатство", base: 0.8, def: 0.0, max: 5.0, laffer: 20.0, hint: "бегство капитала" },
 ];
+const T_LOW: usize = 0;
+const T_HIGH: usize = 2;
+const T_CORP: usize = 3;
+const T_VAT: usize = 4;
+const T_SOC: usize = 5;
+const T_EXC: usize = 6;
+const T_CUST: usize = 7;
+const T_PROP: usize = 8;
+const T_NDPI: usize = 9;
+const T_DIV: usize = 10;
+const T_WEALTH: usize = 11;
 
-// spending lines (COFOG): name, default % of GDP, maximum
+// spending lines: name, the share it takes of its function's usual budget (to split a function's total among
+// its lines), the most the player may set (% of GDP), the functions it feeds (weights), and what it does
 pub struct Line {
     pub name: &'static str,
-    pub def: f64,
     pub max: f64,
+    pub w: [f64; NGRP],
+    pub hint: &'static str,
+}
+const fn line(name: &'static str, max: f64, w: [f64; NGRP], hint: &'static str) -> Line {
+    Line { name, max, w, hint }
 }
 pub const LINES: [Line; NSPEND] = [
-    Line { name: "Оборона", def: 2.0, max: 25.0 },
-    Line { name: "Образование", def: 4.5, max: 12.0 },
-    Line { name: "Здравоохранение", def: 5.5, max: 15.0 },
-    Line { name: "Социальная защита и пенсии", def: 9.0, max: 30.0 },
-    Line { name: "Инфраструктура и транспорт", def: 3.5, max: 12.0 },
-    Line { name: "Наука и технологии", def: 0.8, max: 5.0 },
-    Line { name: "Госуправление и правопорядок", def: 3.5, max: 10.0 },
+    line("Оборона", 25.0, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "армия: набор и содержание"),
+    line("Спецслужбы и разведка", 3.0, [0.0; NGRP], "перевороты и защита от них"),
+    line("Полиция и правопорядок", 5.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], "стабильность"),
+    line("Суды и госуправление", 6.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], "сбор налогов"),
+    line("Школы и колледжи", 8.0, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "человеческий капитал"),
+    line("Университеты", 4.0, [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], "человеческий капитал"),
+    line("Здравоохранение", 15.0, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], "смертность, стабильность"),
+    line("Пенсии", 20.0, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "нужны стареющему населению"),
+    line("Социальные пособия", 10.0, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "стабильность"),
+    line("Жильё и ЖКХ", 5.0, [0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0], "стабильность, инфраструктура"),
+    line("Дороги и транспорт", 8.0, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], "капитал, рост"),
+    line("Энергетика", 5.0, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], "капитал, рост"),
+    line("Связь и цифровизация", 3.0, [0.0, 0.0, 0.0, 0.0, 0.8, 0.2, 0.0], "капитал, технологии"),
+    line("Наука и НИОКР", 5.0, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], "технологии, рост"),
+    line("Космос", 2.0, [0.0, 0.0, 0.0, 0.0, 0.0, 0.6, 0.0], "технологии, престиж"),
+    line("Сельское хозяйство", 4.0, [0.0; NGRP], "субсидии фермерам: стабильность"),
+    line("Промышленность", 4.0, [0.0; NGRP], "субсидии заводам: рост, рабочие места"),
+    line("Экология", 3.0, [0.0; NGRP], "здоровье, стабильность"),
+    line("Культура и спорт", 2.0, [0.0; NGRP], "стабильность, престиж"),
+    line("Иностранная помощь", 2.0, [0.0; NGRP], "отношения с другими странами"),
 ];
+// functions (groups) of the macro model
 const DEF: usize = 0;
 const EDU: usize = 1;
 const HEALTH: usize = 2;
@@ -62,13 +105,68 @@ const SOCIAL: usize = 3;
 const INFRA: usize = 4;
 const SCI: usize = 5;
 const ADMIN: usize = 6;
+// lines with effects of their own
+const L_DEF: usize = 0;
+pub const L_INTEL: usize = 1;
+const L_AGRI: usize = 15;
+const L_IND: usize = 16;
+const L_ECO: usize = 17;
+const L_CULT: usize = 18;
+pub const L_AID: usize = 19;
+
+// a function's total split among its lines (old 7-line budgets and the starting shares): defence, admin,
+// education, health, social, infrastructure, science, plus the small own-effect lines
+pub fn split_groups(g: [f64; NGRP]) -> Vec<f64> {
+    vec![
+        g[DEF] * 0.92,
+        g[DEF] * 0.08,
+        g[ADMIN] * 0.45,
+        g[ADMIN] * 0.55,
+        g[EDU] * 0.75,
+        g[EDU] * 0.25,
+        g[HEALTH],
+        g[SOCIAL] * 0.66,
+        g[SOCIAL] * 0.30,
+        g[SOCIAL] * 0.04 * 2.0,
+        g[INFRA] * 0.55,
+        g[INFRA] * 0.2,
+        g[INFRA] * 0.15,
+        g[SCI] * 0.85,
+        g[SCI] * 0.15 / 0.6,
+        0.4,
+        0.4,
+        0.4,
+        0.4,
+        0.1,
+    ]
+}
+
+// a loan: domestic bonds, eurobonds, a loan from a country, the IMF, or a loan against a region's mining rent
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Loan {
+    pub kind: u8,
+    // the lending country (-1: the market or the IMF); the pledged region (-1: none)
+    pub lender: i64,
+    pub region: i64,
+    // principal left (millions), rate (% a year), months left
+    pub amount: f64,
+    pub rate: f64,
+    pub months: i64,
+    // the IMF's condition was broken (the rate went up)
+    #[serde(default)]
+    pub broke: bool,
+    #[serde(default)]
+    pub start: i64,
+}
+pub const LOAN_KINDS: [&str; 5] = ["Облигации внутреннего займа", "Еврооблигации", "Кредит страны", "Кредит МВФ", "Кредит под залог ренты"];
+
 // non-tax revenue (state companies, rents, fees), % of GDP
 const OTHER_REV: f64 = 2.5;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Budget {
-    pub tax: [f64; NTAX],
-    pub spend: [f64; NSPEND],
+    pub tax: Vec<f64>,
+    pub spend: Vec<f64>,
     // public debt (millions), annual inflation and unemployment (%), last year's real growth (%)
     pub debt: f64,
     pub infl: f64,
@@ -124,12 +222,48 @@ pub struct Budget {
     // the player's monthly history: GDP, population, debt % of GDP, inflation, unemployment, stability
     #[serde(default)]
     pub hist: Vec<[f32; 6]>,
+    // loans with their own creditor, rate and term (the rest of `debt` is old market debt rolled over)
+    #[serde(default)]
+    pub loans: Vec<Loan>,
+    // domestic bonds bought lately crowd out private investment (% of GDP, fading)
+    #[serde(default)]
+    pub crowd: f64,
+    // a default: markets charge more until this day
+    #[serde(default)]
+    pub default_until: i64,
+}
+impl Budget {
+    // a function's spending (% of GDP) from its lines
+    pub fn g(&self, grp: usize) -> f64 {
+        self.spend.iter().zip(LINES.iter()).map(|(v, l)| v * l.w[grp]).sum()
+    }
+    // budgets saved with the four taxes and seven lines: spread them over the new ones
+    pub fn migrate(&mut self) {
+        if self.tax.len() == 4 {
+            let t = self.tax.clone();
+            self.tax = vec![t[0] * 0.7, t[0], t[0] * 1.3, t[1], t[2], t[3], 30.0, 4.0, 0.4, 33.0, 13.0, 0.0];
+        }
+        if self.tax.len() != NTAX {
+            self.tax = TAXES.iter().map(|t| t.def).collect();
+        }
+        if self.spend.len() == 7 {
+            let o = &self.spend;
+            self.spend = split_groups([o[0], o[1], o[2], o[3], o[4], o[5], o[6]]);
+        }
+        if self.spend.len() != NSPEND {
+            self.spend = split_groups([2.0, 4.5, 5.5, 9.0, 3.5, 0.8, 3.5]);
+        }
+    }
+    // old market debt: what is not in a named loan
+    pub fn market_debt(&self) -> f64 {
+        (self.debt - self.loans.iter().map(|l| l.amount).sum::<f64>()).max(0.0)
+    }
 }
 impl Default for Budget {
     fn default() -> Self {
         Budget {
-            tax: TAXES.map(|t| t.def),
-            spend: LINES.map(|l| l.def),
+            tax: TAXES.iter().map(|t| t.def).collect(),
+            spend: split_groups([2.0, 4.5, 5.5, 9.0, 3.5, 0.8, 3.5]),
             debt: 0.0,
             infl: 3.0,
             unemp: 6.0,
@@ -157,6 +291,9 @@ impl Default for Budget {
             mob: 0.0,
             sanc: 0.0,
             hist: Vec::new(),
+            loans: Vec::new(),
+            crowd: 0.0,
+            default_until: 0,
         }
     }
 }
@@ -267,6 +404,9 @@ impl Sim {
             }
         }
         for o in self.nations() {
+            if let Some(Some(b)) = self.g.econ.get_mut(o as usize) {
+                b.migrate();
+            }
             let fresh = self.bud(o).map_or(true, |b| b.k <= 0.0);
             if fresh {
                 self.budget_init(o);
@@ -296,25 +436,10 @@ impl Sim {
         // fiscal side (the player's may already exist: keep its policy, add what is missing)
         if b.months == 0 {
             b.debt = gdp * if pc > 30000.0 { 0.75 } else if pc > 10000.0 { 0.55 } else { 0.45 };
-            b.spend[EDU] = 3.5 + 1.0 * w;
-            b.spend[HEALTH] = 2.5 + 3.0 * w;
-            b.spend[SOCIAL] = (2.0 + 0.45 * old).min(20.0);
-            b.spend[SCI] = 0.3 + 0.8 * w;
-            b.spend[DEF] = (self.g.nat[o as usize].army * self.soldier_cost(o) / gdp * 100.0).clamp(0.6, 8.0);
-            b.spend[DEF] = (b.spend[DEF] * 10.0).round() / 10.0;
+            b.spend = self.default_spend(o, &b);
             b.rate = self.interest_rate(&b, o);
             // taxes set so the state starts with a deficit of ~2 % of GDP, as most real ones do
-            let need = self.spending(&b, o) + b.debt * b.rate / 100.0 - gdp * 0.02;
-            for _ in 0..30 {
-                let r = self.revenue(&b, o);
-                let f = (need / r.max(1.0)).clamp(0.9, 1.1);
-                for k in 0..NTAX {
-                    b.tax[k] = (b.tax[k] * f).clamp(0.0, TAXES[k].max);
-                }
-            }
-            for k in 0..NTAX {
-                b.tax[k] = (b.tax[k] * 2.0).round() / 2.0;
-            }
+            self.fit_taxes(&mut b, o, 2.0);
         }
         // productivity calibrated so the production function gives today's non-commodity GDP
         b.gap = 0.0;
@@ -323,7 +448,7 @@ impl Sim {
         b.rev = self.revenue(&b, o);
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
-        b.interest = b.debt * b.rate / 100.0;
+        b.interest = self.interest_total(&b, o);
         self.set_bud(o, b);
     }
     // people at work (millions of person-years are not needed: the scale cancels in the calibration)
@@ -333,6 +458,37 @@ impl Sim {
     // potential output of the production function (millions a year)
     fn potential(&self, b: &Budget, o: u16) -> f64 {
         b.tfp * b.k.max(1.0).powf(ALPHA) * (b.hc * b.human * self.labour(b, o)).max(1.0).powf(1.0 - ALPHA)
+    }
+    // the usual spending of a country this rich and this old (% of GDP by line); defence pays the present army
+    pub fn default_spend(&self, o: u16, b: &Budget) -> Vec<f64> {
+        let gdp = self.income(o).max(1.0);
+        let w = (self.gdp_pc(o) / 40000.0).clamp(0.0, 1.0);
+        let def = (self.g.nat[o as usize].army * self.soldier_cost(o) / gdp * 100.0).clamp(0.6, 8.0) / 0.92;
+        let mut v = split_groups([def, 3.5 + 1.0 * w, 2.5 + 3.0 * w, self.social_need(b).min(20.0), 3.5, 0.3 + 0.8 * w, 3.5]);
+        for x in v.iter_mut() {
+            *x = (*x * 10.0).round() / 10.0;
+        }
+        v
+    }
+    // the main taxes (income, profit, VAT, contributions) scaled together so the deficit is `deficit` % of GDP
+    pub fn fit_taxes(&self, b: &mut Budget, o: u16, deficit: f64) {
+        let gdp = self.income(o).max(1.0);
+        let need = self.spending(b, o) + self.interest_total(b, o) - gdp * deficit / 100.0;
+        for _ in 0..40 {
+            let r = self.revenue(b, o);
+            let f = (need / r.max(1.0)).clamp(0.9, 1.1);
+            for k in 0..=T_SOC {
+                b.tax[k] = (b.tax[k] * f).clamp(0.0, TAXES[k].max);
+            }
+        }
+        for k in 0..=T_SOC {
+            b.tax[k] = (b.tax[k] * 2.0).round() / 2.0;
+        }
+    }
+    // interest a year: the old market debt at the market rate, every loan at its own
+    pub fn interest_total(&self, b: &Budget, o: u16) -> f64 {
+        let market = b.market_debt() * self.interest_rate(b, o) / 100.0;
+        market + b.loans.iter().map(|l| l.amount * l.rate / 100.0).sum::<f64>()
     }
     // what one soldier costs the state a year (millions): pay, kit and training follow the country's wages
     pub fn soldier_cost(&self, o: u16) -> f64 {
@@ -350,25 +506,39 @@ impl Sim {
     // share of taxes actually collected: weak states lose much to evasion and the shadow economy
     fn compliance(&self, b: &Budget, o: u16) -> f64 {
         let n = &self.g.nat[o as usize];
-        (0.6 + 0.3 * n.stab / 100.0 + 0.05 * (b.spend[ADMIN] - 3.5) + if self.gdp_pc(o) > 20000.0 { 0.1 } else { 0.0 }).clamp(0.35, 0.98)
+        (0.6 + 0.3 * n.stab / 100.0 + 0.05 * (b.g(ADMIN) - 3.5) + if self.gdp_pc(o) > 20000.0 { 0.1 } else { 0.0 }).clamp(0.35, 0.98)
     }
     // revenue by tax (millions a year); high rates shrink their own base (the Laffer effect)
     pub fn tax_revenue(&self, b: &Budget, o: u16) -> Vec<f64> {
         let gdp = self.income(o);
         let c = self.compliance(b, o);
+        // the mining tax is levied on the value of what is extracted (less the rent pledged to creditors)
+        let mining = (self.nation_rva(o) - self.pledged_rent(b)).max(0.0);
         (0..NTAX)
             .map(|k| {
-                let r = b.tax[k] / 100.0;
-                gdp * TAXES[k].base * r * (1.0 - 0.9 * r * r).max(0.1) * c
+                let r = b.tax.get(k).copied().unwrap_or(0.0) / 100.0;
+                let base = if k == T_NDPI { mining } else { gdp * TAXES[k].base };
+                base * r * (1.0 - TAXES[k].laffer * r * r).max(0.1) * c
             })
             .collect()
     }
     pub fn revenue(&self, b: &Budget, o: u16) -> f64 {
-        self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0 + self.res_rent(o)
+        self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0
     }
-    // royalties and state oil and mining companies: about a third of the value of what is extracted
+    // what the mining tax brings
     pub fn res_rent(&self, o: u16) -> f64 {
-        self.terr(o).iter().map(|&r| self.g.rva.get(r as usize).copied().unwrap_or(0.0)).sum::<f64>() * 0.33
+        match self.bud(o) {
+            Some(b) => self.tax_revenue(b, o)[T_NDPI],
+            None => 0.0,
+        }
+    }
+    // mining rent of regions pledged against loans, or handed over as concessions after a default: it goes to the
+    // creditor, not the budget
+    fn pledged_rent(&self, b: &Budget) -> f64 {
+        let rent = |r: i64| self.g.rva.get(r as usize).copied().unwrap_or(0.0) * 0.5;
+        let p = self.g.player;
+        b.loans.iter().filter(|l| l.region >= 0).map(|l| rent(l.region)).sum::<f64>()
+            + self.g.conc.iter().filter(|c| self.g.owner.get(c[0] as usize) == Some(&p)).map(|c| rent(c[0])).sum::<f64>()
     }
     // what the army and divisions cost a year: the defence line never falls below it
     pub fn army_upkeep(&self, o: u16) -> f64 {
@@ -378,7 +548,7 @@ impl Sim {
     pub fn budget_line_cost(&self, b: &Budget, o: u16, k: usize) -> f64 {
         let v = self.income(o) * b.spend[k] / 100.0;
         // the player's army is paid from this line (the computer nations pay theirs from their war chest)
-        if k == DEF && o == self.g.player {
+        if k == L_DEF && o == self.g.player {
             v.max(self.army_upkeep(o))
         } else {
             v
@@ -404,7 +574,9 @@ impl Sim {
         // markets look at the primary deficit (before interest): otherwise interest would feed on itself
         let deficit = ((b.exp - b.rev) / gdp * 100.0).max(0.0);
         let war = if self.at_war_any(o) { 1.5 } else { 0.0 };
-        (1.0 + 1.0 * b.infl.max(0.0) + 0.02 * dg + 0.25 * deficit + 0.08 * (dg - 100.0).max(0.0) + 0.08 * (60.0 - stab).max(0.0) + war).clamp(0.5, 45.0)
+        // after a default the markets charge a lot more for years
+        let burnt = if b.default_until > self.g.day { 6.0 } else { 0.0 };
+        (1.0 + 1.0 * b.infl.max(0.0) + 0.02 * dg + 0.25 * deficit + 0.08 * (dg - 100.0).max(0.0) + 0.08 * (60.0 - stab).max(0.0) + war + burnt).clamp(0.5, 45.0)
     }
     fn at_war_any(&self, o: u16) -> bool {
         if o == self.g.player {
@@ -415,7 +587,7 @@ impl Sim {
     }
     fn deficit_pct(&self, b: &Budget, o: u16) -> f64 {
         let gdp = self.income(o).max(1.0);
-        (self.spending(b, o) + b.debt * b.rate / 100.0 - self.revenue(b, o)) / gdp * 100.0
+        (self.spending(b, o) + self.interest_total(b, o) - self.revenue(b, o)) / gdp * 100.0
     }
     // the target of the output gap (% of potential): fiscal impulse, real interest rate, confidence, war
     fn gap_target(&self, b: &Budget, o: u16) -> f64 {
@@ -439,12 +611,13 @@ impl Sim {
     // split into its inputs, plus the demand gap moving toward its target
     pub fn growth_factors(&self, b: &Budget, o: u16) -> Vec<Factor> {
         let gdp = self.income(o).max(1.0);
-        let invest = (b.inv + b.spend[INFRA]) / 100.0 * gdp;
+        let invest = (b.inv + b.g(INFRA)) / 100.0 * gdp;
         let dk = (invest - DEPREC * b.k) / b.k.max(1.0);
         let popg = (b.birth - b.death) / 1000.0;
         let ageing = -0.02 * (b.age[2] - 0.15).max(0.0) * 10.0;
         let dh = self.human_target(b) / b.human.max(0.1) - 1.0;
-        let da = self.tfp_growth(b, o);
+        let (cust, subs) = self.policy_tfp(b);
+        let da = self.tfp_growth(b, o) - cust - subs;
         let gap_move = (self.gap_target(b, o) - b.gap) * 0.85;
         let p = &self.g.market.price;
         let mut f: Vec<Factor> = vec![
@@ -452,6 +625,8 @@ impl Sim {
             ("Рабочая сила (демография)", (1.0 - ALPHA) * (popg + ageing / 100.0) * 100.0),
             ("Человеческий капитал", (1.0 - ALPHA) * (dh / 10.0) * 100.0),
             ("Производительность (технологии)", da * 100.0),
+            ("Пошлины (меньше торговли)", cust * 100.0),
+            ("Субсидии промышленности и селу", subs * 100.0),
             ("Спрос (бюджет, ставки)", gap_move),
         ];
         if b.resva > 0.0 && gdp > 0.0 {
@@ -474,7 +649,16 @@ impl Sim {
         f
     }
     fn human_target(&self, b: &Budget) -> f64 {
-        b.spend[EDU] / 4.5 * (0.7 + 0.3 * b.spend[HEALTH] / 5.5)
+        b.g(EDU) / 4.5 * (0.7 + 0.3 * b.g(HEALTH) / 5.5)
+    }
+    // productivity effects of trade and industrial policy: tariffs cut trade (~-0.06 pt a year per point above
+    // 4 %), subsidies help a little (and less the more is spent)
+    fn policy_tfp(&self, b: &Budget) -> (f64, f64) {
+        let t = |k: usize| b.tax.get(k).copied().unwrap_or(0.0);
+        let s = |k: usize| b.spend.get(k).copied().unwrap_or(0.0);
+        let cust = -(t(T_CUST) - 4.0) * 0.0006;
+        let subs = (s(L_IND).sqrt() - 0.63) * 0.002 + (s(L_AGRI).sqrt() - 0.63) * 0.0008;
+        (cust, subs)
     }
     // productivity growth a year: the frontier's ~1 %, catch-up for poorer economies, science, institutions,
     // high inflation and taxes as drags
@@ -482,11 +666,14 @@ impl Sim {
         let pc = self.gdp_pc(o);
         let stab = self.g.nat[o as usize].stab;
         let catch = 0.018 * (1.0 - (pc / 60000.0).min(1.0)).powf(1.5);
-        let sci = (b.spend[SCI] - 0.8) * 0.003;
+        let sci = (b.g(SCI) - 0.8) * 0.003;
         let inst = (stab - 60.0) * 0.0002;
         let infl = -(b.infl - 6.0).max(0.0) * 0.0008;
         let tax = -(self.tax_burden(b, o) - 30.0).max(0.0) * 0.0004;
-        0.01 + catch + sci + inst + infl + tax
+        // the rich leave and stop investing when the top income tax or a wealth tax is high
+        let top = -(b.tax[T_HIGH] - 35.0).max(0.0) * 0.0002 - b.tax[T_WEALTH] * 0.0015;
+        let (cust, subs) = self.policy_tfp(b);
+        0.01 + catch + sci + inst + infl + tax + top + cust + subs
     }
     // a month of a nation's economy
     pub fn econ_month(&mut self, o: u16) {
@@ -521,22 +708,28 @@ impl Sim {
         b.rev = self.revenue(&b, o);
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
-        b.interest = b.debt * b.rate / 100.0;
+        b.interest = self.interest_total(&b, o);
         // the computer nations' deficits are borrowed directly (the player's go through the treasury)
         if o != me {
             b.debt = (b.debt + (b.exp + b.interest - b.rev) / 12.0).max(0.0);
+        } else {
+            self.loans_month(&mut b, o);
         }
+        b.crowd *= 0.9;
         // private investment follows the cost of money, the profit tax and confidence
         let base = START.iter().find(|x| x.0 == self.w.nations[o as usize].iso).map(|x| x.3).unwrap_or(20.0);
         let stab = self.g.nat[o as usize].stab;
-        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.15 * (b.tax[1] - 20.0) + 0.1 * (stab - 60.0) - if self.at_war_any(o) { 3.0 } else { 0.0 }).clamp(5.0, 45.0);
+        // ... and the taxes on profit, dividends and wealth, and the state's own borrowing at home
+        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.15 * (b.tax[T_CORP] - 20.0) - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0)
+            - if self.at_war_any(o) { 3.0 } else { 0.0 })
+        .clamp(5.0, 45.0);
         b.inv += (inv_t - b.inv) * 0.05;
         // capital, human capital, public capital, productivity
-        b.k += ((b.inv + b.spend[INFRA]) / 100.0 * gdp - DEPREC * b.k) / 12.0;
+        b.k += ((b.inv + b.g(INFRA)) / 100.0 * gdp - DEPREC * b.k) / 12.0;
         b.human += (self.human_target(&b) - b.human) / 120.0;
-        b.capital += (b.spend[INFRA] / 3.5 - b.capital) / 60.0;
+        b.capital += (b.g(INFRA) / 3.5 - b.capital) / 60.0;
         b.tfp *= 1.0 + self.tfp_growth(&b, o) / 12.0;
-        self.g.nat[o as usize].tech += b.spend[SCI] * 0.0015 * b.human.max(0.3);
+        self.g.nat[o as usize].tech += b.g(SCI) * 0.0015 * b.human.max(0.3);
         // demography: births, deaths and ageing of the three age groups; regions follow the total
         let pop = self.pop_of(o).max(1.0);
         let (mut p0, mut p1, mut p2) = (pop * b.age[0], pop * b.age[1], pop * b.age[2]);
@@ -557,7 +750,10 @@ impl Sim {
         // the demographic transition: births fall about a quarter for every doubling of income (UN WPP)
         let birth_t = (b.birth0 * (b.pc0 / pc.max(100.0)).powf(0.4)).clamp(5.0, 50.0);
         b.birth += (birth_t - b.birth) / 600.0;
-        let death_t = (3.0 + 0.35 * b.age[2] * 100.0 - (b.spend[HEALTH] - 5.0) * 0.4 + if self.at_war_any(o) { 1.0 } else { 0.0 }).max(3.0);
+        // deaths: age, health care, clean air and water, and fewer drinkers and smokers when excise is high
+        let death_t = (3.0 + 0.35 * b.age[2] * 100.0 - (b.g(HEALTH) - 5.0) * 0.4 - (b.spend[L_ECO] - 0.4) * 0.5 - (b.tax[T_EXC] - 30.0) * 0.008
+            + if self.at_war_any(o) { 1.0 } else { 0.0 })
+        .max(3.0);
         b.death += (death_t - b.death) / 120.0;
         // output: potential from the production function, the gap moving toward its demand target
         b.gap += (self.gap_target(&b, o) - b.gap) * 0.15;
@@ -588,13 +784,22 @@ impl Sim {
         let infl_t = 3.0 + 0.5 * b.gap + 0.6 * (deficit - 3.0).max(0.0) + 0.5 * b.tot.max(0.0) + if self.at_war_any(o) { 2.0 } else { 0.0 };
         b.infl += (infl_t - b.infl) * 0.08;
         // unemployment (Okun): a negative gap puts people out of work
-        let natural = 5.0 + 0.08 * (b.tax[3] - 14.0).max(0.0) + 0.05 * (b.tax[0] - 25.0).max(0.0);
+        let natural = 5.0 + 0.08 * (b.tax[T_SOC] - 14.0).max(0.0) + 0.05 * (b.tax[T_LOW] - 15.0).max(0.0) - 0.3 * (b.spend[L_IND] - 0.4).max(0.0);
         b.unemp += (natural - 0.5 * b.gap - b.unemp) * 0.1;
         b.unemp = b.unemp.clamp(1.5, 40.0);
         // stability: welfare against what an ageing population needs, health and order calm people; taxes,
         // prices and joblessness anger them
         let burden = self.tax_burden(&b, o);
-        let ds = (b.spend[SOCIAL] - self.social_need(&b)) * 0.06 + (b.spend[HEALTH] - 5.5) * 0.05 + (b.spend[ADMIN] - 3.5) * 0.08
+        // ... and who pays: the poor (low income tax, VAT, excise), owners (property), farmers, culture
+        let t = &b.tax;
+        let ds = (b.g(SOCIAL) - self.social_need(&b)) * 0.06 + (b.g(HEALTH) - 5.5) * 0.05 + (b.g(ADMIN) - 3.5) * 0.08
+            - (t[T_LOW] - 10.0).max(0.0) * 0.02
+            - (t[T_VAT] - 18.0).max(0.0) * 0.02
+            - (t[T_PROP] - 0.5).max(0.0) * 0.3
+            - (t[T_EXC] - 40.0).max(0.0) * 0.004
+            + (b.spend[L_AGRI] - 0.4) * 0.05
+            + (b.spend[L_ECO] - 0.4) * 0.03
+            + (b.spend[L_CULT] - 0.4) * 0.06
             - (burden - 30.0).max(0.0) * 0.04
             - (b.infl - 6.0).max(0.0) * 0.08
             - (b.unemp - 8.0).max(0.0) * 0.1;
@@ -604,7 +809,7 @@ impl Sim {
         n.stab = (n.stab + ds * f).clamp(0.0, 100.0);
         // the player's army follows what the defence budget can keep
         if o == me {
-            let can = (gdp * b.spend[DEF] / 100.0 - self.div_upkeep(o) * 12.0).max(0.0) / self.soldier_cost(o);
+            let can = (gdp * b.spend[L_DEF] / 100.0 - self.div_upkeep(o) * 12.0).max(0.0) / self.soldier_cost(o);
             let a = self.g.nat[o as usize].army;
             self.g.nat[o as usize].army = a + (can - a) * 0.02;
         } else {
@@ -626,24 +831,32 @@ impl Sim {
         let gdp = self.income(o).max(1.0);
         let deficit = self.deficit_pct(b, o);
         let dg = b.debt / gdp * 100.0;
+        // scale every line of a function by `f`
+        let scale = |b: &mut Budget, grp: usize, f: f64| {
+            for (i, l) in LINES.iter().enumerate() {
+                if l.w[grp] > 0.0 {
+                    b.spend[i] = (b.spend[i] * f).clamp(0.0, l.max);
+                }
+            }
+        };
         if deficit > 4.0 || (dg > 90.0 && deficit > 1.0) {
-            // raise the lowest tax half a point and trim the biggest line a little
-            let k = (0..NTAX).min_by(|&a, &c| (b.tax[a] / TAXES[a].max).partial_cmp(&(b.tax[c] / TAXES[c].max)).unwrap()).unwrap_or(2);
+            // raise the lowest main tax half a point and trim welfare and investment a little
+            let k = (0..=T_SOC).min_by(|&a, &c| (b.tax[a] / TAXES[a].max).partial_cmp(&(b.tax[c] / TAXES[c].max)).unwrap()).unwrap_or(T_VAT);
             b.tax[k] = (b.tax[k] + 0.5).min(TAXES[k].max);
-            b.spend[SOCIAL] = (b.spend[SOCIAL] - 0.1).max(1.0);
-            b.spend[INFRA] = (b.spend[INFRA] - 0.1).max(1.0);
+            scale(b, SOCIAL, 0.99);
+            scale(b, INFRA, 0.98);
         } else if deficit < 0.5 && dg < 60.0 {
-            b.spend[EDU] = (b.spend[EDU] + 0.05).min(LINES[EDU].max);
-            b.spend[INFRA] = (b.spend[INFRA] + 0.05).min(LINES[INFRA].max);
+            scale(b, EDU, 1.01);
+            scale(b, INFRA, 1.015);
         }
         let need = self.social_need(b);
-        if b.spend[SOCIAL] < need - 1.0 && deficit < 4.0 {
-            b.spend[SOCIAL] += 0.1;
+        if b.g(SOCIAL) < need - 1.0 && deficit < 4.0 {
+            scale(b, SOCIAL, 1.01);
         }
         if self.at_war_any(o) {
-            b.spend[DEF] = (b.spend[DEF] + 0.2).min(10.0);
-        } else if b.spend[DEF] > 4.0 {
-            b.spend[DEF] -= 0.05;
+            b.spend[L_DEF] = (b.spend[L_DEF] + 0.2).min(10.0);
+        } else if b.spend[L_DEF] > 4.0 {
+            b.spend[L_DEF] -= 0.05;
         }
     }
     // a month of every nation's economy
@@ -790,7 +1003,7 @@ impl Sim {
     pub fn budget_daily(&self) -> Option<f64> {
         let p = self.g.player;
         let b = self.bud(p)?;
-        Some((self.revenue(b, p) - self.spending(b, p) - b.debt * b.rate / 100.0) / 365.0)
+        Some((self.revenue(b, p) - self.spending(b, p) - self.interest_total(b, p)) / 365.0)
     }
     // the treasury ran dry: the state borrows to pay its bills
     pub fn budget_cover(&mut self) {
@@ -803,88 +1016,262 @@ impl Sim {
             }
         }
     }
-    // the player's commands: "tax" k ±0.5 pt, "spend" k ±0.1 pt (given in tenths), borrow / repay 1 % of GDP
+    // the player's commands. Budget: "tax"/"spend" k ±1 step, "taxset"/"spendset" k to a value (tenths),
+    // "preset" k. Debt: "dom" / "euro" / "imf" amount (tenths of a % of GDP) for a term (years), "country"
+    // lender amount term, "coll" region lender amount, "repayloan" i, "default" i, "borrow" / "repay" 1 %.
     pub fn budget_cmd(&mut self, what: &str, k: i64, d: i64) {
+        self.budget_cmd3(what, k, d, 0)
+    }
+    pub fn budget_cmd3(&mut self, what: &str, k: i64, d: i64, e: i64) {
         let p = self.g.player;
         if self.bud(p).is_none() {
             self.econ_init_all();
         }
         let Some(mut b) = self.bud(p).cloned() else { return };
-        let gdp = self.income(p);
+        b.migrate();
+        let gdp = self.income(p).max(1.0);
         let money = self.g.nat[p as usize].money;
+        let ku = k as usize;
         match what {
-            "tax" if (k as usize) < NTAX => {
-                let t = &TAXES[k as usize];
-                b.tax[k as usize] = (b.tax[k as usize] + d as f64 * 0.5).clamp(0.0, t.max);
+            "tax" if ku < NTAX => {
+                let st = if TAXES[ku].max <= 5.0 { 0.1 } else { 0.5 };
+                b.tax[ku] = ((b.tax[ku] + d as f64 * st) * 10.0).round() / 10.0;
+                b.tax[ku] = b.tax[ku].clamp(0.0, TAXES[ku].max);
             }
-            "spend" if (k as usize) < NSPEND => {
-                let l = &LINES[k as usize];
-                b.spend[k as usize] = ((b.spend[k as usize] + d as f64 * 0.1) * 10.0).round() / 10.0;
-                b.spend[k as usize] = b.spend[k as usize].clamp(0.0, l.max);
+            "taxset" if ku < NTAX => b.tax[ku] = (d as f64 / 10.0).clamp(0.0, TAXES[ku].max),
+            "spend" if ku < NSPEND => {
+                b.spend[ku] = ((b.spend[ku] + d as f64 * 0.1) * 10.0).round() / 10.0;
+                b.spend[ku] = b.spend[ku].clamp(0.0, LINES[ku].max);
             }
-            "borrow" => {
-                let v = gdp * 0.01;
-                b.debt += v;
-                self.g.nat[p as usize].money += v;
-            }
-            // a ready budget: spending lines set for a goal, taxes fitted to the deficit it accepts
+            "spendset" if ku < NSPEND => b.spend[ku] = (d as f64 / 10.0).clamp(0.0, LINES[ku].max),
+            // a ready budget: functions set for a goal, split among their lines, taxes fitted to the deficit
             "preset" => {
                 let need = self.social_need(&b);
-                let (lines, deficit): ([f64; NSPEND], f64) = match k {
+                let w = (self.gdp_pc(p) / 40000.0).clamp(0.0, 1.0);
+                let def = b.spend[L_DEF] / 0.92;
+                let (grp, extra, deficit): ([f64; NGRP], [f64; 5], f64) = match k {
                     // a welfare state: schools, hospitals and pensions first, paid by higher taxes
-                    1 => ([1.5, 6.0, 8.0, need + 3.0, 3.0, 1.5, 3.5], 1.5),
-                    // a war economy: a quarter of the budget to defence, a bigger deficit
-                    2 => ([8.0, 3.5, 4.0, (need - 1.0).max(2.0), 3.0, 1.2, 3.0], 4.0),
-                    // growth: roads, science and schools, lower profit tax, a moderate deficit
-                    3 => ([2.0, 5.5, 5.0, (need - 1.0).max(2.0), 6.0, 2.5, 3.0], 3.0),
-                    // austerity: every line cut, a surplus to pay the debt down
-                    4 => {
-                        let mut l = b.spend;
-                        for (i, x) in l.iter_mut().enumerate() {
-                            if i != DEF {
-                                *x *= 0.85;
-                            }
-                        }
-                        (l, -1.0)
-                    }
+                    1 => ([1.5, 6.0, 8.0, need + 3.0, 3.0, 1.5, 3.5], [0.6, 0.4, 0.8, 0.6, 0.4], 1.5),
+                    // a war economy: a big army, industry for the front, a bigger deficit
+                    2 => ([8.0, 3.5, 4.0, (need - 1.0).max(2.0), 3.0, 1.2, 3.0], [0.4, 1.5, 0.2, 0.2, 0.0], 4.0),
+                    // growth: roads, energy, science and universities, help to industry, a moderate deficit
+                    3 => ([def.min(3.0), 5.5, 5.0, (need - 1.0).max(2.0), 6.0, 2.5, 3.0], [0.5, 1.0, 0.4, 0.3, 0.1], 3.0),
+                    // austerity: every function cut, a surplus to pay the debt down
+                    4 => ([def, b.g(EDU) * 0.85, b.g(HEALTH) * 0.85, b.g(SOCIAL) * 0.85, b.g(INFRA) * 0.85, b.g(SCI) * 0.85, b.g(ADMIN) * 0.85], [0.2, 0.2, 0.2, 0.2, 0.0], -1.0),
                     // balanced: the usual shares for a country this rich
-                    _ => {
-                        let w = (self.gdp_pc(p) / 40000.0).clamp(0.0, 1.0);
-                        ([b.spend[DEF], 3.5 + w, 2.5 + 3.0 * w, need, 3.5, 0.3 + 0.8 * w, 3.5], 1.0)
-                    }
+                    _ => ([def, 3.5 + w, 2.5 + 3.0 * w, need, 3.5, 0.3 + 0.8 * w, 3.5], [0.4, 0.4, 0.4, 0.4, 0.1], 1.0),
                 };
+                let mut v = split_groups(grp);
+                v[L_AGRI] = extra[0];
+                v[L_IND] = extra[1];
+                v[L_ECO] = extra[2];
+                v[L_CULT] = extra[3];
+                v[L_AID] = extra[4];
                 for i in 0..NSPEND {
-                    b.spend[i] = ((lines[i].clamp(0.0, LINES[i].max)) * 10.0).round() / 10.0;
+                    b.spend[i] = ((v[i].clamp(0.0, LINES[i].max)) * 10.0).round() / 10.0;
                 }
                 if k == 3 {
-                    b.tax[1] = (b.tax[1] - 5.0).max(5.0);
+                    b.tax[T_CORP] = (b.tax[T_CORP] - 5.0).max(5.0);
                 }
-                // fit the taxes so the deficit is what the plan accepts
                 b.rate = self.interest_rate(&b, p);
-                let target = self.spending(&b, p) + b.debt * b.rate / 100.0 - gdp * deficit / 100.0;
-                for _ in 0..40 {
-                    let r = self.revenue(&b, p);
-                    let f = (target / r.max(1.0)).clamp(0.9, 1.1);
-                    for t in 0..NTAX {
-                        b.tax[t] = (b.tax[t] * f).clamp(0.0, TAXES[t].max);
-                    }
-                }
-                for t in 0..NTAX {
-                    b.tax[t] = (b.tax[t] * 2.0).round() / 2.0;
-                }
+                self.fit_taxes(&mut b, p, deficit);
             }
+            // old quick actions: borrow / repay 1 % of GDP at the market rate
+            "borrow" => self.take_loan(&mut b, 0, -1, -1, gdp * 0.01, 5),
             "repay" => {
-                let v = (gdp * 0.01).min(money).min(b.debt).max(0.0);
+                let v = (gdp * 0.01).min(money).min(b.market_debt()).max(0.0);
                 b.debt -= v;
                 self.g.nat[p as usize].money -= v;
+            }
+            // bonds sold at home: households and banks buy them (they crowd out private investment)
+            "dom" => {
+                let v = gdp * (d as f64 / 1000.0).clamp(0.001, 0.1);
+                self.take_loan(&mut b, 0, -1, -1, v, e.clamp(1, 30));
+                b.crowd += v / gdp * 100.0;
+            }
+            // eurobonds: the world market, cheaper while the country is trusted, shut under heavy sanctions
+            "euro" => {
+                if b.sanc > 0.3 || b.default_until > self.g.day {
+                    self.toast("Мировые рынки закрыты для вас: санкции или недавний дефолт");
+                } else {
+                    let v = gdp * (d as f64 / 1000.0).clamp(0.001, 0.1);
+                    self.take_loan(&mut b, 1, -1, -1, v, e.clamp(1, 30));
+                }
+            }
+            // the IMF: cheap, at most 10 % of GDP, on condition that the deficit comes down within two years;
+            // the West must not be hostile
+            "imf" => {
+                let us = self.w.nations.iter().position(|n| n.iso == "us").map(|i| i as u16);
+                let hostile = us.map_or(false, |u| self.view_of(u, p).0 < -30.0);
+                let have: f64 = b.loans.iter().filter(|l| l.kind == 3).map(|l| l.amount).sum();
+                let v = gdp * (d as f64 / 1000.0).clamp(0.001, 0.1);
+                if hostile {
+                    self.toast("МВФ отказывает: Запад против вас");
+                } else if have + v > gdp * 0.1 {
+                    self.toast("МВФ даёт не больше 10% ВВП");
+                } else {
+                    self.take_loan(&mut b, 3, -1, -1, v, e.clamp(1, 10));
+                }
+            }
+            // a loan from a country: its rate follows what it thinks of us; it must have the money
+            "country" => {
+                let lender = k as u16;
+                let v = gdp * (e as f64 / 1000.0).clamp(0.001, 0.1);
+                match self.lender_rate(lender, p) {
+                    Err(why) => self.toast(why),
+                    Ok(_) if self.g.nat[lender as usize].money < v => self.toast(format!("У {} нет столько свободных денег", self.nm(lender))),
+                    Ok(_) => {
+                        self.g.nat[lender as usize].money -= v;
+                        self.take_loan(&mut b, 2, lender as i64, -1, v, d.clamp(1, 30));
+                        *self.g.rel.entry(lender).or_insert(0.0) += 5.0;
+                    }
+                }
+            }
+            // a loan against a region's mining rent: cheap, paid from that rent; the lender gets the rent until
+            // it is repaid (and for good, after a default)
+            "coll" => {
+                let r = k as usize;
+                let lender = e as u16;
+                let rent = self.g.rva.get(r).copied().unwrap_or(0.0) * 0.5;
+                let v = (rent * 5.0).min(gdp * 0.1);
+                if r >= self.g.owner.len() || self.g.owner[r] != p || rent <= 0.0 {
+                    self.toast("В регионе нет ренты для залога");
+                } else if b.loans.iter().any(|l| l.region == r as i64) {
+                    self.toast("Рента этого региона уже в залоге");
+                } else {
+                    match self.lender_rate(lender, p) {
+                        Err(why) => self.toast(why),
+                        Ok(_) if self.g.nat[lender as usize].money < v => self.toast(format!("У {} нет столько свободных денег", self.nm(lender))),
+                        Ok(_) => {
+                            self.g.nat[lender as usize].money -= v;
+                            self.take_loan(&mut b, 4, lender as i64, r as i64, v, d.clamp(3, 15));
+                        }
+                    }
+                }
+            }
+            "repayloan" if ku < b.loans.len() => {
+                let v = b.loans[ku].amount;
+                if money < v {
+                    self.toast("В казне не хватает денег на досрочное погашение");
+                } else {
+                    let l = b.loans.remove(ku);
+                    b.debt = (b.debt - v).max(0.0);
+                    self.g.nat[p as usize].money -= v;
+                    if l.lender >= 0 {
+                        self.g.nat[l.lender as usize].money += v;
+                        *self.g.rel.entry(l.lender as u16).or_insert(0.0) += 3.0;
+                    }
+                    self.toast(format!("Долг погашен: ${}", crate::sim::fmt(v)));
+                }
+            }
+            // a default: the debt is gone, the lender is furious, markets charge far more for three years, a
+            // pledged region's rent stays with the lender for good
+            "default" if ku < b.loans.len() => {
+                let l = b.loans.remove(ku);
+                b.debt = (b.debt - l.amount).max(0.0);
+                b.default_until = self.g.day + 3 * 360;
+                if l.lender >= 0 {
+                    self.g.rel.insert(l.lender as u16, -70.0);
+                }
+                if l.region >= 0 && l.lender >= 0 {
+                    self.g.conc.push([l.region, l.lender]);
+                }
+                let who = if l.lender >= 0 { self.nm(l.lender as u16).to_string() } else { "держатели облигаций".into() };
+                let msg = format!("Дефолт: ${} не будет выплачено ({}). Рынки поднимут ставки на 3 года", crate::sim::fmt(l.amount), who);
+                self.add_log(msg.clone());
+                self.toast(msg);
+                let n = &mut self.g.nat[p as usize];
+                n.stab -= if l.kind == 0 { 10.0 } else { 3.0 };
             }
             _ => {}
         }
         b.rev = self.revenue(&b, p);
         b.exp = self.spending(&b, p);
         b.rate = self.interest_rate(&b, p);
-        b.interest = b.debt * b.rate / 100.0;
+        b.interest = self.interest_total(&b, p);
         self.set_bud(p, b);
         self.dirty_ui = true;
+    }
+    // what a country charges to lend to `p` (% a year), or why it will not: friends lend cheap, the hostile not
+    // at all
+    pub fn lender_rate(&self, lender: u16, p: u16) -> Result<f64, String> {
+        if lender == p || (lender as usize) >= self.w.nations.len() || self.terr(lender).is_empty() {
+            return Err("Такого кредитора нет".into());
+        }
+        if self.g.war.contains(&lender) {
+            return Err(format!("{} воюет с вами", self.nm(lender)));
+        }
+        let v = self.view_of(lender, p).0;
+        if v < -10.0 {
+            return Err(format!("{} не даёт в долг: слишком плохие отношения", self.nm(lender)));
+        }
+        let base = self.bud(lender).map(|b| b.rate).unwrap_or(4.0).max(2.0);
+        Ok((base + 1.0 + (40.0 - v).max(0.0) / 20.0).clamp(1.5, 18.0))
+    }
+    // a new loan: the money goes to the treasury, the debt grows
+    fn take_loan(&mut self, b: &mut Budget, kind: u8, lender: i64, region: i64, amount: f64, years: i64) {
+        let p = self.g.player;
+        let market = self.interest_rate(b, p);
+        let rate = match kind {
+            0 => market,
+            // eurobonds: a little cheaper while trusted, dearer for a poor or sanctioned country
+            1 => (market - 0.5 + b.sanc * 10.0 + if self.gdp_pc(p) < 10000.0 { 1.5 } else { 0.0 }).max(0.8),
+            3 => 2.5,
+            2 => self.lender_rate(lender as u16, p).unwrap_or(market),
+            // against a pledge: two points below what the lender would ask
+            _ => (self.lender_rate(lender as u16, p).unwrap_or(market) - 2.0).max(1.0),
+        };
+        b.loans.push(Loan { kind, lender, region, amount, rate, months: years * 12, broke: false, start: self.g.day });
+        b.debt += amount;
+        self.g.nat[p as usize].money += amount;
+        let what = match kind {
+            0 => format!("Выпущены облигации внутреннего займа на {} лет", years),
+            1 => format!("Размещены еврооблигации на {} лет", years),
+            2 => format!("Кредит от «{}» на {} лет", self.nm(lender as u16), years),
+            3 => format!("МВФ дал кредит на {} лет: дефицит должен опуститься ниже 3% за два года", years),
+            _ => format!("Кредит от «{}» под залог ренты «{}» на {} лет", self.nm(lender as u16), self.rn[region as usize], years),
+        };
+        let msg = format!("{}: +${} под {:.1}%", what, crate::sim::fmt(amount), rate);
+        self.add_log(msg.clone());
+        self.toast(msg);
+    }
+    // a month of the player's loans: principal paid back in equal parts (a pledged loan from its rent first),
+    // the IMF checks its condition
+    fn loans_month(&mut self, b: &mut Budget, p: u16) {
+        let gdp = self.income(p).max(1.0);
+        let primary = (self.spending(b, p) - self.revenue(b, p)) / gdp * 100.0;
+        let mut done = Vec::new();
+        for (i, l) in b.loans.iter_mut().enumerate() {
+            let part = l.amount / l.months.max(1) as f64;
+            l.amount -= part;
+            l.months -= 1;
+            b.debt = (b.debt - part).max(0.0);
+            // a pledged region's rent pays it; anything else from the treasury
+            let from_rent = if l.region >= 0 { (self.g.rva.get(l.region as usize).copied().unwrap_or(0.0) * 0.5 / 12.0).min(part) } else { 0.0 };
+            self.g.nat[p as usize].money -= part - from_rent;
+            if l.lender >= 0 {
+                self.g.nat[l.lender as usize].money += part;
+            }
+            if l.kind == 3 && !l.broke && self.g.day - l.start > 720 && primary > 3.0 {
+                l.broke = true;
+                l.rate += 3.0;
+                self.toasts.push("МВФ: условие нарушено, дефицит выше 3%. Ставка по кредиту +3 п.п.".into());
+            }
+            if l.months <= 0 || l.amount <= 1e-6 {
+                done.push(i);
+            }
+        }
+        // concessions: the rent of regions lost to creditors after a default
+        for c in self.g.conc.clone() {
+            if self.g.owner.get(c[0] as usize) == Some(&p) {
+                let v = self.g.rva.get(c[0] as usize).copied().unwrap_or(0.0) * 0.5 / 12.0;
+                self.g.nat[c[1] as usize].money += v;
+            }
+        }
+        for i in done.into_iter().rev() {
+            let l = b.loans.remove(i);
+            let s = format!("Кредит выплачен: {}", LOAN_KINDS[l.kind as usize]);
+            self.add_log(s);
+        }
     }
 }

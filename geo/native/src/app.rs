@@ -967,7 +967,7 @@ impl App {
             for k in 0..crate::econ::NSPEND {
                 rows.push(json!([crate::econ::LINES[k].name, format!("−${}", fmt(m(s.budget_line_cost(b, p, k)))), -1]));
             }
-            rows.push(json!(["Проценты по госдолгу", format!("−${}", fmt(m(b.debt * b.rate / 100.0))), -1]));
+            rows.push(json!(["Проценты по госдолгу", format!("−${}", fmt(m(s.interest_total(b, p)))), -1]));
         } else {
             let gross = s.gross_daily(p) * 30.0;
             let upkeep = n.army * 0.000015 * 30.0;
@@ -1040,7 +1040,7 @@ impl App {
         let sgn = |v: f64| format!("{}{:.1}", if v >= 0.0 { "+" } else { "−" }, v.abs()).replace('.', ",");
         let rev = s.revenue(&b, p);
         let exp = s.spending(&b, p);
-        let interest = b.debt * s.interest_rate(&b, p) / 100.0;
+        let interest = s.interest_total(&b, p);
         let bal = rev - exp - interest;
         let rows = json!([
             ["ВВП", format!("${}", fmt(gdp))],
@@ -1092,10 +1092,54 @@ impl App {
         let col = |i: usize| -> Vec<f64> { b.hist.iter().map(|h| h[i] as f64).collect() };
         let hist = json!({"gdp":col(0),"infl":col(3),"unemp":col(4),"debt":col(2)});
         let market: Vec<Value> = market.into_iter().enumerate().map(|(g, mut v)| { v.as_array_mut().unwrap().push(json!(if m.price[g] > 0.0 { m.price[g] } else { 1.0 })); v }).collect();
-        let taxes: Vec<Value> = taxes.into_iter().enumerate().map(|(k, mut v)| { v["num"] = json!(b.tax[k]); v["max"] = json!(crate::econ::TAXES[k].max); v["val"] = json!(trev[k]); v }).collect();
-        let spend: Vec<Value> = spend.into_iter().enumerate().map(|(k, mut v)| { v["num"] = json!(b.spend[k]); v["max"] = json!(crate::econ::LINES[k].max); v["val"] = json!(s.budget_line_cost(&b, p, k)); v }).collect();
+        let norm = s.default_spend(p, &b);
+        let taxes: Vec<Value> = taxes.into_iter().enumerate().map(|(k, mut v)| {
+            let t = &crate::econ::TAXES[k];
+            v["num"] = json!(b.tax[k]); v["max"] = json!(t.max); v["val"] = json!(trev[k]); v["hint"] = json!(t.hint); v["norm"] = json!(t.def); v["step"] = json!(if t.max <= 5.0 { 0.1 } else { 0.5 });
+            v
+        }).collect();
+        let spend: Vec<Value> = spend.into_iter().enumerate().map(|(k, mut v)| {
+            v["num"] = json!(b.spend[k]); v["max"] = json!(crate::econ::LINES[k].max); v["val"] = json!(s.budget_line_cost(&b, p, k));
+            v["hint"] = json!(crate::econ::LINES[k].hint); v["norm"] = json!(norm[k]); v["step"] = json!(0.1);
+            v
+        }).collect();
+        // debt: every loan, and what can be borrowed where
+        let loans: Vec<Value> = b.loans.iter().enumerate().map(|(i, l)| {
+            let who = if l.lender >= 0 { s.nm(l.lender as u16).to_string() } else if l.kind == 3 { "МВФ".into() } else if l.kind == 1 { "мировой рынок".into() } else { "население и банки".into() };
+            let flag = if l.lender >= 0 { self.flag(l.lender as u16) } else { String::new() };
+            let pledge = if l.region >= 0 { format!(" · залог: рента «{}»", s.rn[l.region as usize]) } else { String::new() };
+            json!({"i":i,"kind":crate::econ::LOAN_KINDS[l.kind as usize],"who":who,"flag":flag,"amount":format!("${}", fmt(l.amount)),"amountv":l.amount,
+                   "rate":format!("{:.1}%", l.rate).replace('.', ","),"left":format!("{} мес.{}", l.months, pledge),"broke":l.broke})
+        }).collect();
+        let market_rate = s.interest_rate(&b, p);
+        let mut big: Vec<u16> = s.nations();
+        big.sort_by(|a, c| s.income(*c).partial_cmp(&s.income(*a)).unwrap_or(std::cmp::Ordering::Equal));
+        let lenders: Vec<Value> = big.iter().filter(|&&o| o != p).take(14).map(|&o| {
+            match s.lender_rate(o, p) {
+                Ok(r) => json!({"o":o,"name":s.nm(o),"flag":self.flag(o),"rate":format!("{:.1}%", r).replace('.', ","),"ok":true,"cash":format!("${}", fmt(s.g.nat[o as usize].money.max(0.0)))}),
+                Err(why) => json!({"o":o,"name":s.nm(o),"flag":self.flag(o),"rate":why,"ok":false,"cash":""}),
+            }
+        }).collect();
+        let mut rents: Vec<(u32, f64)> = s.terr(p).iter().map(|&r| (r, s.g.rva.get(r as usize).copied().unwrap_or(0.0) * 0.5)).filter(|x| x.1 > 1.0).collect();
+        rents.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let pledges: Vec<Value> = rents.iter().take(8).map(|&(r, v)| {
+            let busy = b.loans.iter().any(|l| l.region == r as i64);
+            json!({"r":r,"name":s.rn[r as usize],"rent":format!("${} в год", fmt(v)),"loan":format!("${}", fmt((v * 5.0).min(gdp * 0.1))),"busy":busy})
+        }).collect();
+        let creditors = {
+            let mut m: Vec<(String, f64)> = vec![("Старый рыночный долг".into(), b.market_debt())];
+            for l in &b.loans {
+                let name = if l.lender >= 0 { s.nm(l.lender as u16).to_string() } else { crate::econ::LOAN_KINDS[l.kind as usize].to_string() };
+                if let Some(x) = m.iter_mut().find(|x| x.0 == name) { x.1 += l.amount } else { m.push((name, l.amount)) }
+            }
+            m.into_iter().filter(|x| x.1 > 0.0).map(|(n, v)| json!([n, v])).collect::<Vec<Value>>()
+        };
+        let debt_info = json!({"loans":loans,"lenders":lenders,"pledges":pledges,"creditors":creditors,
+            "dom":format!("{:.1}%", market_rate).replace('.', ","),
+            "euro":if b.sanc > 0.3 || b.default_until > s.g.day { "закрыты".to_string() } else { format!("{:.1}%", (market_rate - 0.5 + b.sanc * 10.0 + if s.gdp_pc(p) < 10000.0 { 1.5 } else { 0.0 }).max(0.8)).replace('.', ",") },
+            "imf":"2,5%","defaulted":b.default_until > s.g.day,"total":format!("${}", fmt(b.debt))});
         let presets = json!(["Сбалансированный", "Социальное государство", "Военная экономика", "Рост и инвестиции", "Жёсткая экономия"]);
-        json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
+        json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"debtinfo":debt_info,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
           "revv":rev,"expv":exp,"intv":interest,"balv":bal,"debtpct":dg,"burden":s.tax_burden(&b, p),
           "rev":format!("+${}", fmt(rev + 0.0)),"exp":format!("−${}", fmt(exp)),"interest":format!("−${}", fmt(interest)),
           "bal":format!("{}${}", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())),"neg":bal < 0.0,
@@ -1123,7 +1167,7 @@ impl App {
             ["Безработица", pct(b.unemp)],
             ["Под ружьём (от рабочей силы)", pct(b.mob)],
             ["Нужно на пенсии и пособия", format!("{} ВВП", pct(s.social_need(&b)))],
-            ["Тратится на соцзащиту", format!("{} ВВП", pct(b.spend[3]))],
+            ["Тратится на соцзащиту", format!("{} ВВП", pct(b.g(3)))],
             ["Стабильность", format!("{:.0}%", s.g.nat[p as usize].stab)]
         ]);
         let mut regs: Vec<u32> = s.terr(p).clone();
@@ -1145,7 +1189,7 @@ impl App {
         } else {
             "Рождаемость падает по мере роста доходов, смертность растёт со старением и падает с расходами на медицину"
         };
-        json!({"rows":rows,"kpi":kpi,"ages":[b.age[0], b.age[1], b.age[2]],"hist":{"pop":histp},"social":[s.social_need(&b), b.spend[3]],"note":note,"lists":[{"title":"Крупнейшие регионы","items":top}]})
+        json!({"rows":rows,"kpi":kpi,"ages":[b.age[0], b.age[1], b.age[2]],"hist":{"pop":histp},"social":[s.social_need(&b), b.g(3)],"note":note,"lists":[{"title":"Крупнейшие регионы","items":top}]})
     }
     // the overview tab: what the country is, its basic figures, its standing and how the great powers see it
     pub fn overview_json(&self) -> Value {
@@ -1213,7 +1257,7 @@ impl App {
         rev.push(json!(["Сырьевая рента", s.res_rent(p)]));
         rev.push(json!(["Прочие доходы", gdp * 0.025]));
         let mut exp: Vec<Value> = (0..crate::econ::NSPEND).map(|k| json!([crate::econ::LINES[k].name, s.budget_line_cost(&b, p, k)])).collect();
-        exp.push(json!(["Проценты по долгу", b.debt * s.interest_rate(&b, p) / 100.0]));
+        exp.push(json!(["Проценты по долгу", s.interest_total(&b, p)]));
         let rsum: f64 = rev.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
         let esum: f64 = exp.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
         // monthly history for the charts
@@ -1473,6 +1517,16 @@ impl App {
             "bborrow" => self.s.budget_cmd("borrow", 0, 0),
             "brepay" => self.s.budget_cmd("repay", 0, 0),
             "bpreset" => self.s.budget_cmd("preset", a, 0),
+            "btaxset" => self.s.budget_cmd("taxset", a, b),
+            "bspendset" => self.s.budget_cmd("spendset", a, b),
+            // debt: amount in tenths of a % of GDP, term in years; a third value comes in the string
+            "bdom" => self.s.budget_cmd3("dom", 0, a, b),
+            "beuro" => self.s.budget_cmd3("euro", 0, a, b),
+            "bimf" => self.s.budget_cmd3("imf", 0, a, b),
+            "bcountry" => self.s.budget_cmd3("country", a, b, sarg.parse().unwrap_or(10)),
+            "bcoll" => self.s.budget_cmd3("coll", a, b, sarg.parse().unwrap_or(0)),
+            "brepayloan" => self.s.budget_cmd("repayloan", a, 0),
+            "bdefault" => self.s.budget_cmd("default", a, 0),
             "pcsign" => {
                 self.s.pc_sign();
                 self.own_seen = 0;

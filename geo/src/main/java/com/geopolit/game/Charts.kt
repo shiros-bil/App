@@ -123,3 +123,52 @@ class StackBar(ctx: Context, private val values: List<Double>, private val color
         c.restore()
     }
 }
+
+// red (bad) through yellow to green (good) for a goodness of 0..1
+fun goodColor(g: Double): Int {
+    val t = g.coerceIn(0.0, 1.0)
+    val (a, b, f) = if (t < 0.5) Triple(intArrayOf(255, 90, 90), intArrayOf(242, 193, 78), t * 2) else Triple(intArrayOf(242, 193, 78), intArrayOf(63, 208, 122), t * 2 - 1)
+    return Color.rgb((a[0] + (b[0] - a[0]) * f).toInt(), (a[1] + (b[1] - a[1]) * f).toInt(), (a[2] + (b[2] - a[2]) * f).toInt())
+}
+
+// a slider: a track filled to the value in the colour of how good the value is, a mark at the usual level, a
+// thumb to drag; the value is reported when the finger lifts (and shown while dragging)
+class SliderView(
+    ctx: Context, private val min: Double, private val max: Double, private var value: Double, private val step: Double,
+    private val norm: Double, private val good: (Double) -> Double, private val onMove: (Double) -> Unit, private val onSet: (Double) -> Unit,
+) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(40, 140, 170, 220) }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * d }
+    private val mark = Paint().apply { color = Color.argb(170, 238, 243, 255); strokeWidth = 2f * d }
+
+    private fun xOf(v: Double): Float {
+        val pad = 12 * d
+        return (pad + (width - 2 * pad) * ((v - min) / (max - min)).coerceIn(0.0, 1.0)).toFloat()
+    }
+    override fun onDraw(c: Canvas) {
+        val cy = height / 2f; val h = 7 * d; val pad = 12 * d
+        c.drawRoundRect(RectF(pad, cy - h / 2, width - pad, cy + h / 2), h / 2, h / 2, track)
+        val col = goodColor(good(value))
+        fill.color = col
+        c.drawRoundRect(RectF(pad, cy - h / 2, maxOf(xOf(value), pad + h), cy + h / 2), h / 2, h / 2, fill)
+        if (norm > min && norm < max) c.drawLine(xOf(norm), cy - 9 * d, xOf(norm), cy + 9 * d, mark)
+        ring.color = col
+        c.drawCircle(xOf(value), cy, 10 * d, thumb)
+        c.drawCircle(xOf(value), cy, 10 * d, ring)
+    }
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        val pad = 12 * d
+        val f = ((e.x - pad) / (width - 2 * pad)).coerceIn(0f, 1f)
+        val v = (Math.round((min + (max - min) * f) / step) * step).coerceIn(min, max)
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); value = v; onMove(v); invalidate() }
+            android.view.MotionEvent.ACTION_MOVE -> { if (v != value) { value = v; onMove(v); invalidate() } }
+            android.view.MotionEvent.ACTION_UP -> { value = v; invalidate(); onSet(v) }
+            android.view.MotionEvent.ACTION_CANCEL -> invalidate()
+        }
+        return true
+    }
+}

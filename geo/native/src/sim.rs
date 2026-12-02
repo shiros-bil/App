@@ -236,6 +236,9 @@ pub struct Game {
     // wars started: [aggressor, victim, day] (standing.rs judges them)
     #[serde(default)]
     pub aggr: Vec<[i64; 3]>,
+    // concessions after a default: [region, creditor] (the creditor takes the region's mining rent)
+    #[serde(default)]
+    pub conc: Vec<[i64; 2]>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -1108,7 +1111,9 @@ impl Sim {
                 let c = self.spy_cost();
                 self.g.nat[me as usize].money -= c;
                 let st = self.g.nat[x as usize].stab;
-                if self.rand() < (100.0 - st) / 130.0 {
+                // intelligence money makes a coup likelier (~+5 points per 0.1 % of GDP above the usual 0.15 %)
+                let intel = self.bud(me).map(|b| b.spend.get(crate::econ::L_INTEL).copied().unwrap_or(0.15)).unwrap_or(0.15);
+                if self.rand() < (100.0 - st) / 130.0 + (intel - 0.15) * 0.5 {
                     let n = &mut self.g.nat[x as usize];
                     n.stab -= 25.0;
                     n.army *= 0.7;
