@@ -77,3 +77,49 @@ class LineChart(ctx: Context, private val values: List<Double>, private val colo
         c.drawPath(p, line)
     }
 }
+
+// a horizontal bar: a rounded track with the filled share (0..1), or, diverging, a fill from the middle to
+// the left (negative) or right (positive) for -1..1
+class BarView(ctx: Context, private val v: Double, private val color: Int, private val diverging: Boolean = false) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.argb(34, 140, 170, 220) }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    private val mid = Paint().apply { this.color = Color.argb(90, 238, 243, 255); strokeWidth = 1.2f * d }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat(); val r = h / 2
+        c.drawRoundRect(RectF(0f, 0f, w, h), r, r, track)
+        if (!diverging) {
+            val f = v.coerceIn(0.0, 1.0).toFloat()
+            if (f > 0f) c.drawRoundRect(RectF(0f, 0f, maxOf(w * f, h), h), r, r, fill)
+        } else {
+            val f = v.coerceIn(-1.0, 1.0).toFloat()
+            val cx = w / 2
+            if (f > 0f) c.drawRoundRect(RectF(cx, 0f, cx + maxOf(cx * f, 2f), h), r, r, fill)
+            if (f < 0f) c.drawRoundRect(RectF(cx + minOf(cx * f, -2f), 0f, cx, h), r, r, fill)
+            c.drawLine(cx, -2f, cx, h + 2f, mid)
+        }
+    }
+}
+
+// one bar split into parts (shares of a whole), each in its colour
+class StackBar(ctx: Context, private val values: List<Double>, private val colors: IntArray) : View(ctx) {
+    private val d = ctx.resources.displayMetrics.density
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clip = Path()
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        clip.reset(); clip.addRoundRect(RectF(0f, 0f, w, h), h / 2, h / 2, Path.Direction.CW)
+        c.save(); c.clipPath(clip)
+        val tot = values.sum().takeIf { it > 0 } ?: 1.0
+        var x = 0f
+        for ((i, v) in values.withIndex()) {
+            val sw = (v / tot * w).toFloat()
+            p.color = colors[i % colors.size]
+            c.drawRect(x, 0f, x + sw, h, p)
+            x += sw
+        }
+        c.restore()
+    }
+}

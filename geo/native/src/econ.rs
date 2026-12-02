@@ -827,6 +827,52 @@ impl Sim {
                 b.debt += v;
                 self.g.nat[p as usize].money += v;
             }
+            // a ready budget: spending lines set for a goal, taxes fitted to the deficit it accepts
+            "preset" => {
+                let need = self.social_need(&b);
+                let (lines, deficit): ([f64; NSPEND], f64) = match k {
+                    // a welfare state: schools, hospitals and pensions first, paid by higher taxes
+                    1 => ([1.5, 6.0, 8.0, need + 3.0, 3.0, 1.5, 3.5], 1.5),
+                    // a war economy: a quarter of the budget to defence, a bigger deficit
+                    2 => ([8.0, 3.5, 4.0, (need - 1.0).max(2.0), 3.0, 1.2, 3.0], 4.0),
+                    // growth: roads, science and schools, lower profit tax, a moderate deficit
+                    3 => ([2.0, 5.5, 5.0, (need - 1.0).max(2.0), 6.0, 2.5, 3.0], 3.0),
+                    // austerity: every line cut, a surplus to pay the debt down
+                    4 => {
+                        let mut l = b.spend;
+                        for (i, x) in l.iter_mut().enumerate() {
+                            if i != DEF {
+                                *x *= 0.85;
+                            }
+                        }
+                        (l, -1.0)
+                    }
+                    // balanced: the usual shares for a country this rich
+                    _ => {
+                        let w = (self.gdp_pc(p) / 40000.0).clamp(0.0, 1.0);
+                        ([b.spend[DEF], 3.5 + w, 2.5 + 3.0 * w, need, 3.5, 0.3 + 0.8 * w, 3.5], 1.0)
+                    }
+                };
+                for i in 0..NSPEND {
+                    b.spend[i] = ((lines[i].clamp(0.0, LINES[i].max)) * 10.0).round() / 10.0;
+                }
+                if k == 3 {
+                    b.tax[1] = (b.tax[1] - 5.0).max(5.0);
+                }
+                // fit the taxes so the deficit is what the plan accepts
+                b.rate = self.interest_rate(&b, p);
+                let target = self.spending(&b, p) + b.debt * b.rate / 100.0 - gdp * deficit / 100.0;
+                for _ in 0..40 {
+                    let r = self.revenue(&b, p);
+                    let f = (target / r.max(1.0)).clamp(0.9, 1.1);
+                    for t in 0..NTAX {
+                        b.tax[t] = (b.tax[t] * f).clamp(0.0, TAXES[t].max);
+                    }
+                }
+                for t in 0..NTAX {
+                    b.tax[t] = (b.tax[t] * 2.0).round() / 2.0;
+                }
+            }
             "repay" => {
                 let v = (gdp * 0.01).min(money).min(b.debt).max(0.0);
                 b.debt -= v;

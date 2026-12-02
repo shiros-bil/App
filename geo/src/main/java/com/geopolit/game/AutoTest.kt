@@ -139,9 +139,13 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             tapNat(cn, 0, "resources panel"); shot("03e_res_panel"); closePanel()
             click("mapmode_0"); click("mapmode_more"); sleep(800)
             // the state screen (the big flag): economy, then diplomacy
-            click("myflag"); sleep(1500); click("statetab_economy"); sleep(1000); shot("03f_state")
-            click("econsub_2"); sleep(1000); shot("03f2_state_spending")
-            click("econsub_0"); click("statetab_population"); sleep(1000); shot("03f3_state_population")
+            click("myflag"); sleep(1500); shot("03f_state_overview")
+            click("statetab_economy"); sleep(1000); shot("03f1_econ_overview")
+            click("econsub_1"); sleep(1000); shot("03f2_econ_taxes")
+            click("econsub_2"); sleep(1000); shot("03f3_econ_spending")
+            click("econsub_3"); sleep(1000); shot("03f4_econ_budget")
+            click("econsub_4"); sleep(1000); shot("03f5_econ_forecast")
+            click("econsub_0"); click("statetab_population"); sleep(1000); shot("03f6_population")
             click("statetab_diplomacy"); sleep(1000); shot("03g_state_diplomacy")
             ui { a.onBackPressed() }; sleep(800)
             // divisions from the own region panel
