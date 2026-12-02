@@ -1752,9 +1752,9 @@ impl App {
             if !cached {
                 self.draw_relief(&v, k);
             }
-            // terrain right on the countries (under the buildings and the roads)
-            self.draw_terrain(&v, k);
         }
+        // terrain right on the countries (under the buildings and the roads)
+        self.draw_terrain(k, kd);
         let mut c = 0;
         while self.cam.x + c as f32 * ww < self.sw {
             let ox = self.cam.x + c as f32 * ww;

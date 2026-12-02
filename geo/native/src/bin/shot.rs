@@ -403,6 +403,19 @@ fn main() {
                 eprintln!("cmd {} -> {}", p[1], r);
             }
             "globe" => { app.cmd("globe", p[1].parse().unwrap(), 0, ""); }
+            // pantime <n>: average time of n frames while the camera pans (GPU finished)
+            "pantime" => {
+                use glow::HasContext;
+                let nn: usize = p[1].parse().unwrap();
+                let t = std::time::Instant::now();
+                for _ in 0..nn {
+                    now += 16.0;
+                    app.pan(3.0, 1.0);
+                    app.frame(now);
+                    unsafe { app.r.as_ref().unwrap().gl.finish() };
+                }
+                eprintln!("pan frame {:.2} ms", t.elapsed().as_secs_f64() * 1e3 / nn as f64);
+            }
             "wait" => { let n: usize = p[1].parse().unwrap(); for _ in 0..n { now += 16.0; app.frame(now); } }
             "look" => {
                 // look <lon> <lat> <k>: centre the camera there (and load the close-zoom tiles)

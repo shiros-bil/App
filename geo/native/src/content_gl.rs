@@ -40,6 +40,10 @@ pub struct ContentGl {
     gbld: HashMap<String, GBld>,
     relief_t: Option<glow::Texture>,
     ter_t: Option<glow::Texture>,
+    // terrain drawn at a fraction of the screen resolution into its own texture: (framebuffer, texture, w, h,
+    // key of the view it was drawn for) - redrawn only when the camera moves
+    ter_fb: Option<(glow::Framebuffer, glow::Texture, i32, i32, u64)>,
+    ter_cp: Prog,
     fbo: Option<(glow::Framebuffer, glow::Texture, glow::Renderbuffer, i32, i32)>,
 }
 
@@ -145,7 +149,12 @@ void main(){o=vec4(vec3(mix(.5,texture(uR,vT).r,uS)),1.);}",
 void main(){vT=aP;vec2 q=(aP*vec2(2000.,1000.)*uK+uOff)/uRes*2.-1.;gl_Position=vec4(q.x,-q.y,0.,1.);}",
             TER_FS,
         )?;
-        Ok(ContentGl { bld, relief, post, ter, gbld: HashMap::new(), relief_t: None, ter_t: None, fbo: None })
+        let ter_cp = prog(
+            gl,
+            "#version 300 es\nlayout(location=0) in vec2 aP;out vec2 vU;void main(){vU=aP;gl_Position=vec4(aP*2.-1.,0.,1.);}",
+            "#version 300 es\nprecision mediump float;in vec2 vU;uniform sampler2D uT;out vec4 o;void main(){o=vec4(texture(uT,vU).rgb,1.);}",
+        )?;
+        Ok(ContentGl { bld, relief, post, ter, gbld: HashMap::new(), relief_t: None, ter_t: None, ter_fb: None, ter_cp, fbo: None })
     }
 }
 
@@ -377,10 +386,16 @@ impl App {
     }
 
     // terrain on the map (see TER_FS); fades in as the map is zoomed in
-    pub fn draw_terrain(&mut self, v: &View, k: f32) {
+    pub fn draw_terrain(&mut self, k: f32, kd: f32) {
         if self.w.terrain.is_empty() || k < 3.0 || !self.cgl() {
             return;
         }
+        // faint on the continent view, full once a country fills the screen
+        let s = ((k.log2() - 1.3) / 2.0).clamp(0.0, 1.0) * 0.95;
+        if s < 0.03 {
+            return;
+        }
+        let (sw, sh, camx, camy, dpr) = (self.sw, self.sh, self.cam.x, self.cam.y, self.dpr);
         let r = self.r.as_mut().unwrap();
         let gl = &r.gl;
         let c = r.content.as_mut().unwrap();
@@ -416,18 +431,84 @@ impl App {
                 c.ter_t = Some(t);
             }
             let t = c.ter_t.unwrap();
+            // the noise is worked out at a fraction of the screen resolution (about one texel per css pixel:
+            // a quarter to a ninth of the pixels on a phone) and stretched smoothly: soft noise loses nothing,
+            // and a still camera costs only the copy
+            let fs: f32 = dpr.clamp(2.0, 3.0);
+            let (lw, lh) = (((sw / fs).ceil() as i32).max(1), ((sh / fs).ceil() as i32).max(1));
+            if c.ter_fb.as_ref().map_or(false, |f| f.2 != lw || f.3 != lh) {
+                let f = c.ter_fb.take().unwrap();
+                gl.delete_framebuffer(f.0);
+                gl.delete_texture(f.1);
+            }
+            if c.ter_fb.is_none() {
+                let tx = gl.create_texture().unwrap();
+                gl.bind_texture(glow::TEXTURE_2D, Some(tx));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, lw, lh, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                let fb = gl.create_framebuffer().unwrap();
+                let prev = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) as u32;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tx), 0);
+                let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, std::num::NonZeroU32::new(prev).map(glow::NativeFramebuffer));
+                if !ok {
+                    gl.delete_framebuffer(fb);
+                    gl.delete_texture(tx);
+                    return;
+                }
+                c.ter_fb = Some((fb, tx, lw, lh, 0));
+            }
+            let mut key = 0xcbf29ce484222325u64;
+            for v in [camx.to_bits(), camy.to_bits(), kd.to_bits(), s.to_bits(), sw.to_bits(), sh.to_bits()] {
+                key = (key ^ v as u64).wrapping_mul(0x100000001b3);
+            }
+            let (fb, tx, _, _, fk) = c.ter_fb.unwrap();
+            if fk != key {
+                let prev = gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) as u32;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                gl.viewport(0, 0, lw, lh);
+                gl.clear_color(0.5, 0.5, 0.5, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                gl.disable(glow::BLEND);
+                let p = &c.ter;
+                gl.use_program(Some(p.p));
+                gl.uniform_2_f32(p.u("uRes"), lw as f32, lh as f32);
+                gl.uniform_1_f32(p.u("uK"), kd / fs);
+                gl.uniform_1_f32(p.u("uS"), s);
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                gl.uniform_1_i32(p.u("uT"), 0);
+                gl.bind_vertex_array(None);
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(r.quad));
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+                // every copy of the world on screen
+                let ww = MW * kd;
+                let mut i = 0;
+                while camx + i as f32 * ww < sw {
+                    let ox = camx + i as f32 * ww;
+                    i += 1;
+                    if ox + ww < 0.0 {
+                        continue;
+                    }
+                    gl.uniform_2_f32(p.u("uOff"), ox / fs, camy / fs);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
+                gl.bind_framebuffer(glow::FRAMEBUFFER, std::num::NonZeroU32::new(prev).map(glow::NativeFramebuffer));
+                gl.viewport(0, 0, sw as i32, sh as i32);
+                c.ter_fb.as_mut().unwrap().4 = key;
+            }
+            // multiplied onto the map (0.5 grey = no change)
             gl.enable(glow::BLEND);
             gl.blend_func(glow::DST_COLOR, glow::SRC_COLOR);
-            let p = &c.ter;
+            let p = &c.ter_cp;
             gl.use_program(Some(p.p));
-            gl.uniform_2_f32(p.u("uRes"), v.res[0], v.res[1]);
-            gl.uniform_1_f32(p.u("uK"), v.kd);
-            gl.uniform_2_f32(p.u("uOff"), v.off[0], v.off[1]);
-            // faint on the continent view, full once a country fills the screen
-            let s = ((k.log2() - 1.3) / 2.0).clamp(0.0, 1.0) * 0.95;
-            gl.uniform_1_f32(p.u("uS"), s);
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.bind_texture(glow::TEXTURE_2D, Some(tx));
             gl.uniform_1_i32(p.u("uT"), 0);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(r.quad));
