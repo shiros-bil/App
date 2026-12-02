@@ -2350,7 +2350,14 @@ impl Sim {
                     ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
                 })?;
                 let lp = self.w.lp(r as usize);
-                Some([lp[0], lp[1], r as f32])
+                // the label point of the nearest own province may lie on a piece of it held by someone else:
+                // the nearest land that is really ours around it
+                let k = self.cell_at(lp[0], lp[1]);
+                if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
+                    Some([lp[0], lp[1], r as f32])
+                } else {
+                    self.free_mine(o, lp[0], lp[1], 200)
+                }
             });
             if let Some(t) = to {
                 // the division walks home over the former enemy's land (taking nothing on its way); only one with
@@ -2513,7 +2520,14 @@ impl Sim {
                     ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
                 })?;
                 let lp = self.w.lp(r as usize);
-                Some([lp[0], lp[1], r as f32])
+                // the label point of the nearest own province may lie on a piece of it held by someone else:
+                // the nearest land that is really ours around it
+                let k = self.cell_at(lp[0], lp[1]);
+                if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
+                    Some([lp[0], lp[1], r as f32])
+                } else {
+                    self.free_mine(o, lp[0], lp[1], 200)
+                }
             });
             if let Some(t) = to {
                 // the division walks home over the former enemy's land (taking nothing on its way); only one with

@@ -297,7 +297,7 @@ fn audit(s: &Sim, seen: &mut std::collections::HashMap<String, u32>) {
         if s.w.reg[k] != 0 {
             let c = s.ctrl_of(k);
             if c != d.o && !wars.contains(&c) && !s.friendly(d.o, c) && d.path.is_empty() {
-                bad.push(("div idle on land of a nation not at war".into(), format!("{} {} on {} ", s.nm(d.o), d.n, s.nm(c))));
+                bad.push(("div idle on land of a nation not at war".into(), format!("{} {} on {} ret {:?} hold {} cv {:?} at {:.1},{:.1} wars {:?}", s.nm(d.o), d.n, s.nm(c), d.ret, d.hold, d.cv, d.x, d.y, wars)));
             }
         }
         if wars.is_empty() && d.enc {

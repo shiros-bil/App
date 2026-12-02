@@ -458,8 +458,7 @@ impl Sim {
         let near_contact: Vec<u32> = contact.iter().filter(|x| x.0 <= CONTACT * gpu).map(|x| x.1).collect();
         // at least every other division of that stretch attacks (a wide area is attacked on its whole width),
         // as far as the line can spare them
-        // (the player's offensives: the computer sizes its own operations by the arrow)
-        let need = if me == self.g.player { need.max(near_contact.len() / 2).min(cap).max(1) } else { need };
+        let need = need.max(near_contact.len() / 2).min(cap).max(1);
         let mut out: Vec<u32> = Vec::new();
         {
             let line = self.g.fronts[fi].line.clone();
@@ -1529,13 +1528,14 @@ impl Sim {
         // of the enemy's land) is a wall; the enemy land reachable from our border without crossing it is the
         // piece (the one holding most of our front with that enemy). It counts only if the arrow really cut: the
         // piece touches the arrow and leaves the enemy at least 8% of its land (otherwise the band stays)
-        // (the player's arrows only: the computer plans its own operations)
-        if me == self.g.player {
+        // (the same for the player and the computer; the computer's walk is kept shorter, its operations start
+        // many times a day)
+        {
             let tt = self.g.fronts[fi].t;
             let tot_enemy: u64 = tt.map(|t| self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum()).unwrap_or(0);
             // only the land of this front's enemy (a war with its neighbours must not join them into one piece)
             let en_t = |k: usize| -> bool { self.w.reg[k] != 0 && Some(self.ctrl_of(k)) == tt };
-            let lim = ((tot_enemy as f64 * 0.92) as usize).min(1_500_000);
+            let lim = ((tot_enemy as f64 * 0.92) as usize).min(if me == self.g.player { 1_500_000 } else { 200_000 });
             let mut seen: HashSet<u32> = HashSet::new();
             let mut keep: Vec<u32> = Vec::new();
             let mut best_front = 0usize;
