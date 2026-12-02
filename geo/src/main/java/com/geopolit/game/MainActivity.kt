@@ -300,6 +300,7 @@ class MainActivity : Activity() {
         hud.addView(statsRow, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = u.dp(6); topMargin = u.dp(2) })
         hud.visibility = View.GONE
         root.addView(hud, u.lp(-2, -2, Gravity.START or Gravity.TOP, 8, 8, 0, 0))
+        buildMiniMap()
         // conflict indicator (under the income): a burning flame with a glow around its edges; opens the
         // conflict window. No text, only the number of conflicts when there are several.
         warN = u.text("", 9.5f, C.TXT, true).apply { visibility = View.GONE }
@@ -382,8 +383,60 @@ class MainActivity : Activity() {
         root.addView(tbox, u.lp(-2, -2, Gravity.END or Gravity.TOP, 0, 8, 8, 0))
     }
 
+    // ---------------- minimap ----------------
+    // bottom right: map modes on top (stubs for now: they only switch the highlighted button) and the world in
+    // miniature below with a frame around what is on screen; a tap or drag on it moves the camera there
+    private lateinit var mmBox: LinearLayout
+    private lateinit var mm: MiniMap
+    private var mmMode = 0
+    private var mmT = 0L
+    private val mmModes = listOf("globe" to "Политическая", "map" to "Местность", "handshake" to "Дипломатия", "coins" to "Экономика")
+    private val mmBtns = ArrayList<View>()
+
+    private fun buildMiniMap() {
+        mm = MiniMap(this) { fx, fy ->
+            Native.cmd("mmgo", (fx * 10000).toLong(), (fy * 10000).toLong(), "")
+            map.requestRender()
+        }
+        val modes = u.row(gap = 4)
+        for ((i, m) in mmModes.withIndex()) {
+            val b = FrameLayout(this).apply {
+                addView(u.icon(m.first, C.TXT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
+                contentDescription = "mapmode_$i"
+                setOnClickListener { mmMode = i; paintMmModes(); toast("Режим карты: ${m.second} (скоро)") }
+            }
+            mmBtns.add(b)
+            modes.addView(b, LinearLayout.LayoutParams(0, u.dp(28), 1f))
+        }
+        paintMmModes()
+        mmBox = u.col().apply {
+            visibility = View.GONE
+            background = u.bg(C.PANEL, 12f)
+            setPadding(u.dp(5), u.dp(5), u.dp(5), u.dp(5))
+            addView(modes, LinearLayout.LayoutParams(-1, -2))
+            addView(mm, LinearLayout.LayoutParams(u.dp(184), u.dp(92)).apply { topMargin = u.dp(5) })
+        }
+        root.addView(mmBox, u.lp(-2, -2, Gravity.END or Gravity.BOTTOM, 0, 0, 8, 8))
+    }
+    private fun paintMmModes() {
+        for ((i, b) in mmBtns.withIndex()) b.background = if (i == mmMode) u.bg(C.ACC, 8f, Color.TRANSPARENT) else u.bg(C.PANEL2, 8f)
+    }
+    private fun applyMiniMap(j: JSONObject) {
+        val show = pcView == null && panel.visibility != View.VISIBLE && seaCard.visibility != View.VISIBLE
+        mmBox.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        j.optJSONArray("vp")?.let { if (it.length() == 4) mm.setView(it.optDouble(0).toFloat(), it.optDouble(1).toFloat(), it.optDouble(2).toFloat(), it.optDouble(3).toFloat()) }
+        // the owners change slowly: the picture is redrawn every second and a half
+        val now = System.currentTimeMillis()
+        if (mm.width > 0 && now - mmT > 1500) {
+            mmT = now
+            val w = minOf(mm.width, 1024); val hh = minOf(mm.height, 512)
+            try { mm.setImage(w, hh, Native.minimap(w, hh)) } catch (_: Throwable) {}
+        }
+    }
+
     private fun applyHud(j: JSONObject?) {
-        if (j == null) { hud.visibility = View.GONE; tbox.visibility = View.GONE; return }
+        if (j == null) { hud.visibility = View.GONE; tbox.visibility = View.GONE; mmBox.visibility = View.GONE; return }
         hud.visibility = View.VISIBLE; tbox.visibility = View.VISIBLE
         val key = j.optString("flag") + j.optString("name")
         if (meChip.tag != key) {
@@ -397,6 +450,7 @@ class MainActivity : Activity() {
         warN.text = wn.toString(); warN.visibility = if (wn > 1) View.VISIBLE else View.GONE
         if (moneyChip.width > 0) warBtn.translationX = (u.dp(8) + statsRow.left + moneyChip.left - u.dp(4)).toFloat()
         dateT.text = j.optString("date"); clockT.text = j.optString("clock")
+        applyMiniMap(j)
         val sp = j.optInt("speed")
         for ((i, b) in spdBtns.withIndex()) b.background = if (i == minOf(sp, 3)) u.bg(C.ACC, 9f, Color.TRANSPARENT) else null
     }
@@ -927,7 +981,7 @@ class MainActivity : Activity() {
         if (pcView != null) closePcView()
         Native.cmd("close", 0, 0, "")
         panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; fctx.visibility = View.GONE
-        hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE
+        hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE; mmBox.visibility = View.GONE
         lastPanel = "?"; lastFtb = "?"; lastHud = ""
     }
     private fun showMainMenu() {
@@ -1557,7 +1611,7 @@ class MainActivity : Activity() {
         }
     }
     private fun buildPc(pc: JSONObject) {
-        panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE
+        panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE; mmBox.visibility = View.GONE
         val v = FrameLayout(this)
         val bar = u.row(u.icon("bird", C.GOOD, 18), u.text("Мирная конференция", 15f, C.TXT, true), u.space(14, 1),
             u.row(u.flag(pc.optString("meFlag"), 26, 18), u.text(pc.optString("meName"), 13.5f, C.TXT, true), gap = 6).apply { background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); setPadding(u.dp(8), u.dp(4), u.dp(10), u.dp(4)) },
@@ -1736,7 +1790,7 @@ class MainActivity : Activity() {
     }
     // the enemy's terms (it is winning): what it takes is drawn on the map; accept, or refuse while the balance allows
     private fun buildPcInc(pc: JSONObject, inc: JSONObject) {
-        panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE
+        panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE; mmBox.visibility = View.GONE
         val orange = Color.rgb(255, 145, 30)
         val red = Color.rgb(226, 72, 64)
         val blue = Color.rgb(74, 132, 238)

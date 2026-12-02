@@ -875,7 +875,62 @@ impl App {
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
         json!({"name":s.nm(p),"flag":self.flag(p),"money":format!("${}",fmt(n.money)),"inc":format!(" +{}/мес",fmt(s.daily_inc(p)*30.0)),
-          "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed,"war":s.g.war.len()})
+          "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed,"war":s.g.war.len(),
+          "vp":self.view_frac()})
+    }
+    // the part of the world on screen, as fractions of the map: [x0, y0, x1, y1] (x0 may be negative or x1
+    // above 1 where the view crosses the date line; the minimap wraps it)
+    pub fn view_frac(&self) -> [f32; 4] {
+        let kk = self.kk();
+        let (w, h) = (MW * kk, MH * kk);
+        let x0 = -self.cam.x / w;
+        let y0 = -self.cam.y / h;
+        [x0, y0, x0 + self.sw / w, y0 + self.sh / h]
+    }
+    // minimap: the world as w x h RGBA, each land pixel in the colour of the nation that controls it, the
+    // borders between nations a little darker
+    pub fn minimap(&self, w: usize, h: usize) -> Vec<u8> {
+        let (w, h) = (w.clamp(16, 1024), h.clamp(8, 512));
+        let ncol: Vec<[u8; 3]> = self.w.nations.iter().enumerate().map(|(o, nd)| nat_color(o, &nd.iso, &nd.e)).collect();
+        let mut own = vec![u16::MAX; w * h];
+        for j in 0..h {
+            let gy = ((j as f32 + 0.5) / h as f32 * GH as f32) as usize;
+            for i in 0..w {
+                let gx = ((i as f32 + 0.5) / w as f32 * GW as f32) as usize;
+                let ci = gy.min(GH - 1) * GW + gx.min(GW - 1);
+                if self.w.reg[ci] != 0 {
+                    own[j * w + i] = if self.started { self.s.ctrl_of(ci) } else { self.w.regions[self.w.reg[ci] as usize - 1].nat };
+                }
+            }
+        }
+        let mut px = vec![0u8; w * h * 4];
+        for j in 0..h {
+            for i in 0..w {
+                let o = own[j * w + i];
+                let c = if o == u16::MAX {
+                    [18, 52, 88]
+                } else {
+                    let c = ncol.get(o as usize).copied().unwrap_or([120, 120, 120]);
+                    let edge = [(1i32, 0i32), (0, 1)].iter().any(|&(dx, dy)| {
+                        let (x, y) = ((i as i32 + dx) as usize % w, (j as i32 + dy).min(h as i32 - 1) as usize);
+                        let n = own[y * w + x];
+                        n != o && n != u16::MAX
+                    });
+                    if edge { [c[0] / 2 + 10, c[1] / 2 + 10, c[2] / 2 + 10] } else { c }
+                };
+                let k = (j * w + i) * 4;
+                px[k..k + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        px
+    }
+    // centre the camera on a point of the map given as fractions (from a tap on the minimap)
+    pub fn center_frac(&mut self, fx: f32, fy: f32) {
+        self.anim = None;
+        let kk = self.kk();
+        self.cam.x = self.sw / 2.0 - fx * MW * kk;
+        self.cam.y = self.sh / 2.0 - fy * MH * kk;
+        self.cam = self.constrain(self.cam);
     }
     // the player's conflicts for the conflict window: a title, the two sides (attackers red, defenders blue)
     // as tables of members (participation, divisions, army) with each member's progress toward capitulation,
@@ -1074,6 +1129,7 @@ impl App {
                 self.zoom_to_nat(p);
             }
             "close" => self.close_panel(),
+            "mmgo" => self.center_frac(a as f32 / 10000.0, b as f32 / 10000.0),
             "scr" => return self.scr_point(a as u16, b),
             // box selection (long press and drag): the player's divisions inside the screen rectangle "x0,y0,x1,y1"
             "selbox" => {

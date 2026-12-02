@@ -22,7 +22,7 @@ pub mod zones;
 
 use app::App;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jdouble, jfloat, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::sync::{Arc, Mutex};
 
@@ -253,6 +253,11 @@ pub extern "system" fn Java_com_geopolit_game_Native_cmd<'l>(mut env: JNIEnv<'l>
     let s = jstr(&mut env, &s);
     let r = with_app(|app| app.cmd(&c, a, b, &s)).unwrap_or_default();
     ret(&mut env, r)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_geopolit_game_Native_minimap<'l>(env: JNIEnv<'l>, _c: JClass<'l>, w: jint, h: jint) -> jbyteArray {
+    let px = with_app(|a| a.minimap(w.max(1) as usize, h.max(1) as usize)).unwrap_or_default();
+    env.byte_array_from_slice(&px).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
 pub extern "system" fn Java_com_geopolit_game_Native_zoomToNat<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, n: jint) {
