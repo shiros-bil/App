@@ -36,7 +36,8 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
         return r as T
     }
 
-    private fun shot(n: String) { sleep(1200); log("SHOT $n"); sleep(4000) }
+    // the host takes the screenshot when it reads the log line, which can lag: wait well past it
+    private fun shot(n: String) { sleep(1500); log("SHOT $n"); sleep(9000) }
 
     private fun find(v: View, t: String): View? = findBy(v) { it == t }
     private fun findBy(v: View, m: (String) -> Boolean): View? {
@@ -138,7 +139,8 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             tapNat(cn, 0, "resources panel"); shot("03e_res_panel"); closePanel()
             click("mapmode_0"); click("mapmode_more"); sleep(800)
             // the state screen (the big flag): economy, then diplomacy
-            click("myflag"); sleep(1500); shot("03f_state")
+            click("myflag"); sleep(1500); click("statetab_economy"); sleep(1000); shot("03f_state")
+            ui { a.findViewById<View>(android.R.id.content)?.let { r -> findBy(r) { it == "bspend_1_plus" }?.parent?.parent?.let { (it as? View)?.parent as? android.widget.ScrollView }?.scrollTo(0, 2400) } }; sleep(800); shot("03f2_state_budget")
             click("statetab_diplomacy"); sleep(1000); shot("03g_state_diplomacy")
             ui { a.onBackPressed() }; sleep(800)
             // divisions from the own region panel
