@@ -108,14 +108,16 @@ pub extern "system" fn Java_com_geopolit_game_Native_load<'l>(
     cities: JByteArray<'l>,
     roadgrid: JByteArray<'l>,
     terrain: JByteArray<'l>,
+    flags: JByteArray<'l>,
     f_reg: JByteArray<'l>,
     f_serif: JByteArray<'l>,
 ) -> jboolean {
     let (n, l, m, h, w, mr, c) = (bytes(&env, &nations), bytes(&env, &lo), bytes(&env, &mid), bytes(&env, &hi), bytes(&env, &water), bytes(&env, &marine), bytes(&env, &cities));
     let rg = bytes(&env, &roadgrid);
     let tr = bytes(&env, &terrain);
+    let fl = bytes(&env, &flags);
     let fonts = vec![bytes(&env, &f_reg), bytes(&env, &f_serif)];
-    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg, terrain: &tr };
+    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg, terrain: &tr, flags: &fl };
     let r = std::panic::catch_unwind(|| load_app(&a, fonts));
     r.is_ok() as jboolean
 }

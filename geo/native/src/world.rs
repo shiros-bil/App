@@ -368,6 +368,8 @@ pub struct World {
     pub road_pt: Vec<[u8; 2]>,
     // terrain class per map cell (see terrain.rs); empty = all plains
     pub terrain: Vec<u8>,
+    // every nation's flag (flags.bin): cell width, height, RGBA cells in nation order (empty if missing)
+    pub flags: (usize, usize, Vec<u8>),
 }
 
 pub const KMU: f32 = 20.04;
@@ -516,6 +518,7 @@ pub struct Assets<'a> {
     pub cities: &'a [u8],
     pub roadgrid: &'a [u8],
     pub terrain: &'a [u8],
+    pub flags: &'a [u8],
 }
 
 // roadgrid.bin: 'RGD1' u16 w u16 h, zlib(w*h x [class, px, py])
@@ -527,6 +530,18 @@ pub fn parse_roadgrid(b: &[u8]) -> (Vec<u8>, Vec<[u8; 2]>) {
     match miniz_oxide::inflate::decompress_to_vec_zlib(&b[8..]) {
         Ok(d) if d.len() == cw * ch * 3 => (d.chunks(3).map(|c| c[0]).collect(), d.chunks(3).map(|c| [c[1], c[2]]).collect()),
         _ => (vec![], vec![]),
+    }
+}
+
+// flags.bin: 'FLG1' u16 w u16 h u16 n, zlib(n x w*h RGBA)
+pub fn parse_flags(b: &[u8], n: usize) -> (usize, usize, Vec<u8>) {
+    if b.len() < 10 || &b[0..4] != b"FLG1" {
+        return (0, 0, vec![]);
+    }
+    let (w, h, c) = (u16::from_le_bytes([b[4], b[5]]) as usize, u16::from_le_bytes([b[6], b[7]]) as usize, u16::from_le_bytes([b[8], b[9]]) as usize);
+    match miniz_oxide::inflate::decompress_to_vec_zlib(&b[10..]) {
+        Ok(d) if c == n && d.len() == w * h * 4 * c => (w, h, d),
+        _ => (0, 0, vec![]),
     }
 }
 
@@ -819,7 +834,8 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
     }
     let (road, road_pt) = parse_roadgrid(a.roadgrid);
     let terrain = crate::terrain::parse(a.terrain);
-    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv, road, road_pt, terrain }
+    let flags = parse_flags(a.flags, nations.len());
+    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv, road, road_pt, terrain, flags }
 }
 
 pub fn point_in_rings(rings: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {

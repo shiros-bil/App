@@ -87,6 +87,33 @@ pub struct AiState {
 // the largest piece of unoccupied land a treaty still hands over (closed in by the winner): leftovers only
 pub const SPECK_MAX: usize = 12;
 
+// land a state counts as its own though another holds it: (the breakaway, by ISO code or name; the state, by ISO
+// code; where it goes back to, for the message). Rebel groups count for the state they rose against
+// (nations.json "par"). When that state wins a war against it, it takes all of it back.
+const CLAIMS: &[(&str, &str, &str)] = &[
+    ("dnr", "ua", "к Донецкой области"),
+    ("lnr", "ua", "к Луганской области"),
+    ("abh", "ge", ""),
+    ("sos", "ge", ""),
+    ("pmr", "md", ""),
+    ("art", "az", ""),
+    ("xk", "rs", ""),
+    ("tw", "cn", ""),
+    ("eh", "ma", ""),
+    ("Сомалиленд", "so", ""),
+    ("Северный Кипр", "cy", ""),
+];
+// ready-made war aims of the computer (named as taken: accusative): when `w` beats `l` and holds at least half of these provinces of `l`,
+// it takes all of them (the rest of what it holds follows the usual rules: they are never extended to everything
+// it occupied)
+const AIMS: &[(&str, &str, &str, &[&str])] = &[
+    ("ru", "cn", "Желтороссию", &["Хэйлунцзян", "Гирин", "Ляонин"]),
+    ("cn", "ru", "Внешнюю Маньчжурию", &["Приморский край", "Хабаровский край", "Амурская область", "Еврейская автономная область"]),
+    ("ru", "ua", "Новороссию", &["Донецкая область", "Луганская область", "Запорожская область", "Херсонская область", "Николаевская область", "Одесская область", "Харьковская область", "Днепропетровская область"]),
+    ("fi", "ru", "Восточную Карелию", &["Карелия"]),
+    ("cn", "mn", "Внешнюю Монголию", &["Дорнод", "Сухэ-Батор", "Дорноговь", "Хэнтий", "Говь-Сумбэр", "Дундговь", "Умнеговь"]),
+];
+
 // a treaty worked out before it is signed (see peace_plan)
 #[derive(Clone, Default)]
 pub struct PeacePlan {
@@ -96,6 +123,8 @@ pub struct PeacePlan {
     pub r_buf: Option<f64>,
     pub r_rep: Option<f64>,
     pub rep_m: Option<f64>,
+    // what the treaty is called in the news (a claim taken back, a ready-made war aim)
+    pub label: Option<String>,
 }
 
 // one pocket: the land a side still holds inside the ring, and its divisions there
@@ -2156,7 +2185,13 @@ impl Sim {
             let m = sc.abs();
             let goal = 0.18 + 0.25 * self.aggr(win);
             let exhausted = self.mil(los) < self.mil(win) * 0.25 && m > 0.04;
-            if (m >= goal && self.rand() < 0.25) || exhausted || (stall > 75 && dur > 120 && self.rand() < 0.3) {
+            // a state fighting for land it counts as its own goes on until it holds at least half of it
+            // (then it takes it all back), unless the war has long stalled
+            let reclaim = self.claimant(los).map(|c| c.0 == win).unwrap_or(false);
+            if reclaim && m < 0.5 && !exhausted && !(stall > 120 && dur > 180) {
+                continue;
+            }
+            if (m >= goal && self.rand() < 0.25) || exhausted || (stall > 75 && dur > 120 && self.rand() < 0.3) || (reclaim && m >= 0.5) {
                 self.sign_peace(win, los, false);
             }
         }
@@ -2205,6 +2240,32 @@ impl Sim {
         demand <= score.max(0.0) + 0.03 || (demand == 0.0 && score > -0.05)
     }
     // treaty dictated by the winner `w` to the loser `l` (computer nations, or the player beaten by one)
+    // the state that counts x's land as its own, and where it goes back to (for the news)
+    pub fn claimant(&self, x: u16) -> Option<(u16, &'static str)> {
+        if let Some(p) = self.w.nations[x as usize].par {
+            return Some((p as u16, ""));
+        }
+        let nd = &self.w.nations[x as usize];
+        for &(who, st, to) in CLAIMS {
+            if (!nd.iso.is_empty() && nd.iso == who) || nd.n == who {
+                return self.w.nations.iter().position(|n| n.iso == st).map(|i| (i as u16, to));
+            }
+        }
+        None
+    }
+    // a ready-made war aim of w against l: its name and the provinces of it l still owns
+    fn war_aim(&self, w: u16, l: u16) -> Option<(&'static str, Vec<u32>)> {
+        let (wi, li) = (&self.w.nations[w as usize].iso, &self.w.nations[l as usize].iso);
+        for &(a, b, name, regs) in AIMS {
+            if a == wi && b == li {
+                let v: Vec<u32> = self.terr(l).iter().copied().filter(|&r| regs.contains(&self.w.regions[r as usize].name.as_str())).collect();
+                if !v.is_empty() {
+                    return Some((name, v));
+                }
+            }
+        }
+        None
+    }
     pub fn sign_peace(&mut self, w: u16, l: u16, total: bool) {
         let pl = self.peace_plan(w, l, total, false);
         self.apply_peace(w, l, total, pl);
@@ -2295,6 +2356,29 @@ impl Sim {
                 part.remove(&r);
             }
         }
+        let mut label: Option<String> = None;
+        // a state that wins against land it counts as its own (rebels, a breakaway republic) takes all of it back
+        if let Some((c, to)) = self.claimant(l) {
+            if c == w {
+                whole = self.terr(l).iter().copied().collect();
+                part.clear();
+                label = Some(if to.is_empty() { format!("{} возвращает всю свою территорию", self.nm(w)) } else { format!("{} присоединена {}", self.nm(l), to) });
+            }
+        }
+        // a ready-made war aim mostly in hand: all of it is taken
+        if label.is_none() {
+            if let Some((name, regs)) = self.war_aim(w, l) {
+                let tot: u64 = regs.iter().map(|&r| cells_of(self, r)).sum::<u64>().max(1);
+                let held: u64 = regs.iter().map(|r| if whole.contains(r) { cells_of(self, *r) } else { per.get(r).map(|c| c.len() as u64).unwrap_or(0) }).sum();
+                if held * 2 >= tot {
+                    for &r in &regs {
+                        whole.insert(r);
+                        part.remove(&r);
+                    }
+                    label = Some(format!("{} получает {}", self.nm(w), name));
+                }
+            }
+        }
         let mut whole_v: Vec<u32> = whole.iter().copied().collect();
         whole_v.sort();
         let mut part_v: Vec<u32> = part.iter().copied().collect();
@@ -2306,7 +2390,7 @@ impl Sim {
             r_rep = Some(self.rand());
             rep_m = Some((self.rep_cap(l) * if total { 0.6 } else { 0.3 }).min(self.gross_daily(w) * 30.0 * 0.25));
         }
-        PeacePlan { whole: whole_v, part: part_v, part_c, r_buf, r_rep, rep_m }
+        PeacePlan { whole: whole_v, part: part_v, part_c, r_buf, r_rep, rep_m, label }
     }
     // the plan's terms in words, for the player who is offered them (land, buffer zone, reparations)
     pub fn plan_terms(&self, w: u16, l: u16, total: bool, pl: &PeacePlan) -> Vec<String> {
@@ -2507,6 +2591,9 @@ impl Sim {
         } else {
             format!("Белый мир: {} — {}", self.nm(w), self.nm(l))
         };
+        if let Some(lb) = pl.label.as_ref().filter(|_| !gone || self.claimant(l).map(|c| c.0 == w).unwrap_or(false)) {
+            s = format!("{} ({})", s, lb);
+        }
         if !extra.is_empty() {
             s = format!("{}; {}", s, extra.join(", "));
         }

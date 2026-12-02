@@ -115,12 +115,14 @@ impl App {
     pub fn new(w: Arc<World>, fonts: Vec<Vec<u8>>) -> App {
         let mut s = Sim::new(w.clone());
         s.seed((now_ms() as u64).wrapping_mul(6364136223846793005));
+        let mut at = Atlas::new(fonts);
+        at.put_flags(w.flags.0, w.flags.1, &w.flags.2);
         App {
             w,
             s,
             zt: ZoneTex::default(),
             r: None,
-            at: Atlas::new(fonts),
+            at,
             lbl: Labels::new(),
             batch: Batch::new(),
             cam: Cam { x: 0.0, y: 0.0, k: 1.0 },
@@ -2361,7 +2363,7 @@ impl App {
         let sprites: Vec<([f32; 2], bool, f32, u32, u16, bool)> = sprites.into_iter().map(|(p, s, st, n, o, e)| ([p[0] / n as f32, p[1] / n as f32], s, st, n, o, e)).collect();
         let blink = 0.5 + 0.5 * ((self.last_ms / 220.0).sin() as f32);
         for &(p, is_s, st, _, o, enc) in &sprites {
-            let (w, h) = (14.0 * dpr, 9.0 * dpr);
+            let (w, h) = (15.0 * dpr, 10.0 * dpr);
             let (x0, y0) = (p[0] - w / 2.0, p[1] - h / 2.0);
             // cut off in a pocket: a blinking red frame around the counter (as in HOI4)
             if enc {
@@ -2370,11 +2372,17 @@ impl App {
             // our divisions: white frame; enemies at war with us: red frame; other nations: dark frame
             let fr = if o == me { rgba(0, 0, 0, 0.6) } else if foe.contains(&o) { rgba(200, 20, 20, 0.95) } else { rgba(20, 20, 20, 0.8) };
             self.batch.rect(x0 - 1.5 * dpr, y0 - 1.5 * dpr, w + 3.0 * dpr, h + 3.0 * dpr, fr);
-            self.batch.rect(x0, y0, w, h, cols[&o]);
+            // the nation's flag (its plain colour with the infantry cross where it has none)
+            match self.at.flags.get(o as usize).copied().flatten() {
+                Some(uv) => self.batch.img(x0, y0, w, h, uv, rgba(255, 255, 255, 1.0)),
+                None => {
+                    self.batch.rect(x0, y0, w, h, cols[&o]);
+                    self.batch.line([x0 + 2.0 * dpr, y0 + 1.5 * dpr], [x0 + w - 2.0 * dpr, y0 + h - 1.5 * dpr], dpr, rgba(0, 0, 0, 0.85));
+                    self.batch.line([x0 + w - 2.0 * dpr, y0 + 1.5 * dpr], [x0 + 2.0 * dpr, y0 + h - 1.5 * dpr], dpr, rgba(0, 0, 0, 0.85));
+                }
+            }
             let oc = if is_s { rgba(255, 225, 74, 1.0) } else if o == me { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.9) };
             self.batch.rect_line(x0, y0, w, h, if is_s { 1.6 * dpr } else { 1.0 * dpr }, oc);
-            self.batch.line([x0 + 2.0 * dpr, y0 + 1.5 * dpr], [x0 + w - 2.0 * dpr, y0 + h - 1.5 * dpr], dpr, rgba(0, 0, 0, 0.85));
-            self.batch.line([x0 + w - 2.0 * dpr, y0 + 1.5 * dpr], [x0 + 2.0 * dpr, y0 + h - 1.5 * dpr], dpr, rgba(0, 0, 0, 0.85));
             if st < 10000.0 {
                 self.batch.rect(p[0] - 7.0 * dpr, p[1] + 6.0 * dpr, 14.0 * dpr, 2.0 * dpr, rgba(0, 0, 0, 0.66));
                 self.batch.rect(p[0] - 7.0 * dpr, p[1] + 6.0 * dpr, 14.0 * dpr * st / 10000.0, 2.0 * dpr, rgba(125, 255, 125, 1.0));

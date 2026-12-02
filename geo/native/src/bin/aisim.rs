@@ -14,7 +14,8 @@ fn main() {
     let (n, l, m, h, w, mr, c) = (rd("nations.json"), rd("world_lo.json"), rd("world_mid.json"), rd("world.json"), rd("water.json"), rd("marine.json"), rd("cities.json"));
     let rg = std::fs::read(format!("{}/roadgrid.bin", dir)).unwrap_or_default();
     let tr = std::fs::read(format!("{}/terrain.bin", dir)).unwrap_or_default();
-    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg, terrain: &tr };
+    let fl = std::fs::read(format!("{}/flags.bin", dir)).unwrap_or_default();
+    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg, terrain: &tr, flags: &fl };
     let wd = Arc::new(world::load(&a, &|_| {}));
     let p = wd.nations.iter().position(|x| x.iso == iso).unwrap_or(0) as u16;
     let mut s = Sim::new(wd);

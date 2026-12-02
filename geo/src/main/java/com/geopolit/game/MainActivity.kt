@@ -149,6 +149,7 @@ class MainActivity : Activity() {
             val wat = readAsset("water.json"); val mar = readAsset("marine.json"); val cit = readAsset("cities.json")
             val rgrid = readAssetOr("roadgrid.bin")
             val terr = readAssetOr("terrain.bin")
+            val flg = readAssetOr("flags.bin")
             // poll the core's current stage while it builds the world
             val stages = listOf("Загрузка стран…" to 18, "Загрузка карты (1/3)…" to 24, "Загрузка карты (2/3)…" to 38, "Загрузка карты (3/3)…" to 55,
                 "Загрузка озёр и рек…" to 72, "Загрузка морей…" to 82, "Загрузка городов…" to 90, "Подготовка графики…" to 96)
@@ -164,7 +165,7 @@ class MainActivity : Activity() {
                     try { Thread.sleep(60) } catch (_: Throwable) {}
                 }
             }.start()
-            val ok = try { Native.load(nat, lo, mid, hi, wat, mar, cit, rgrid, terr,
+            val ok = try { Native.load(nat, lo, mid, hi, wat, mar, cit, rgrid, terr, flg,
                 readFont("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf"),
                 readFont("NotoSerif-Bold.ttf", "DroidSerif-Bold.ttf", "NotoSerif-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Regular.ttf")) } finally { done.set(true) }
             if (ok) {

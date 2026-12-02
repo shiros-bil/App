@@ -3,6 +3,8 @@ use std::collections::HashMap;
 
 pub const AW: usize = 2048;
 pub const AH: usize = 2048;
+// rows at the bottom of the atlas kept for the nations' flags (glyphs never go there, a glyph reset keeps them)
+pub const FLAG_ROWS: usize = 192;
 
 #[derive(Clone, Copy)]
 pub struct Glyph {
@@ -27,6 +29,8 @@ pub struct Atlas {
     pub dirty: Option<[usize; 4]>,
     pub full: bool,
     pub gen: u64,
+    // atlas rectangle (u0, v0, u1, v1) of each nation's flag; None where it has none
+    pub flags: Vec<Option<[f32; 4]>>,
 }
 
 impl Atlas {
@@ -39,14 +43,42 @@ impl Atlas {
             }
         }
         let fonts = fonts.into_iter().filter_map(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok()).collect();
-        Atlas { px, fonts, map: HashMap::new(), sx: 6, sy: 0, sh: 6, dirty: None, full: true, gen: 0 }
+        Atlas { px, fonts, map: HashMap::new(), sx: 6, sy: 0, sh: 6, dirty: None, full: true, gen: 0, flags: Vec::new() }
+    }
+    // the flags (w x h RGBA cells in nation order) into the reserved strip
+    pub fn put_flags(&mut self, w: usize, h: usize, d: &[u8]) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let n = d.len() / (w * h * 4);
+        let per = AW / (w + 2);
+        self.flags = vec![None; n];
+        for i in 0..n {
+            let (cx, cy) = ((i % per) * (w + 2) + 1, AH - FLAG_ROWS + (i / per) * (h + 2) + 1);
+            if cy + h > AH {
+                break;
+            }
+            let cell = &d[i * w * h * 4..(i + 1) * w * h * 4];
+            if cell.chunks(4).all(|p| p[3] == 0) {
+                continue;
+            }
+            for j in 0..h {
+                let s = (j * w) * 4;
+                let t = ((cy + j) * AW + cx) * 4;
+                self.px[t..t + w * 4].copy_from_slice(&cell[s..s + w * 4]);
+            }
+            // half a texel in, so linear filtering never bleeds the neighbours in
+            self.flags[i] = Some([(cx as f32 + 0.5) / AW as f32, (cy as f32 + 0.5) / AH as f32, (cx + w) as f32 / AW as f32 - 0.5 / AW as f32, (cy + h) as f32 / AH as f32 - 0.5 / AH as f32]);
+        }
+        self.full = true;
+        self.gen += 1;
     }
     pub fn white(&self) -> (f32, f32) {
         (1.5 / AW as f32, 1.5 / AH as f32)
     }
     fn clear(&mut self) {
         self.map.clear();
-        for v in self.px.iter_mut() {
+        for v in self.px[..AW * (AH - FLAG_ROWS) * 4].iter_mut() {
             *v = 0;
         }
         for j in 0..4 {
@@ -73,7 +105,7 @@ impl Atlas {
             self.sy += self.sh + 2;
             self.sh = 0;
         }
-        if self.sy + h + 2 > AH {
+        if self.sy + h + 2 > AH - FLAG_ROWS {
             self.clear();
             return self.glyph(font, c, size);
         }
@@ -143,6 +175,15 @@ impl Batch {
     #[inline]
     fn vert(&mut self, x: f32, y: f32, u: f32, v: f32, c: Col) {
         self.v.extend_from_slice(&[x, y, u, v, c[0], c[1], c[2], c[3]]);
+    }
+    // a textured rectangle from the atlas (uv = u0, v0, u1, v1)
+    pub fn img(&mut self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], c: Col) {
+        self.vert(x, y, uv[0], uv[1], c);
+        self.vert(x + w, y, uv[2], uv[1], c);
+        self.vert(x + w, y + h, uv[2], uv[3], c);
+        self.vert(x, y, uv[0], uv[1], c);
+        self.vert(x + w, y + h, uv[2], uv[3], c);
+        self.vert(x, y + h, uv[0], uv[3], c);
     }
     pub fn tri(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], col: Col) {
         let (u, v) = (self.wu, self.wv);
