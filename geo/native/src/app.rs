@@ -736,7 +736,6 @@ impl App {
             if let Some(o) = v.as_object_mut() {
                 if o.get("type").and_then(|t| t.as_str()) == Some("region") {
                     o.insert("res".into(), self.reserves_json(self.sel as usize));
-                    o.insert("deps".into(), self.deposits_json(self.sel as usize));
                     o.insert("resreg".into(), json!(self.w.regions[self.sel as usize].name));
                 }
             }

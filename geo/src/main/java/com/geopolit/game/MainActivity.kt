@@ -640,20 +640,6 @@ class MainActivity : Activity() {
                     addView(u.text(r.getString(1), 13f, C.GOLD, true))
                 })
             }
-            // the named deposits of the region (name, resource, reserves)
-            p.optJSONArray("deps")?.takeIf { it.length() > 0 }?.let { deps ->
-                panelBox.addView(u.text("Месторождения", 12.5f, C.MUT, true).apply { setPadding(0, u.dp(8), 0, u.dp(3)) })
-                for (i in 0 until deps.length()) {
-                    val d = deps.getJSONArray(i)
-                    panelBox.addView(LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL; setPadding(u.dp(8), u.dp(4), u.dp(8), u.dp(4))
-                        if (i % 2 == 0) background = u.bg(Color.argb(18, 255, 255, 255), 6f, Color.TRANSPARENT)
-                        addView(u.text(d.getString(0), 13f, C.TXT, true))
-                        val amt = d.optString(2)
-                        addView(u.text(if (amt.isEmpty()) d.getString(1) else d.getString(1) + " · " + amt, 12f, C.MUT))
-                    })
-                }
-            }
             panelBox.addView(u.space(1, 10))
         }
         val rows = p.optJSONArray("rows") ?: JSONArray()
