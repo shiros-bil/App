@@ -1147,9 +1147,13 @@ impl App {
         if !s.g.war_me.is_empty() && !s.g.war.is_empty() {
             tags.push("Агрессор");
         }
-        if s.outcast(p) {
+        let sanc = s.sanctions(p);
+        if sanc >= 0.33 {
+            tags.push("Под жёсткими санкциями");
+        } else if sanc >= 0.05 {
             tags.push("Под санкциями");
         }
+        tags.push(s.bloc_name(p));
         let rows = json!([
             ["Название", s.nm(p)],
             ["Статус", s.kind_name(p)],
@@ -1161,7 +1165,9 @@ impl App {
             ["Армия", fmt_n(n.army)],
             ["Стабильность", format!("{:.0}%", n.stab)],
             ["Репутация в мире", format!("{} · {:.0} из 100", s.rep_name(p), s.rep(p))],
-            ["Союзников / войн", format!("{} / {}", s.g.allies.len(), s.g.war.len())]
+            ["Союзников / войн", format!("{} / {}", s.g.allies.len(), s.g.war.len())],
+            ["Блок", s.bloc_name(p).to_string()],
+            ["Санкции против вас", if sanc < 0.01 { "нет".to_string() } else { format!("{:.0}% мировой экономики", sanc * 100.0) }]
         ]);
         // how the biggest economies see us
         let views: Vec<Value> = all.iter().filter(|&&o| o != p).take(10).map(|&o| {
@@ -1170,10 +1176,24 @@ impl App {
         }).collect();
         let note = match s.kind(p) {
             crate::standing::Kind::Terrorist => "Вас считают террористами: государства не торгуют и не заключают с вами союзов, экономика под санкциями",
-            _ if s.outcast(p) => "Вас считают изгоем: торговые партнёры отказываются от сделок, союз почти невозможен, экономика под санкциями",
-            _ => "Репутация падает за развязанные войны и раскрытые перевороты и медленно восстанавливается в мирное время",
+            _ if s.outcast(p) => "Против вас санкции большой части мира: часть партнёров отказывается от сделок, но те, кому вы выгодны или кто враждует с вашими врагами, продолжат торговать",
+            _ => "Каждая страна смотрит на вас через свои интересы: блок, вес вашей экономики, общих врагов. Войну осудят жертва, её союзники и ваши соседи; ваш блок закроет глаза, противники жертвы одобрят. Память о войне тускнеет за пару лет",
         };
-        json!({"rows":rows,"tags":tags,"note":note,"lists":[{"title":"Как вас видят крупнейшие державы","items":views}]})
+        // the year's budget for the rings: where the money comes from and where it goes (millions a year)
+        let b = s.bud(p).cloned().unwrap_or_default();
+        let trev = s.tax_revenue(&b, p);
+        let mut rev: Vec<Value> = (0..crate::econ::NTAX).map(|k| json!([crate::econ::TAXES[k].name, trev[k]])).collect();
+        rev.push(json!(["Сырьевая рента", s.res_rent(p)]));
+        rev.push(json!(["Прочие доходы", gdp * 0.025]));
+        let mut exp: Vec<Value> = (0..crate::econ::NSPEND).map(|k| json!([crate::econ::LINES[k].name, s.budget_line_cost(&b, p, k)])).collect();
+        exp.push(json!(["Проценты по долгу", b.debt * s.interest_rate(&b, p) / 100.0]));
+        let rsum: f64 = rev.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
+        let esum: f64 = exp.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
+        // monthly history for the charts
+        let col = |i: usize| -> Vec<f64> { b.hist.iter().map(|h| h[i] as f64).collect() };
+        let hist = json!({"gdp":col(0),"pop":col(1),"debt":col(2),"stab":col(5),"infl":col(3),"unemp":col(4)});
+        json!({"rows":rows,"tags":tags,"note":note,"lists":[{"title":"Как вас видят крупнейшие державы","items":views}],
+          "ring":{"rev":rev,"exp":exp,"rsum":format!("${}", fmt(rsum)),"esum":format!("${}", fmt(esum))},"hist":hist,"map":true})
     }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);

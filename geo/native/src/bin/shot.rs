@@ -1192,6 +1192,29 @@ fn main() {
                     }
                 }
             }
+            // pwar <iso>: the player declares war on a nation
+            "pwar" => {
+                let i = app.w.nations.iter().position(|n| n.iso == p[1]).unwrap();
+                app.cmd("war", i as i64, 0, "");
+            }
+            // views: how the biggest economies see the player, its standing and sanctions
+            "views" => {
+                let pl = app.s.g.player;
+                let mut big = app.s.nations();
+                big.sort_by(|a, b| app.s.income(*b).partial_cmp(&app.s.income(*a)).unwrap());
+                for &o in big.iter().filter(|&&o| o != pl).take(14) {
+                    let (v, w) = app.s.view_of(o, pl);
+                    eprintln!("view {:>14} {:>6.1} {}", app.s.nm(o), v, w);
+                }
+                eprintln!("rep {:.1} {} sanctions {:.0}%", app.s.rep(pl), app.s.rep_name(pl), app.s.sanctions(pl) * 100.0);
+            }
+            // days <n>: run the simulation n days
+            "days" => {
+                let nd: i64 = p[1].parse().unwrap();
+                for _ in 0..nd {
+                    app.s.day_tick();
+                }
+            }
             // restot: world totals of every resource
             "restot" => {
                 let rv = app.reserves();
@@ -1199,6 +1222,14 @@ fn main() {
                     let t: f64 = rv.iter().map(|x| x[k]).sum();
                     eprintln!("{}: {}", r.name, geopolit::mapmode::fmt_amount(t, r.unit));
                 }
+            }
+            // natmap <path>: the player's country silhouette (400 x 240)
+            "natmap" => {
+                let px = app.natmap(400, 240);
+                let f = std::fs::File::create(p[1]).unwrap();
+                let mut e = png::Encoder::new(std::io::BufWriter::new(f), 400, 240);
+                e.set_color(png::ColorType::Rgba);
+                e.write_header().unwrap().write_image_data(&px).unwrap();
             }
             // mm <path>: the minimap (400 x 200) as a PNG
             "mm" => {

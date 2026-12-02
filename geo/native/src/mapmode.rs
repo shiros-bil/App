@@ -476,6 +476,102 @@ impl App {
         }
     }
 
+    // the player's country alone, for the overview: its land in its colour, neighbours dim, water clear; the
+    // frame is the country's extent with a margin (a country across the date line is taken from the side where
+    // it is compact)
+    pub fn natmap(&self, w: usize, h: usize) -> Vec<u8> {
+        let (w, h) = (w.clamp(16, 1024), h.clamp(16, 1024));
+        let p = if self.started { self.s.g.player } else { 0 };
+        let regs: Vec<u32> = self.s.terr(p).clone();
+        let mut px = vec![0u8; w * h * 4];
+        if regs.is_empty() {
+            return px;
+        }
+        let mw = crate::topo::MW;
+        // the main body: land-connected own regions around the most populous one (overseas lands and
+        // exclaves are drawn when they fall inside the frame, but do not stretch it)
+        let start = *regs.iter().max_by(|a, b| self.s.g.pop[**a as usize].partial_cmp(&self.s.g.pop[**b as usize]).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+        let mut body = vec![start];
+        let mut seen: std::collections::HashSet<u32> = [start].into_iter().collect();
+        let mut i = 0;
+        while i < body.len() {
+            let r = body[i];
+            i += 1;
+            for &q in &self.w.nb[r as usize] {
+                if self.s.g.owner[q as usize] == p && seen.insert(q) {
+                    body.push(q);
+                }
+            }
+        }
+        // a region whose box spans half the world crosses the date line: it can not place the frame
+        let mut bbs: Vec<[f32; 4]> = body.iter().map(|&r| self.w.bb(r as usize)).filter(|b| b[2] - b[0] < mw / 2.0).collect();
+        if bbs.is_empty() {
+            bbs = body.iter().map(|&r| self.w.bb(r as usize)).collect();
+        }
+        let span = |shift: bool| {
+            let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+            for b in &bbs {
+                let (a, c) = if shift && b[0] < mw / 2.0 { (b[0] + mw, b[2] + mw) } else { (b[0], b[2]) };
+                x0 = x0.min(a);
+                x1 = x1.max(c);
+            }
+            (x0, x1)
+        };
+        let (a0, a1) = span(false);
+        let (b0, b1) = span(true);
+        let (x0, x1) = if b1 - b0 < a1 - a0 { (b0, b1) } else { (a0, a1) };
+        let y0 = bbs.iter().map(|b| b[1]).fold(f32::MAX, f32::min);
+        let y1 = bbs.iter().map(|b| b[3]).fold(f32::MIN, f32::max);
+        // keep the map's proportions inside the w x h frame
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let mut sx = (x1 - x0) * 1.15;
+        let mut sy = (y1 - y0) * 1.15;
+        let aspect = w as f32 / h as f32;
+        if sx / sy < aspect {
+            sx = sy * aspect;
+        } else {
+            sy = sx / aspect;
+        }
+        let nd = &self.w.nations[p as usize];
+        let c = nat_color(p as usize, &nd.iso, &nd.e);
+        let mut own = vec![0u8; w * h];
+        for j in 0..h {
+            let my = cy - sy / 2.0 + (j as f32 + 0.5) / h as f32 * sy;
+            for i in 0..w {
+                let mx = cx - sx / 2.0 + (i as f32 + 0.5) / w as f32 * sx;
+                if my < 0.0 || my >= crate::topo::MH {
+                    continue;
+                }
+                let ci = self.s.cell_at(mx, my);
+                let rg = self.w.reg[ci];
+                if rg == 0 {
+                    continue;
+                }
+                let o = if self.started { self.s.ctrl_of(ci) } else { self.w.regions[rg as usize - 1].nat };
+                own[j * w + i] = if o == p { 2 } else { 1 };
+            }
+        }
+        for j in 0..h {
+            for i in 0..w {
+                let v = own[j * w + i];
+                let k = (j * w + i) * 4;
+                let col = match v {
+                    2 => {
+                        // the land border: an own pixel next to another country's land
+                        let edge = [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                            let (x, y) = (i as i32 + dx, j as i32 + dy);
+                            x >= 0 && y >= 0 && x < w as i32 && y < h as i32 && own[y as usize * w + x as usize] == 1
+                        });
+                        if edge { [255, 255, 255, 255] } else { [c[0], c[1], c[2], 255] }
+                    }
+                    1 => [70, 78, 96, 255],
+                    _ => [0, 0, 0, 0],
+                };
+                px[k..k + 4].copy_from_slice(&col);
+            }
+        }
+        px
+    }
     // minimap: the world as w x h RGBA in the current map mode, borders between nations a little darker
     pub fn minimap(&self, w: usize, h: usize) -> Vec<u8> {
         let (w, h) = (w.clamp(16, 1024), h.clamp(8, 512));

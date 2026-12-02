@@ -263,6 +263,11 @@ pub extern "system" fn Java_com_geopolit_game_Native_minimap<'l>(env: JNIEnv<'l>
     env.byte_array_from_slice(&px).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 #[no_mangle]
+pub extern "system" fn Java_com_geopolit_game_Native_natmap<'l>(env: JNIEnv<'l>, _c: JClass<'l>, w: jint, h: jint) -> jbyteArray {
+    let px = with_app(|a| a.natmap(w.max(1) as usize, h.max(1) as usize)).unwrap_or_default();
+    env.byte_array_from_slice(&px).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
 pub extern "system" fn Java_com_geopolit_game_Native_zoomToNat<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, n: jint) {
     with_app(|a| a.zoom_to_nat(n as u16));
 }

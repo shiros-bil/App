@@ -493,7 +493,10 @@ class MainActivity : Activity() {
                 }
                 c.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(10) })
             }
+            if (body.optBoolean("map")) addNatMap(c)
             addRows(c, body.optJSONArray("rows") ?: JSONArray())
+            body.optJSONObject("ring")?.let { addRings(c, it) }
+            body.optJSONObject("hist")?.let { addCharts(c, it) }
         }
         body.optString("note").takeIf { it.isNotEmpty() }?.let {
             c.addView(u.text(it, 12.5f, C.MUT).apply { setPadding(u.dp(12), u.dp(10), u.dp(12), 0) })
@@ -514,6 +517,78 @@ class MainActivity : Activity() {
         stateSv = sv
     }
     private var econSub = 0
+    // the country's silhouette (its land in its colour, neighbours dim), from the core
+    private fun addNatMap(c: LinearLayout) {
+        val w = 720; val h = 320
+        val img = ImageView(this).apply {
+            try {
+                val px = Native.natmap(w, h)
+                if (px.size == w * h * 4) {
+                    val b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    b.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(px))
+                    setImageBitmap(b)
+                }
+            } catch (_: Throwable) {}
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = u.bg(Color.rgb(12, 22, 44), 12f, Color.TRANSPARENT)
+            clipToOutline = true
+            setOnClickListener { closeState(); Native.cmd("mynat", 0, 0, "") }
+        }
+        c.addView(img, LinearLayout.LayoutParams(-1, u.dp(170)).apply { bottomMargin = u.dp(10) })
+    }
+    // money in millions as the game writes it
+    private fun money(v: Double): String = when {
+        v >= 1e6 -> String.format("$%.2f трлн", v / 1e6)
+        v >= 1e3 -> String.format("$%.1f млрд", v / 1e3)
+        else -> String.format("$%.0f млн", v)
+    }
+    // the year's budget as two rings, revenue and spending, each with its legend
+    private fun addRings(c: LinearLayout, r: JSONObject) {
+        c.addView(u.text("Годовой бюджет", 15f, C.TXT, true).apply { setPadding(0, u.dp(18), 0, u.dp(8)) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun side(arr: JSONArray, title: String, total: String): LinearLayout {
+            val vals = (0 until arr.length()).map { arr.getJSONArray(it).optDouble(1).coerceAtLeast(0.0) }
+            val sum = vals.sum().takeIf { it > 0 } ?: 1.0
+            val col = u.col().apply { gravity = Gravity.CENTER_HORIZONTAL }
+            col.addView(DonutView(this@MainActivity, vals, total, title), LinearLayout.LayoutParams(u.dp(150), u.dp(150)))
+            for (i in 0 until arr.length()) {
+                val v = vals[i]
+                if (v / sum < 0.005) continue
+                col.addView(u.row(View(this@MainActivity).apply { background = u.bg(RING[i % RING.size], 3f, Color.TRANSPARENT) },
+                    u.text(arr.getJSONArray(i).optString(0), 11.5f, C.TXT).apply { maxLines = 1 },
+                    u.text(String.format("%.0f%%", v / sum * 100), 11.5f, C.MUT, true), gap = 6).apply {
+                    (getChildAt(0).layoutParams as LinearLayout.LayoutParams).apply { width = u.dp(10); height = u.dp(10) }
+                    setPadding(u.dp(4), u.dp(2), u.dp(4), u.dp(2))
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            return col
+        }
+        row.addView(side(r.optJSONArray("rev") ?: JSONArray(), "доходы", r.optString("rsum")), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(side(r.optJSONArray("exp") ?: JSONArray(), "расходы", r.optString("esum")), LinearLayout.LayoutParams(0, -2, 1f))
+        c.addView(row)
+    }
+    // monthly history: GDP, population, debt, stability
+    private fun addCharts(c: LinearLayout, h: JSONObject) {
+        c.addView(u.text("Динамика", 15f, C.TXT, true).apply { setPadding(0, u.dp(18), 0, u.dp(8)) })
+        fun series(k: String) = h.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optDouble(it) } } ?: emptyList()
+        val gdp = series("gdp"); val pop = series("pop"); val debt = series("debt"); val stab = series("stab")
+        val charts = listOf(
+            LineChart(this, gdp, Color.rgb(63, 208, 122), "ВВП", gdp.lastOrNull()?.let { money(it) } ?: ""),
+            LineChart(this, pop, Color.rgb(76, 141, 255), "Население", pop.lastOrNull()?.let { String.format("%.1f млн", it / 1e6) } ?: ""),
+            LineChart(this, debt, Color.rgb(255, 120, 100), "Госдолг, % ВВП", debt.lastOrNull()?.let { String.format("%.0f%%", it) } ?: ""),
+            LineChart(this, stab, Color.rgb(242, 193, 78), "Стабильность", stab.lastOrNull()?.let { String.format("%.0f%%", it) } ?: ""),
+        )
+        for (k in 0 until 2) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (j in 0 until 2) {
+                row.addView(charts[k * 2 + j].apply {
+                    background = u.bg(Color.argb(14, 255, 255, 255), 10f, Color.TRANSPARENT)
+                    setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(6))
+                }, LinearLayout.LayoutParams(0, u.dp(120), 1f).apply { setMargins(if (j == 0) 0 else u.dp(5), 0, if (j == 0) u.dp(5) else 0, u.dp(10)) })
+            }
+            c.addView(row)
+        }
+    }
     private fun addRows(c: LinearLayout, rows: JSONArray) {
         for (i in 0 until rows.length()) {
             val r = rows.getJSONArray(i)

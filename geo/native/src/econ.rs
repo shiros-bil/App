@@ -118,6 +118,12 @@ pub struct Budget {
     // share of the work force under arms (%)
     #[serde(default)]
     pub mob: f64,
+    // share of the world economy that sanctions this nation (0..1, standing.rs)
+    #[serde(default)]
+    pub sanc: f64,
+    // the player's monthly history: GDP, population, debt % of GDP, inflation, unemployment, stability
+    #[serde(default)]
+    pub hist: Vec<[f32; 6]>,
 }
 impl Default for Budget {
     fn default() -> Self {
@@ -149,6 +155,8 @@ impl Default for Budget {
             resva: 0.0,
             tot: 0.0,
             mob: 0.0,
+            sanc: 0.0,
+            hist: Vec::new(),
         }
     }
 }
@@ -418,10 +426,8 @@ impl Sim {
         let mut t = (self.deficit_pct(b, o) - 2.0).clamp(-8.0, 10.0) * if dg > 100.0 { 0.15 } else { 0.4 };
         t -= (real_rate - 2.0).max(-4.0) * 0.25;
         t += (stab - 60.0) * 0.03;
-        // terrorists and outcasts are under sanctions: cut off from trade and finance
-        if self.outcast(o) {
-            t -= 2.0;
-        }
+        // sanctions bite as hard as the share of the world economy that imposes them (a full blockade ~ -5 %)
+        t -= 5.0 * b.sanc;
         // dearer imported fuel and metals take spending power away (a terms-of-trade shock)
         t -= b.tot.max(0.0) * 0.6;
         if self.at_war_any(o) {
@@ -462,8 +468,8 @@ impl Sim {
         if self.at_war_any(o) {
             f.push(("Война (уверенность, торговля)", -1.0));
         }
-        if self.outcast(o) {
-            f.push(("Санкции (изоляция)", -1.7));
+        if b.sanc > 0.02 {
+            f.push(("Санкции", -5.0 * b.sanc * 0.85));
         }
         f
     }
@@ -508,6 +514,10 @@ impl Sim {
         b.mob = (self.g.nat[o as usize].army / lf * 100.0).min(if o == me { 30.0 } else { 3.0 });
         // terms of trade: what this nation's net imports of fuel and metals cost over the start prices
         b.tot = self.import_burden(o) / gdp * 100.0;
+        // sanctions: worked out every quarter (they need everyone's view of this nation)
+        if b.months % 3 == 0 {
+            b.sanc = self.sanctions(o);
+        }
         b.rev = self.revenue(&b, o);
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
@@ -599,6 +609,13 @@ impl Sim {
             self.g.nat[o as usize].army = a + (can - a) * 0.02;
         } else {
             self.ai_fiscal(&mut b, o);
+        }
+        if o == me {
+            let gdp_now = self.income(o);
+            b.hist.push([gdp_now as f32, self.pop_of(o) as f32, (b.debt / gdp_now.max(1.0) * 100.0) as f32, b.infl as f32, b.unemp as f32, self.g.nat[o as usize].stab as f32]);
+            if b.hist.len() > 240 {
+                b.hist.remove(0);
+            }
         }
         b.months += 1;
         self.set_bud(o, b);

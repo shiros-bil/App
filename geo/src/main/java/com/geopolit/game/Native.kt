@@ -25,4 +25,5 @@ object Native {
     external fun cmd(c: String, a: Long, b: Long, s: String): String
     external fun zoomToNat(n: Int)
     external fun minimap(w: Int, h: Int): ByteArray
+    external fun natmap(w: Int, h: Int): ByteArray
 }
