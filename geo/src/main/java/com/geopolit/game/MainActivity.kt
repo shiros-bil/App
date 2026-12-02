@@ -280,7 +280,7 @@ class MainActivity : Activity() {
             try { setImageBitmap(assets.open("army.png").use { BitmapFactory.decodeStream(it) }) } catch (_: Throwable) {}
             layoutParams = LinearLayout.LayoutParams(u.dp(24), u.dp(17))
         }
-        moneyChip = u.chip(u.icon("coins", C.GOLD, 16), moneyT, incT).apply { contentDescription = "income"; setOnClickListener { showIncome() } }
+        moneyChip = u.row(u.icon("coins", C.GOLD, 16), moneyT, incT, gap = 5).apply { contentDescription = "income"; setOnClickListener { showIncome() } }
         // big framed flag in the corner (as in grand-strategy games), the stats bar beside it; a tap on the
         // flag flies to the player's country
         meFlag = FrameLayout(this).apply {
@@ -290,7 +290,11 @@ class MainActivity : Activity() {
             contentDescription = "myflag"
             setOnClickListener { Native.cmd("mynat", 0, 0, "") }
         }
-        statsRow = u.row(meChip, moneyChip, u.chip(u.icon("users", C.GOLD, 16), popT), u.chip(army, armyT), gap = 4)
+        // all stats in one bar, separated by thin dividers (the country's name is not shown: the flag says it)
+        fun sep() = View(this).apply { setBackgroundColor(C.LINE); layoutParams = LinearLayout.LayoutParams(u.dp(1), u.dp(16)) }
+        statsRow = u.chip(moneyChip, sep(), u.row(u.icon("users", C.GOLD, 16), popT, gap = 5), sep(), u.row(army, armyT, gap = 5)).apply {
+            setPadding(u.dp(10), u.dp(6), u.dp(10), u.dp(6))
+        }
         hud = u.row(gap = 0).apply { gravity = Gravity.TOP }
         hud.addView(meFlag, LinearLayout.LayoutParams(u.dp(78), u.dp(54)))
         hud.addView(statsRow, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = u.dp(6); topMargin = u.dp(2) })
@@ -383,8 +387,7 @@ class MainActivity : Activity() {
         hud.visibility = View.VISIBLE; tbox.visibility = View.VISIBLE
         val key = j.optString("flag") + j.optString("name")
         if (meChip.tag != key) {
-            meChip.tag = key; meChip.removeAllViews()
-            meChip.addView(u.text(j.optString("name"), 13f, C.TXT, true))
+            meChip.tag = key
             meFlag.removeAllViews()
             meFlag.addView(u.flag(j.optString("flag"), 72, 48).apply { background = u.bg(Color.WHITE, 5f, Color.TRANSPARENT) }, FrameLayout.LayoutParams(-1, -1))
         }
