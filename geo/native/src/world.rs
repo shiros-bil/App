@@ -366,9 +366,19 @@ pub struct World {
     // 4 railway; road_pt is the point of that road nearest to the cell centre (1/256 of a cell)
     pub road: Vec<u8>,
     pub road_pt: Vec<[u8; 2]>,
+    // terrain class per map cell (see terrain.rs); empty = all plains
+    pub terrain: Vec<u8>,
 }
 
 pub const KMU: f32 = 20.04;
+
+impl World {
+    // terrain class of a map cell (plains where there is no data)
+    #[inline]
+    pub fn ter(&self, k: usize) -> u8 {
+        self.terrain.get(k).copied().unwrap_or(0)
+    }
+}
 
 impl World {
     pub fn meta(&self) -> &Lod {
@@ -505,6 +515,7 @@ pub struct Assets<'a> {
     pub marine: &'a [u8],
     pub cities: &'a [u8],
     pub roadgrid: &'a [u8],
+    pub terrain: &'a [u8],
 }
 
 // roadgrid.bin: 'RGD1' u16 w u16 h, zlib(w*h x [class, px, py])
@@ -807,7 +818,8 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
         }
     }
     let (road, road_pt) = parse_roadgrid(a.roadgrid);
-    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv, road, road_pt }
+    let terrain = crate::terrain::parse(a.terrain);
+    World { nations, regions, lods: vec![lod0, lod1, lod2], nb, reg, rc, rkm, bp, lakes, rivers, water, seas, sea_ol, cities, riv, road, road_pt, terrain }
 }
 
 pub fn point_in_rings(rings: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {

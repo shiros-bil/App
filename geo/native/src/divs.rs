@@ -11,6 +11,8 @@ pub const BASE_KMH: f32 = 4.0;
 pub const ROAD_MULT: [f32; 5] = [1.0, 1.1, 1.2, 1.3, 1.45];
 // extra cost of a road cell per other division already routed over it (so columns spread over parallel roads)
 const CROWD_COST: f32 = 0.05;
+// weight of the A* heuristic (see grid_route_in)
+const ASTAR_W: f64 = 2.0;
 
 pub fn km_dist(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let c = ((90.0 - (ay + by) / 2.0 / MH * 180.0) * std::f32::consts::PI / 180.0).cos();
@@ -57,7 +59,12 @@ impl Sim {
     #[inline]
     fn cell_cost(&self, a: &AStar, k: usize) -> f32 {
         let c = self.road_c(k);
-        let mut v = 1.0 / ROAD_MULT[c as usize];
+        // the terrain in the middle of the coarse cell: routes go round mountains and marshes unless a road
+        // leads through
+        let fk = ((k / CGW) * CGS + CGS / 2) * GW + (k % CGW) * CGS + CGS / 2;
+        let ts = crate::terrain::FX[self.w.ter(fk) as usize].spd;
+        let ts = if c > 0 { ts.max(crate::terrain::ROAD_FLOOR) } else { ts };
+        let mut v = 1.0 / (ROAD_MULT[c as usize] * ts);
         if c > 0 {
             if let Some(o) = a.crowd_cur {
                 if let Some(cr) = a.crowd_c.get(&o) {
@@ -144,7 +151,11 @@ impl Sim {
         // crossing a major river: much slower while on the river cell (and next to it)
         let c = self.cell_at(d.x, d.y);
         let ford = if self.w.riv[c] != 0 || self.w.riv[c.saturating_sub(1)] != 0 || self.w.riv[(c + 1).min(GW * GH - 1)] != 0 { 0.3 } else { 1.0 };
-        base * self.reg_spd(d.r) * plan * ford * ROAD_MULT[self.road_at(d.x, d.y) as usize]
+        // terrain: forests, hills, mountains, marshes... slow the march (a road through them much less)
+        let road = self.road_at(d.x, d.y);
+        let ts = crate::terrain::FX[self.w.ter(c) as usize].spd;
+        let ts = if road > 0 { ts.max(crate::terrain::ROAD_FLOOR) } else { ts };
+        base * self.reg_spd(d.r) * plan * ford * ts * ROAD_MULT[road as usize]
     }
     pub fn path_km(d: &Div) -> f32 {
         let (mut x, mut y, mut l) = (d.x, d.y, 0.0);
@@ -400,8 +411,10 @@ impl Sim {
         a.g[s0] = 0.0;
         a.pr[s0] = -1;
         a.pi[s0] = si;
-        // cheapest possible cell (railway) keeps the heuristic admissible
-        let hmin = (1.0 / ROAD_MULT[4]) as f64;
+        // cheapest possible cell (railway) keeps the heuristic admissible; weighted a little (terrain makes most
+        // cells dearer, so a pure lower bound let the search spread far too wide): routes stay within a few
+        // percent of the best and are found several times faster
+        let hmin = (1.0 / ROAD_MULT[4]) as f64 * ASTAR_W;
         push!(((ti - si) as f64).hypot((tj - sj) as f64) * hmin, s0);
         let mut it = 0;
         let mut found = false;

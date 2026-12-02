@@ -13,7 +13,8 @@ fn main() {
     let t0 = std::time::Instant::now();
     let (n, l, m, h, w, mr, c) = (rd("nations.json"), rd("world_lo.json"), rd("world_mid.json"), rd("world.json"), rd("water.json"), rd("marine.json"), rd("cities.json"));
     let rg = std::fs::read(format!("{}/roadgrid.bin", dir)).unwrap_or_default();
-    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg };
+    let tr = std::fs::read(format!("{}/terrain.bin", dir)).unwrap_or_default();
+    let a = world::Assets { nations: &n, world_lo: &l, world_mid: &m, world_hi: &h, water: &w, marine: &mr, cities: &c, roadgrid: &rg, terrain: &tr };
     let wd = Arc::new(world::load(&a, &|s| eprintln!("{}", s)));
     eprintln!("load {:?}", t0.elapsed());
     let fonts = vec![std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap(), std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf").unwrap()];

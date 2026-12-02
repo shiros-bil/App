@@ -428,10 +428,17 @@ impl Sim {
             // an attack across a major river: the side holding behind it takes much less, the one wading over
             // takes more
             let (mut fi, mut fj) = (1f32, 1f32);
-            if atk[i] != atk[j] && self.river_between(i, j) {
+            if atk[i] != atk[j] {
                 let (a, b) = if atk[i] { (&mut fi, &mut fj) } else { (&mut fj, &mut fi) };
-                *a = RIVER_ATK;
-                *b = RIVER_DEF;
+                if self.river_between(i, j) {
+                    *a = RIVER_ATK;
+                    *b = RIVER_DEF;
+                }
+                // the ground the defender holds: forests, hills, mountains, marshes and cities favour it
+                let dd = if atk[i] { &self.g.divs[j] } else { &self.g.divs[i] };
+                let fx = crate::terrain::FX[self.w.ter(self.cell_at(dd.x, dd.y)) as usize];
+                *a *= fx.atk;
+                *b *= fx.def;
             }
             dm[j] += ai * K_STR * def[j] * fj;
             dm[i] += aj * K_STR * def[i] * fi;
@@ -445,6 +452,7 @@ impl Sim {
                 eng[j] = eng[j].saturating_add(1);
             }
         }
+        let ter_attr: Vec<f32> = self.g.divs.iter().map(|d| crate::terrain::FX[self.w.ter(self.cell_at(d.x, d.y)) as usize].attr).collect();
         let mut dead: Vec<usize> = Vec::new();
         let mut starved = 0u32;
         let mut annihil = 0u32;
@@ -481,6 +489,10 @@ impl Sim {
                 continue;
             }
             d.enc_h = 0.0;
+            // rough country away from home (jungle, mountains, marsh, desert, arctic) wears troops out
+            if !own[i] && ter_attr[i] > 0.0 {
+                d.str_ -= ter_attr[i];
+            }
             if cnt[i] > 0 {
                 d.str_ -= dm[i];
                 d.org = (d.org - om[i]).max(0.0);
@@ -544,7 +556,7 @@ impl Sim {
             let d = &self.g.divs[i];
             if d.path.is_empty() && self.w.reg[self.cell_at(d.x, d.y)] == 0 {
                 let (o, x, y) = (d.o, d.x, d.y);
-                if let Some(t) = self.free_mine(o, x, y, 40) {
+                if let Some(t) = self.free_mine(o, x, y, 40).or_else(|| self.home_point(o, x, y)) {
                     let d = &mut self.g.divs[i];
                     d.x = t[0];
                     d.y = t[1];
@@ -2410,6 +2422,7 @@ impl Sim {
         self.ao = l;
         self.drop_dead_fronts(w);
         // divisions left on the other side's land go home
+        let t_home = std::time::Instant::now();
         for di in 0..self.g.divs.len() {
             let o = self.g.divs[di].o;
             if o != w && o != l {
@@ -2421,21 +2434,7 @@ impl Sim {
                 continue;
             }
             let (dx, dy) = (self.g.divs[di].x, self.g.divs[di].y);
-            let to = self.free_mine(o, dx, dy, 60).or_else(|| {
-                let r = self.terr(o).iter().copied().min_by(|&a, &b| {
-                    let (la, lb) = (self.w.lp(a as usize), self.w.lp(b as usize));
-                    ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
-                })?;
-                let lp = self.w.lp(r as usize);
-                // the label point of the nearest own province may lie on a piece of it held by someone else:
-                // the nearest land that is really ours around it
-                let k = self.cell_at(lp[0], lp[1]);
-                if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
-                    Some([lp[0], lp[1], r as f32])
-                } else {
-                    self.free_mine(o, lp[0], lp[1], 200)
-                }
-            });
+            let to = self.free_mine(o, dx, dy, 60).or_else(|| self.home_point(o, dx, dy));
             if let Some(t) = to {
                 // the division walks home over the former enemy's land (taking nothing on its way); only one with
                 // no way back by land (an island, a cut-off coast) is brought home at once
@@ -2449,10 +2448,17 @@ impl Sim {
                     d.enc = false;
                     d.ret = Some(if o == w { l } else { w });
                 }
-                let cap = self.astar_cap;
-                self.astar_cap = crate::front::astar_cap_for((dx - t[0]).hypot(dy - t[1]), 6.0, 20_000, 150_000);
-                let ok = self.order_div(di, t[0], t[1], t[2] as u32, true);
-                self.astar_cap = cap;
+                // routes are laid within ~25 ms in all (a big army walking home must not freeze the game at the
+                // signing); the ones left over are brought home at once as before
+                let ok = if t_home.elapsed().as_secs_f64() < 0.025 {
+                    let cap = self.astar_cap;
+                    self.astar_cap = crate::front::astar_cap_for((dx - t[0]).hypot(dy - t[1]), 6.0, 10_000, 60_000);
+                    let ok = self.order_div(di, t[0], t[1], t[2] as u32, true);
+                    self.astar_cap = cap;
+                    ok
+                } else {
+                    false
+                };
                 if ok {
                     self.g.divs[di].hold = false;
                     continue;
@@ -2564,6 +2570,7 @@ impl Sim {
     // a buffer zone) are brought back to the nearest own land, and marches that would end abroad are cancelled
     pub fn divs_home(&mut self, o: u16, x: u16) {
         let ao0 = self.ao;
+        let t_home = std::time::Instant::now();
         self.ao = o;
         for di in 0..self.g.divs.len() {
             if self.g.divs[di].o != o {
@@ -2591,21 +2598,7 @@ impl Sim {
                 }
                 continue;
             }
-            let to = self.free_mine(o, dx, dy, 60).or_else(|| {
-                let r = self.terr(o).iter().copied().min_by(|&a, &b| {
-                    let (la, lb) = (self.w.lp(a as usize), self.w.lp(b as usize));
-                    ((la[0] - dx).powi(2) + (la[1] - dy).powi(2)).partial_cmp(&((lb[0] - dx).powi(2) + (lb[1] - dy).powi(2))).unwrap()
-                })?;
-                let lp = self.w.lp(r as usize);
-                // the label point of the nearest own province may lie on a piece of it held by someone else:
-                // the nearest land that is really ours around it
-                let k = self.cell_at(lp[0], lp[1]);
-                if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
-                    Some([lp[0], lp[1], r as f32])
-                } else {
-                    self.free_mine(o, lp[0], lp[1], 200)
-                }
-            });
+            let to = self.free_mine(o, dx, dy, 60).or_else(|| self.home_point(o, dx, dy));
             if let Some(t) = to {
                 // the division walks home over the former enemy's land (taking nothing on its way); only one with
                 // no way back by land (an island, a cut-off coast) is brought home at once
@@ -2619,10 +2612,17 @@ impl Sim {
                     d.enc = false;
                     d.ret = Some(x);
                 }
-                let cap = self.astar_cap;
-                self.astar_cap = crate::front::astar_cap_for((dx - t[0]).hypot(dy - t[1]), 6.0, 20_000, 150_000);
-                let ok = self.order_div(di, t[0], t[1], t[2] as u32, true);
-                self.astar_cap = cap;
+                // routes are laid within ~25 ms in all (a big army walking home must not freeze the game at the
+                // signing); the ones left over are brought home at once as before
+                let ok = if t_home.elapsed().as_secs_f64() < 0.025 {
+                    let cap = self.astar_cap;
+                    self.astar_cap = crate::front::astar_cap_for((dx - t[0]).hypot(dy - t[1]), 6.0, 10_000, 60_000);
+                    let ok = self.order_div(di, t[0], t[1], t[2] as u32, true);
+                    self.astar_cap = cap;
+                    ok
+                } else {
+                    false
+                };
                 if ok {
                     self.g.divs[di].hold = false;
                     continue;
@@ -2643,6 +2643,30 @@ impl Sim {
             }
         }
         self.ao = ao0;
+    }
+    // the nearest of o's provinces whose middle is really o's land (not a piece held by someone else, not a
+    // lake, not a buffer zone): where a division far from home goes back to
+    pub(crate) fn home_point(&self, o: u16, x: f32, y: f32) -> Option<[f32; 3]> {
+        let mut rs: Vec<(f32, u32)> = self
+            .terr(o)
+            .iter()
+            .map(|&r| {
+                let lp = self.w.lp(r as usize);
+                ((lp[0] - x).powi(2) + (lp[1] - y).powi(2), r)
+            })
+            .collect();
+        rs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for &(_, r) in rs.iter().take(64) {
+            let lp = self.w.lp(r as usize);
+            let k = self.cell_at(lp[0], lp[1]);
+            if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
+                return Some([lp[0], lp[1], r as f32]);
+            }
+            if let Some(p) = self.free_mine(o, lp[0], lp[1], 12) {
+                return Some(p);
+            }
+        }
+        None
     }
     pub(crate) fn free_mine(&self, o: u16, x: f32, y: f32, rr: i64) -> Option<[f32; 3]> {
         let k0 = self.cell_at(x, y);
