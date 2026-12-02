@@ -108,6 +108,55 @@ fn terrain_reserves(w: &crate::world::World, out: &mut [[f64; NRES]]) {
 // metals; OECD-NEA/IAEA Red Book 2022: uranium) with the share of each region that holds the fields, basins
 // and mines; a country without shares has them spread over its land by area
 const RES_JSON: &str = include_str!("../data/resources.json");
+// named deposits (data/deposits.json, made by build_deposits.py): name, resource id, lat, lon, reserves in the
+// units of resources.json (or null)
+const DEP_JSON: &str = include_str!("../data/deposits.json");
+
+pub struct Deposit {
+    pub name: String,
+    pub res: usize,
+    // reserves in base units (0: no figure)
+    pub amount: f64,
+}
+
+// every named deposit with the region it lies in (an offshore field: the nearest land)
+pub fn build_deposits(w: &crate::world::World) -> Vec<(usize, Deposit)> {
+    let data: Vec<serde_json::Value> = serde_json::from_str(DEP_JSON).unwrap_or_default();
+    let mut out = Vec::new();
+    for d in data {
+        let (Some(name), Some(id), Some(lat), Some(lon)) = (d.get(0).and_then(|v| v.as_str()), d.get(1).and_then(|v| v.as_str()), d.get(2).and_then(|v| v.as_f64()), d.get(3).and_then(|v| v.as_f64())) else { continue };
+        let Some(k) = RES.iter().position(|r| r.id == id) else { continue };
+        let gx = (((lon + 180.0) / 360.0 * GW as f64) as i64).rem_euclid(GW as i64);
+        let gy = (((90.0 - lat) / 180.0 * GH as f64) as i64).clamp(0, GH as i64 - 1);
+        // the cell itself, else the nearest land in growing rings (about 1000 km at most)
+        let mut reg = 0u16;
+        'search: for rad in 0i64..90 {
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
+                    if dx.abs().max(dy.abs()) != rad {
+                        continue;
+                    }
+                    let y = gy + dy;
+                    if y < 0 || y >= GH as i64 {
+                        continue;
+                    }
+                    let x = (gx + dx).rem_euclid(GW as i64);
+                    let r = w.reg[y as usize * GW + x as usize];
+                    if r != 0 {
+                        reg = r;
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if reg == 0 {
+            continue;
+        }
+        let amount = d.get(4).and_then(|v| v.as_f64()).unwrap_or(0.0) * RES[k].scale;
+        out.push((reg as usize - 1, Deposit { name: name.to_string(), res: k, amount }));
+    }
+    out
+}
 // unrecognised states and the country whose land (and reserves) they sit on
 const ON_LAND_OF: &[(&str, &str)] = &[("dnr", "ua"), ("lnr", "ua"), ("abh", "ge"), ("sos", "ge"), ("pmr", "md"), ("art", "az"),
     ("xk", "rs"), ("eh", "ma"), ("Сомалиленд", "so"), ("Северный Кипр", "cy")];
@@ -185,6 +234,16 @@ pub fn build_reserves(w: &crate::world::World) -> Vec<[f64; NRES]> {
             }
         }
     }
+    // a region holds at least what its named deposits hold
+    let mut dep = vec![[0f64; NRES]; n];
+    for (r, d) in build_deposits(w) {
+        dep[r][d.res] += d.amount;
+    }
+    for r in 0..n {
+        for k in 0..NRES {
+            out[r][k] = out[r][k].max(dep[r][k]);
+        }
+    }
     out
 }
 
@@ -251,6 +310,19 @@ fn ranks(v: &[f64]) -> Vec<Option<f32>> {
 impl App {
     pub fn reserves(&self) -> &Vec<[f64; NRES]> {
         self.res.get_or_init(|| build_reserves(&self.w))
+    }
+    pub fn deposits(&self) -> &Vec<(usize, Deposit)> {
+        self.deps.get_or_init(|| build_deposits(&self.w))
+    }
+    // the named deposits of a region, biggest first: [name, resource, reserves or ""]
+    pub fn deposits_json(&self, r: usize) -> serde_json::Value {
+        let mut v: Vec<&Deposit> = self.deposits().iter().filter(|(g, _)| *g == r).map(|(_, d)| d).collect();
+        v.sort_by(|a, b| (b.amount * RES[b.res].usd).partial_cmp(&(a.amount * RES[a.res].usd)).unwrap_or(std::cmp::Ordering::Equal));
+        serde_json::Value::Array(
+            v.iter()
+                .map(|d| serde_json::json!([d.name, RES[d.res].name, if d.amount > 0.0 { fmt_amount(d.amount, RES[d.res].unit) } else { String::new() }]))
+                .collect(),
+        )
     }
     // the region panel in the resources mode: its proven reserves, richest first
     pub fn reserves_json(&self, r: usize) -> serde_json::Value {

@@ -1159,8 +1159,14 @@ fn main() {
                 let name = p[1..].join(" ");
                 for r in 0..app.w.nreg() {
                     if app.w.regions[r].name == name {
-                        eprintln!("{} [{}]: {}", name, app.w.nations[app.w.regions[r].nat as usize].n, app.reserves_json(r));
+                        eprintln!("{} [{}]: {}\n  deps {}", name, app.w.nations[app.w.regions[r].nat as usize].n, app.reserves_json(r), app.deposits_json(r));
                     }
+                }
+            }
+            // deps: every named deposit and its region
+            "deps" => {
+                for (r, d) in app.deposits() {
+                    eprintln!("dep {} -> {} [{}]", d.name, app.w.regions[*r].name, app.w.nations[app.w.regions[*r].nat as usize].n);
                 }
             }
             // restot: world totals of every resource

@@ -102,6 +102,8 @@ pub struct App {
     pub map_mode: u8,
     // proven reserves of every region (mapmode.rs), worked out on first use
     pub res: std::sync::OnceLock<Vec<[f64; crate::mapmode::NRES]>>,
+    // named deposits and their regions (mapmode.rs)
+    pub deps: std::sync::OnceLock<Vec<(usize, crate::mapmode::Deposit)>>,
     // post-process: FXAA, colour-blind mode (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia)
     pub post_fx: bool,
     pub post_cb: u8,
@@ -134,6 +136,7 @@ impl App {
             det_busy: false,
             map_mode: 0,
             res: std::sync::OnceLock::new(),
+            deps: std::sync::OnceLock::new(),
             city_boxes: Vec::new(),
             globe_on: false,
             g_rot: 0.0,
@@ -733,6 +736,7 @@ impl App {
             if let Some(o) = v.as_object_mut() {
                 if o.get("type").and_then(|t| t.as_str()) == Some("region") {
                     o.insert("res".into(), self.reserves_json(self.sel as usize));
+                    o.insert("deps".into(), self.deposits_json(self.sel as usize));
                     o.insert("resreg".into(), json!(self.w.regions[self.sel as usize].name));
                 }
             }
