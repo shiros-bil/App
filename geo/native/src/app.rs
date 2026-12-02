@@ -1153,7 +1153,7 @@ impl App {
         let rows = json!([
             ["Название", s.nm(p)],
             ["Статус", s.kind_name(p)],
-            ["Столица", s.capital(p).unwrap_or_else(|| "потеряна".into())],
+            ["Столица", s.capital(p).unwrap_or_else(|| if matches!(s.kind(p), crate::standing::Kind::Rebels | crate::standing::Kind::Terrorist) { "нет".into() } else { "потеряна".into() })],
             ["Население", fmt_n(s.pop_of(p))],
             ["Площадь", format!("{} км²", fmt_n(area))],
             ["Регионов", s.terr(p).len().to_string()],
