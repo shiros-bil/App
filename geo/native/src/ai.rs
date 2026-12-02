@@ -2121,6 +2121,7 @@ impl Sim {
     }
     pub fn declare_ai_war(&mut self, o: u16, n: u16) {
         let p = self.g.player;
+        self.rep_add(o, if self.outcast(n) { -1.0 } else { -5.0 });
         // demilitarised zones between them stop existing
         let mut broke = false;
         for i in self.zone_cells(|zz| zz.k == 'b' && ((zz.o == o && (zz.m == n as i64 || zz.m < 0)) || (zz.o == n && (zz.m == o as i64 || zz.m < 0)))) {

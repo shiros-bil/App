@@ -480,6 +480,19 @@ class MainActivity : Activity() {
                 else -> addBudget(c, bud, econSub)
             }
         } else {
+            // the overview's tags: status, reputation, power, UN, sanctions...
+            body.optJSONArray("tags")?.let { tags ->
+                val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (i in 0 until tags.length()) {
+                    val t = tags.optString(i)
+                    val bad = t.contains("Террор") || t.contains("изгой") || t.contains("Неприятн") || t.contains("санкц") || t.contains("Агрессор")
+                    bar.addView(u.text(t, 12.5f, if (bad) Color.rgb(255, 150, 140) else C.TXT, true).apply {
+                        setPadding(u.dp(12), u.dp(6), u.dp(12), u.dp(6))
+                        background = u.bg(if (bad) Color.argb(60, 220, 60, 50) else C.PANEL2, 14f, Color.TRANSPARENT)
+                    }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(6) })
+                }
+                c.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(10) })
+            }
             addRows(c, body.optJSONArray("rows") ?: JSONArray())
         }
         body.optString("note").takeIf { it.isNotEmpty() }?.let {

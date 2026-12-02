@@ -17,6 +17,7 @@ pub mod mapmode;
 pub mod peace;
 pub mod render;
 pub mod sim;
+pub mod standing;
 pub mod terrain;
 pub mod topo;
 pub mod world;

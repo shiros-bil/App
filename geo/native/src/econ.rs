@@ -418,6 +418,10 @@ impl Sim {
         let mut t = (self.deficit_pct(b, o) - 2.0).clamp(-8.0, 10.0) * if dg > 100.0 { 0.15 } else { 0.4 };
         t -= (real_rate - 2.0).max(-4.0) * 0.25;
         t += (stab - 60.0) * 0.03;
+        // terrorists and outcasts are under sanctions: cut off from trade and finance
+        if self.outcast(o) {
+            t -= 2.0;
+        }
         // dearer imported fuel and metals take spending power away (a terms-of-trade shock)
         t -= b.tot.max(0.0) * 0.6;
         if self.at_war_any(o) {
@@ -457,6 +461,9 @@ impl Sim {
         }
         if self.at_war_any(o) {
             f.push(("Война (уверенность, торговля)", -1.0));
+        }
+        if self.outcast(o) {
+            f.push(("Санкции (изоляция)", -1.7));
         }
         f
     }

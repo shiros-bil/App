@@ -873,6 +873,8 @@ impl App {
             if let Some(&ov) = s.g.pup.get(&o) {
                 rows.push(json!(["Сюзерен", s.nm(ov)]));
             }
+            rows.push(json!(["Статус", s.kind_name(o)]));
+            rows.push(json!(["Репутация", format!("{} ({:.0})", s.rep_name(o), s.rep(o))]));
             if war {
                 bt.push(App::btn("Мирная конференция", "", "", true, "peace", o as i64, 0, "bird"));
             } else {
@@ -1019,7 +1021,7 @@ impl App {
         let war = json!({"rows":[["Войн",s.g.war.len().to_string()],["Армия",fmt_n(n.army)],["Дивизий",s.div_count(p).to_string()],["Фронтов",fronts.to_string()]],
             "lists":[{"title":"Войны","items":wars}]});
         json!({"name":s.nm(p),"flag":self.flag(p),"date":s.date_str(),
-          "tabs":[{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
+          "tabs":[{"id":"overview","name":"Обзор","icon":"globe","body":self.overview_json()},{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
                   {"id":"population","name":"Население","icon":"users","body":population},
                   {"id":"internal","name":"Внутренняя политика","icon":"crown","body":internal},{"id":"diplomacy","name":"Дипломатия","icon":"handshake","body":diplomacy},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
@@ -1117,6 +1119,61 @@ impl App {
             "Рождаемость падает по мере роста доходов, смертность растёт со старением и падает с расходами на медицину"
         };
         json!({"rows":rows,"note":note,"lists":[{"title":"Крупнейшие регионы","items":top}]})
+    }
+    // the overview tab: what the country is, its basic figures, its standing and how the great powers see it
+    pub fn overview_json(&self) -> Value {
+        let s = &self.s;
+        let p = s.g.player;
+        let n = &s.g.nat[p as usize];
+        let gdp = s.income(p);
+        let area: f64 = s.terr(p).iter().map(|&r| self.w.rkm[r as usize] as f64).sum();
+        let un = crate::mapmode::UN_MEMBERS.split_whitespace().any(|c| c == self.w.nations[p as usize].iso);
+        // the world's ranking by GDP
+        let mut all: Vec<u16> = s.nations();
+        all.sort_by(|a, b| s.income(*b).partial_cmp(&s.income(*a)).unwrap_or(std::cmp::Ordering::Equal));
+        let rank = all.iter().position(|&o| o == p).map(|i| i + 1).unwrap_or(0);
+        let mut tags: Vec<&str> = vec![s.kind_name(p), s.rep_name(p)];
+        if rank > 0 && rank <= 5 && s.kind(p) == crate::standing::Kind::State {
+            tags.push("Великая держава");
+        } else if rank > 0 && rank <= 20 {
+            tags.push("Региональная держава");
+        }
+        if s.nuclear(p) {
+            tags.push("Ядерная держава");
+        }
+        if un {
+            tags.push("Член ООН");
+        }
+        if !s.g.war_me.is_empty() && !s.g.war.is_empty() {
+            tags.push("Агрессор");
+        }
+        if s.outcast(p) {
+            tags.push("Под санкциями");
+        }
+        let rows = json!([
+            ["Название", s.nm(p)],
+            ["Статус", s.kind_name(p)],
+            ["Столица", s.capital(p).unwrap_or_else(|| "потеряна".into())],
+            ["Население", fmt_n(s.pop_of(p))],
+            ["Площадь", format!("{} км²", fmt_n(area))],
+            ["Регионов", s.terr(p).len().to_string()],
+            ["ВВП", format!("${} · {}-е место в мире", fmt(gdp), rank)],
+            ["Армия", fmt_n(n.army)],
+            ["Стабильность", format!("{:.0}%", n.stab)],
+            ["Репутация в мире", format!("{} · {:.0} из 100", s.rep_name(p), s.rep(p))],
+            ["Союзников / войн", format!("{} / {}", s.g.allies.len(), s.g.war.len())]
+        ]);
+        // how the biggest economies see us
+        let views: Vec<Value> = all.iter().filter(|&&o| o != p).take(10).map(|&o| {
+            let (v, w) = s.view_of(o, p);
+            json!([self.flag(o), s.nm(o), format!("{} ({:+.0})", w, v)])
+        }).collect();
+        let note = match s.kind(p) {
+            crate::standing::Kind::Terrorist => "Вас считают террористами: государства не торгуют и не заключают с вами союзов, экономика под санкциями",
+            _ if s.outcast(p) => "Вас считают изгоем: торговые партнёры отказываются от сделок, союз почти невозможен, экономика под санкциями",
+            _ => "Репутация падает за развязанные войны и раскрытые перевороты и медленно восстанавливается в мирное время",
+        };
+        json!({"rows":rows,"tags":tags,"note":note,"lists":[{"title":"Как вас видят крупнейшие державы","items":views}]})
     }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);

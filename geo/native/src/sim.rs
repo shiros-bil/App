@@ -230,6 +230,9 @@ pub struct Game {
     pub market: crate::econ::Market,
     #[serde(default)]
     pub rva: Vec<f64>,
+    // every nation's reputation 0-100 (standing.rs; -1 = not set yet: its base)
+    #[serde(default)]
+    pub rep: Vec<f64>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -926,6 +929,7 @@ impl Sim {
         // budgets, debt, prices and jobs (econ.rs)
         if self.g.day % 30 == 0 {
             self.econ_month_all();
+            self.rep_month();
         }
         for _ in 0..6 {
             if ns.is_empty() {
@@ -1040,13 +1044,21 @@ impl Sim {
                 self.g.war_t.insert(x, self.g.day);
                 self.g.rel.insert(x, -100.0);
                 self.g.nat[me as usize].stab -= 4.0;
+                // the world remembers who started it (less for striking terrorists or outcasts)
+                self.rep_add(me, if self.outcast(x) { -1.0 } else { -8.0 });
                 let s = format!("Вы объявили войну: {}!", self.nm(x));
                 self.add_log(s);
                 self.own_ver += 1;
             }
             "ally" => {
                 let x = x as u16;
-                let r = self.g.rel.get(&x).copied().unwrap_or(0.0) + self.rand() * 60.0 - 10.0 + if self.power(me) > self.power(x) { 20.0 } else { 0.0 };
+                if let Err(e) = self.will_deal(me, x) {
+                    self.toast(e);
+                    return;
+                }
+                // outcasts find allies only among their own kind
+                let shun = if self.outcast(me) != self.outcast(x) { 60.0 } else { 0.0 };
+                let r = -shun + (self.rep(me) - 60.0) * 0.3 + self.g.rel.get(&x).copied().unwrap_or(0.0) + self.rand() * 60.0 - 10.0 + if self.power(me) > self.power(x) { 20.0 } else { 0.0 };
                 if r > 45.0 {
                     self.g.allies.push(x);
                     self.g.rel.insert(x, 80.0);
@@ -1062,6 +1074,15 @@ impl Sim {
             }
             "trade" => {
                 let x = x as u16;
+                if let Err(e) = self.will_deal(me, x) {
+                    self.toast(e);
+                    return;
+                }
+                if self.outcast(me) != self.outcast(x) && self.rand() < 0.8 {
+                    let s = format!("{} отказывается торговать с {}", self.nm(x), if self.outcast(me) { "государством-изгоем" } else { "изгоем" });
+                    self.toast(s);
+                    return;
+                }
                 let gg = self.income(x).min(self.income(me)) * 0.03;
                 self.g.nat[me as usize].money += gg;
                 self.g.nat[x as usize].money += gg * 0.5;
@@ -1100,6 +1121,7 @@ impl Sim {
                     self.toast(s);
                 } else {
                     self.g.rel.insert(x, -80.0);
+                    self.rep_add(me, -10.0);
                     let s = format!("Агенты раскрыты: {}!", self.nm(x));
                     self.add_log(s.clone());
                     self.toast(s);
