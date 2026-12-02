@@ -1148,6 +1148,20 @@ fn main() {
                 app.s.zone_full = true;
                 app.s.own_ver += 1;
             }
+            // cmd <name> [a] [b]: an interface command (e.g. "cmd mapmode 2")
+            "cmd" => {
+                let a = p.get(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let b = p.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
+                eprintln!("{}", app.cmd(p[1], a, b, ""));
+            }
+            // mm <path>: the minimap (400 x 200) as a PNG
+            "mm" => {
+                let px = app.minimap(400, 200);
+                let f = std::fs::File::create(p[1]).unwrap();
+                let mut e = png::Encoder::new(std::io::BufWriter::new(f), 400, 200);
+                e.set_color(png::ColorType::Rgba);
+                e.write_header().unwrap().write_image_data(&px).unwrap();
+            }
             _ => eprintln!("? {}", cmd),
         }
     }

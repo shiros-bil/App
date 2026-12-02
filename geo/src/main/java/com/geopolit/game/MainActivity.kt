@@ -384,42 +384,66 @@ class MainActivity : Activity() {
     }
 
     // ---------------- minimap ----------------
-    // bottom right: map modes on top (stubs for now: they only switch the highlighted button) and the world in
-    // miniature below with a frame around what is on screen; a tap or drag on it moves the camera there
+    // bottom right: the world in miniature with a frame around what is on screen (a tap or drag moves the camera
+    // there), the map modes under it: three main ones and "•••", which opens a second row with the rest.
+    // Mode ids are the core's (mapmode.rs): 0 political, 1 terrain, 2 GDP, 3 population, 4 UN
     private lateinit var mmBox: LinearLayout
     private lateinit var mm: MiniMap
+    private lateinit var mmMore: LinearLayout
+    private lateinit var mmMoreBtn: FrameLayout
     private var mmMode = 0
     private var mmT = 0L
-    private val mmModes = listOf("globe" to "Политическая", "map" to "Местность", "handshake" to "Дипломатия", "coins" to "Экономика")
-    private val mmBtns = ArrayList<View>()
+    private class MapMode(val id: Int, val icon: String, val name: String)
+    private val mmMain = listOf(MapMode(0, "crown", "Политическая"), MapMode(1, "map", "Местность"), MapMode(2, "coins", "Экономика (ВВП)"))
+    private val mmExtra = listOf(MapMode(3, "users", "Население"), MapMode(4, "globe", "ООН"))
+    private val mmBtns = HashMap<Int, View>()
 
     private fun buildMiniMap() {
-        mm = MiniMap(this) { fx, fy ->
-            Native.cmd("mmgo", (fx * 10000).toLong(), (fy * 10000).toLong(), "")
-            map.requestRender()
+        mm = MiniMap(this) { fx, fy -> Native.cmd("mmgo", (fx * 10000).toLong(), (fy * 10000).toLong(), "") }
+        fun modeBtn(m: MapMode) = FrameLayout(this).apply {
+            addView(u.icon(m.icon, C.TXT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
+            contentDescription = "mapmode_${m.id}"
+            setOnClickListener { setMapMode(m) }
+            mmBtns[m.id] = this
         }
-        val modes = u.row(gap = 4)
-        for ((i, m) in mmModes.withIndex()) {
-            val b = FrameLayout(this).apply {
-                addView(u.icon(m.first, C.TXT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
-                contentDescription = "mapmode_$i"
-                setOnClickListener { mmMode = i; paintMmModes(); toast("Режим карты: ${m.second} (скоро)") }
-            }
-            mmBtns.add(b)
-            modes.addView(b, LinearLayout.LayoutParams(0, u.dp(28), 1f))
+        val main = u.row(gap = 4)
+        for (m in mmMain) main.addView(modeBtn(m), LinearLayout.LayoutParams(0, u.dp(28), 1f))
+        mmMoreBtn = FrameLayout(this).apply {
+            addView(u.text("•••", 13f, C.TXT, true).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            contentDescription = "mapmode_more"
+            setOnClickListener { mmMore.visibility = if (mmMore.visibility == View.VISIBLE) View.GONE else View.VISIBLE; paintMmModes() }
         }
+        main.addView(mmMoreBtn, LinearLayout.LayoutParams(0, u.dp(28), 1f))
+        mmMore = u.row(gap = 4).apply { visibility = View.GONE }
+        for (m in mmExtra) mmMore.addView(modeBtn(m), LinearLayout.LayoutParams(0, u.dp(28), 1f))
+        // keeps the extra buttons as wide as the main ones (4 slots)
+        repeat(mmMain.size + 1 - mmExtra.size) { mmMore.addView(View(this), LinearLayout.LayoutParams(0, u.dp(28), 1f)) }
         paintMmModes()
         mmBox = u.col().apply {
             visibility = View.GONE
             background = u.bg(C.PANEL, 12f)
             setPadding(u.dp(5), u.dp(5), u.dp(5), u.dp(5))
-            addView(modes, LinearLayout.LayoutParams(-1, -2))
-            addView(mm, LinearLayout.LayoutParams(u.dp(184), u.dp(92)).apply { topMargin = u.dp(5) })
+            addView(mm, LinearLayout.LayoutParams(u.dp(184), u.dp(92)))
+            addView(main, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(5) })
+            addView(mmMore, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
         }
         root.addView(mmBox, u.lp(-2, -2, Gravity.END or Gravity.BOTTOM, 0, 0, 8, 8))
     }
+    private fun setMapMode(m: MapMode) {
+        mmMode = m.id
+        Native.cmd("mapmode", m.id.toLong(), 0, "")
+        paintMmModes()
+        mmT = 0L // the minimap is redrawn in the new mode right away
+        toast("Карта: ${m.name}")
+    }
     private fun paintMmModes() {
-        for ((i, b) in mmBtns.withIndex()) b.background = if (i == mmMode) u.bg(C.ACC, 8f, Color.TRANSPARENT) else u.bg(C.PANEL2, 8f)
+        for ((id, b) in mmBtns) b.background = if (id == mmMode) u.bg(C.ACC, 8f, Color.TRANSPARENT) else u.bg(C.PANEL2, 8f)
+        val extraOn = mmExtra.any { it.id == mmMode }
+        mmMoreBtn.background = when {
+            extraOn -> u.bg(C.ACC, 8f, Color.TRANSPARENT)
+            ::mmMore.isInitialized && mmMore.visibility == View.VISIBLE -> u.bg(C.PANEL2, 8f, C.ACC)
+            else -> u.bg(C.PANEL2, 8f)
+        }
     }
     private fun applyMiniMap(j: JSONObject) {
         val show = pcView == null && panel.visibility != View.VISIBLE && seaCard.visibility != View.VISIBLE

@@ -98,6 +98,8 @@ pub struct App {
     pub mc_last_kd: f32,
     pub mc_max: i32,
     pub mc_off: bool,
+    // map mode (mapmode.rs): political, terrain, GDP, population, UN
+    pub map_mode: u8,
     // post-process: FXAA, colour-blind mode (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia)
     pub post_fx: bool,
     pub post_cb: u8,
@@ -128,6 +130,7 @@ impl App {
             cam: Cam { x: 0.0, y: 0.0, k: 1.0 },
             det: crate::detail::Detail::empty(),
             det_busy: false,
+            map_mode: 0,
             city_boxes: Vec::new(),
             globe_on: false,
             g_rot: 0.0,
@@ -887,43 +890,6 @@ impl App {
         let y0 = -self.cam.y / h;
         [x0, y0, x0 + self.sw / w, y0 + self.sh / h]
     }
-    // minimap: the world as w x h RGBA, each land pixel in the colour of the nation that controls it, the
-    // borders between nations a little darker
-    pub fn minimap(&self, w: usize, h: usize) -> Vec<u8> {
-        let (w, h) = (w.clamp(16, 1024), h.clamp(8, 512));
-        let ncol: Vec<[u8; 3]> = self.w.nations.iter().enumerate().map(|(o, nd)| nat_color(o, &nd.iso, &nd.e)).collect();
-        let mut own = vec![u16::MAX; w * h];
-        for j in 0..h {
-            let gy = ((j as f32 + 0.5) / h as f32 * GH as f32) as usize;
-            for i in 0..w {
-                let gx = ((i as f32 + 0.5) / w as f32 * GW as f32) as usize;
-                let ci = gy.min(GH - 1) * GW + gx.min(GW - 1);
-                if self.w.reg[ci] != 0 {
-                    own[j * w + i] = if self.started { self.s.ctrl_of(ci) } else { self.w.regions[self.w.reg[ci] as usize - 1].nat };
-                }
-            }
-        }
-        let mut px = vec![0u8; w * h * 4];
-        for j in 0..h {
-            for i in 0..w {
-                let o = own[j * w + i];
-                let c = if o == u16::MAX {
-                    [18, 52, 88]
-                } else {
-                    let c = ncol.get(o as usize).copied().unwrap_or([120, 120, 120]);
-                    let edge = [(1i32, 0i32), (0, 1)].iter().any(|&(dx, dy)| {
-                        let (x, y) = ((i as i32 + dx) as usize % w, (j as i32 + dy).min(h as i32 - 1) as usize);
-                        let n = own[y * w + x];
-                        n != o && n != u16::MAX
-                    });
-                    if edge { [c[0] / 2 + 10, c[1] / 2 + 10, c[2] / 2 + 10] } else { c }
-                };
-                let k = (j * w + i) * 4;
-                px[k..k + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-            }
-        }
-        px
-    }
     // centre the camera on a point of the map given as fractions (from a tap on the minimap)
     pub fn center_frac(&mut self, fx: f32, fy: f32) {
         self.anim = None;
@@ -1129,6 +1095,7 @@ impl App {
                 self.zoom_to_nat(p);
             }
             "close" => self.close_panel(),
+            "mapmode" => self.set_map_mode(a as u8),
             "mmgo" => self.center_frac(a as f32 / 10000.0, b as f32 / 10000.0),
             "scr" => return self.scr_point(a as u16, b),
             // box selection (long press and drag): the player's divisions inside the screen rectangle "x0,y0,x1,y1"
@@ -1638,12 +1605,19 @@ impl App {
 
     // ---------------- rendering ----------------
     pub fn upload(&mut self) {
-        let r = match self.r.as_mut() {
-            Some(r) => r,
-            None => return,
-        };
+        if self.r.is_none() {
+            return;
+        }
         let pcx = self.s.pc.as_ref().map(|p| p.x);
-        let key = self.s.own_ver.wrapping_add(if pcx.is_some() { 7919 } else { 0 });
+        let mode = self.mode_now();
+        let key = self.s.own_ver.wrapping_add(if pcx.is_some() { 7919 } else { 0 }).wrapping_add(mode as u64 * 104729);
+        // GDP, population and UN modes: a colour per province, no occupation hatching
+        let rcol = if self.own_seen != key { self.region_mode_cols() } else { None };
+        if mode == crate::mapmode::TERRAIN {
+            self.ensure_mode_ter();
+        }
+        let r = self.r.as_mut().unwrap();
+        r.mode = mode as i32;
         if self.own_seen != key {
             self.own_seen = key;
             let n = self.w.nreg();
@@ -1682,6 +1656,10 @@ impl App {
                             255
                         }
                     }
+                };
+                let (c, a) = match &rcol {
+                    Some(rc) => (rc[i], 255),
+                    None => (c, a),
                 };
                 col[4 * i..4 * i + 4].copy_from_slice(&[c[0], c[1], c[2], a]);
                 own[4 * i] = o as u32;
@@ -1812,7 +1790,9 @@ impl App {
             }
         }
         // terrain right on the countries (under the buildings and the roads)
-        self.draw_terrain(k, kd);
+        if self.mode_now() <= crate::mapmode::TERRAIN {
+            self.draw_terrain(k, kd);
+        }
         let mut c = 0;
         while self.cam.x + c as f32 * ww < self.sw {
             let ox = self.cam.x + c as f32 * ww;

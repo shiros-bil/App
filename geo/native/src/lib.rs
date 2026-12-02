@@ -12,6 +12,7 @@ pub mod front;
 pub mod globe;
 pub mod labels;
 pub mod mapcache;
+pub mod mapmode;
 pub mod peace;
 pub mod render;
 pub mod sim;

@@ -62,6 +62,9 @@ pub struct Renderer {
     pub ov_vao: glow::VertexArray,
     pub ov_vbo: glow::Buffer,
     pub zon: bool,
+    // map mode (mapmode.rs) and, for the terrain mode, the terrain class of every map cell (created on first use)
+    pub mode: i32,
+    pub mter_t: Option<glow::Texture>,
     pub z_alloc: bool,
     pub anx: Vec<Option<GLine>>,
     // close-zoom roads/houses (created on first use)
@@ -224,9 +227,10 @@ impl Renderer {
                 "#version 300 es\nprecision highp float;precision highp int;in vec4 vC;in vec2 vM;flat in int vR;uniform float uA;uniform float uK;uniform vec2 uCen;uniform float uPh;uniform int uZon;uniform vec4 uGray;uniform ivec2 uPx;\n\
 uniform highp usampler2D uPs;uniform highp usampler2D uPr;uniform int uPrOn;uniform ivec4 uPb;uniform int uPcOn;uniform vec3 uPcC[16];\n\
 uint psAt(ivec2 c){{ivec2 l=c-uPb.xy;if(l.x<0||l.y<0||l.x>=uPb.z||l.y>=uPb.w)return 0u;return texelFetch(uPs,l,0).r;}}\n\
-uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;out vec4 o;\n\
+uniform highp usampler2D uZid;uniform highp usampler2D uZin;uniform sampler2D uZf;uniform int uMode;uniform sampler2D uTer;uniform vec3 uTC[9];out vec4 o;\n\
 void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
-  if(uZon==1){{ivec2 ci=ivec2(clamp(vM*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));uvec4 inf=uvec4(0u);bool ok=false;uint bz=0u;ivec2 fc=ivec2(-1);\n\
+  if(uMode==1){{int t=int(texture(uTer,vM/vec2(2000.,1000.)).r*255.+.5);c=uTC[clamp(t,0,8)];}}\n\
+  if(uZon==1&&uMode==0){{ivec2 ci=ivec2(clamp(vM*vec2({sx:.4},{sy:.4}),vec2(0.),vec2({gw}.,{gh}.)));uvec4 inf=uvec4(0u);bool ok=false;uint bz=0u;ivec2 fc=ivec2(-1);\n\
     // where two zones meet inside a province: the zone with the most bilinear weight among the 4 cells around
     // the pixel wins, so the edge between them is a smooth curve and not a staircase of cells
     {{vec2 pp=vM*vec2({sx:.4},{sy:.4})-.5;ivec2 c0=ivec2(floor(pp));vec2 fr=fract(pp);uint zz[4];float ww[4];\n\
@@ -245,7 +249,7 @@ void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
           for(int q=0;q<4;q++){{ivec2 cq=clamp(c0+ivec2(q%2,q/2),ivec2(0),ivec2({gw},{gh}));pv[q]=(texelFetch(uZid,cq,0).r&32767u)==bz?psAt(cq):0u;pw[q]=(q%2==1?fr.x:1.-fr.x)*(q/2==1?fr.y:1.-fr.y);}}\n\
           float bw2=-1.;for(int q=0;q<4;q++){{if(pv[q]==0u)continue;float sw=0.;for(int r=0;r<4;r++)if(pv[r]==pv[q])sw+=pw[r];if(sw>bw2){{bw2=sw;sv=pv[q];}}}}}}\n\
         if(sv>=2u){{vec3 sc=uPcC[min(int(sv)-2,15)];c=mix(c,sc,sv==2u?.78:.86);}}}}}}}}\n\
-  if(vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=c*.62;\n\
+  if(uMode==0&&vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=c*.62;\n\
   if(uGray.a>0.&&vC.a<.5&&!zoned)c=uGray.rgb;\n\
   if(uPrOn==1){{uint rv=texelFetch(uPr,ivec2(vR%4096,vR/4096),0).r;if(rv>=2u)c=mix(c,uPcC[min(int(rv)-2,15)],.78);}}\n\
   o=vec4(c,uA);}}",
@@ -378,6 +382,8 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
             ov_vao,
             ov_vbo,
             zon: false,
+            mode: 0,
+            mter_t: None,
             z_alloc: false,
             anx: vec![],
             pc_px: [-1, -1],
@@ -676,6 +682,15 @@ void main(){{if(vMode==0){{o=vC;return;}}\n\
         gl.uniform_1_i32(p.u("uPcOn"), self.pc_on as i32);
         gl.uniform_4_i32(p.u("uPb"), self.ps_box[0], self.ps_box[1], self.ps_box[2], self.ps_box[3]);
         gl.uniform_3_f32_slice(p.u("uPcC"), &self.pc_cols);
+        let mode = if gray_mode || (self.mode == 1 && self.mter_t.is_none()) { 0 } else { self.mode };
+        gl.uniform_1_i32(p.u("uMode"), mode);
+        if let Some(t) = self.mter_t {
+            gl.active_texture(glow::TEXTURE6);
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.uniform_1_i32(p.u("uTer"), 6);
+            let tc: Vec<f32> = crate::mapmode::TER_COL.iter().flat_map(|c| c.iter().map(|&x| x as f32 / 255.0)).collect();
+            gl.uniform_3_f32_slice(p.u("uTC"), &tc);
+        }
         if gray_mode {
             gl.uniform_4_f32(p.u("uGray"), 0.2, 0.23, 0.286, 1.0);
         } else {
