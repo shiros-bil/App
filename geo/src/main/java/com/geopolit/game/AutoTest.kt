@@ -131,6 +131,12 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             click("Играть"); sleep(3500); shot("03_game")
             val cn = natIdx("Китай"); val mn = natIdx("Монголия")
             log("nations cn=$cn mn=$mn")
+            // map modes under the minimap: the second row ("•••"), UN, disputed land, resources and a region's reserves
+            click("mapmode_more"); click("mapmode_4"); sleep(1500); shot("03b_map_un")
+            click("mapmode_5"); sleep(1500); shot("03c_map_disputed")
+            click("mapmode_6"); sleep(1500); shot("03d_map_resources")
+            tapNat(cn, 0, "resources panel"); shot("03e_res_panel"); closePanel()
+            click("mapmode_0"); click("mapmode_more"); sleep(800)
             // divisions from the own region panel
             tapNat(cn, 0, "own region"); shot("04_panel")
             click("Тест: +10 дивизий"); click("Тест: +10 дивизий"); sleep(800); shot("05_divs")
