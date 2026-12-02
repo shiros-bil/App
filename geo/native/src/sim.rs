@@ -130,6 +130,10 @@ pub struct Front {
     // last hour any attacker still found enemy land to go for (none for a day = nothing reachable is left)
     #[serde(default)]
     pub op_tgt_h: i64,
+    // the size the strike group should have (at the start, plus divisions sent in later): losses are made up
+    // from the front's holders
+    #[serde(default)]
+    pub op_n: usize,
     #[serde(skip)]
     pub v: u64,
     #[serde(skip)]

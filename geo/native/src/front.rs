@@ -197,6 +197,7 @@ impl Sim {
             f.op_best = 0;
             f.op_best_h = 0;
             f.op_tgt_h = 0;
+            f.op_n = 0;
         }
         self.parea.remove(&id);
         for d in self.g.divs.iter_mut() {
@@ -237,15 +238,13 @@ impl Sim {
         f.atk.retain(|i| ids.contains(i));
         let atk: HashSet<u32> = f.atk.iter().copied().collect();
         f.fol.retain(|i| ids.contains(i) && !atk.contains(i));
-        if !f.atk.is_empty() {
-            return true;
-        }
         // an offensive from an old save (no group recorded): the group is picked now
         if !had && f.op_h0 == 0 && !f.divs.is_empty() {
             let a = self.pick_attackers(fi);
             if !a.is_empty() {
                 let h = self.g.hour;
                 let f = &mut self.g.fronts[fi];
+                f.op_n = a.len();
                 f.atk = a;
                 f.op_h0 = h;
                 f.op_best_h = h;
@@ -255,11 +254,91 @@ impl Sim {
                 return true;
             }
         }
+        // divisions of the strike group that fell (or were taken away) are replaced by the front's holders
+        if self.g.fronts[fi].atk.len() < self.g.fronts[fi].op_n {
+            self.top_up_attack(fi);
+        }
+        if !self.g.fronts[fi].atk.is_empty() {
+            return true;
+        }
         if self.g.fronts[fi].o == self.g.player {
-            self.say("Наступление прекращено: ударная группа выбыла");
+            self.say("Наступление прекращено: ударная группа выбыла, заменить её некем");
         }
         self.abort_op(fi, OP_NO_ATK);
         false
+    }
+    // fill the strike group back up to its size from the front's holders: the follow group first (it stands
+    // right behind the attack), then the holders nearest to the attack (or to where the arrow starts, if the
+    // whole group is gone). The line keeps the holders the enemy facing it calls for; with none to spare, a
+    // group wiped out is still replaced by one or two divisions while the front has three or more
+    fn top_up_attack(&mut self, fi: usize) {
+        let f = &self.g.fronts[fi];
+        let want = f.op_n.saturating_sub(f.atk.len());
+        if want == 0 {
+            return;
+        }
+        let atk: HashSet<u32> = f.atk.iter().copied().collect();
+        let fol: HashSet<u32> = f.fol.iter().copied().collect();
+        let holders: Vec<usize> = self.plan_divs(f).into_iter().filter(|&d| !atk.contains(&self.g.divs[d].id)).collect();
+        let spare = holders.len().saturating_sub(self.min_holders(fi));
+        let floor = if atk.is_empty() && holders.len() >= 3 { 2.min(holders.len() / 3).max(1) } else { 0 };
+        let n = want.min(spare.max(floor));
+        if n == 0 {
+            return;
+        }
+        let ad = self.atk_divs(f);
+        let c = if ad.is_empty() {
+            match f.plan.as_ref().and_then(|p| p.first().copied()) {
+                Some(p) => p,
+                None => return,
+            }
+        } else {
+            let (x, y) = ad.iter().fold((0f32, 0f32), |a, &d| (a.0 + self.g.divs[d].x, a.1 + self.g.divs[d].y));
+            [x / ad.len() as f32, y / ad.len() as f32]
+        };
+        let mut cand: Vec<(f32, u32)> = holders
+            .iter()
+            .filter(|&&d| !self.g.divs[d].enc && self.g.divs[d].org > 0.35)
+            .map(|&d| {
+                let dv = &self.g.divs[d];
+                let mut ex = (dv.x - c[0]).abs();
+                if ex > MW / 2.0 {
+                    ex = MW - ex;
+                }
+                // the follow group goes in first
+                let pen = if fol.contains(&dv.id) { 0.0 } else { 1000.0 };
+                (ex.hypot(dv.y - c[1]) + pen, dv.id)
+            })
+            .collect();
+        cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let add: Vec<u32> = cand.iter().take(n).map(|x| x.1).collect();
+        if add.is_empty() {
+            return;
+        }
+        for &id in &add {
+            if let Some(i) = self.div_index(id) {
+                let d = &mut self.g.divs[i];
+                d.path.clear();
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+                d.role = 0;
+            }
+        }
+        let k = add.len();
+        let f = &mut self.g.fronts[fi];
+        f.fol.retain(|i| !add.contains(i));
+        f.atk.extend(add);
+        let id = f.id;
+        f.cv_s = 0;
+        if let Some(a) = self.parea.get_mut(&id) {
+            a.nd = 0;
+            a.tot_n = 0;
+        }
+        if self.g.fronts[fi].o == self.g.player {
+            self.say(format!("Ударная группа пополнена: +{} див. вместо выбывших", k));
+        }
     }
 
     // divisions holding the line: everyone not in the attack group
@@ -323,8 +402,8 @@ impl Sim {
         // the front line is manned first: the strike group gets only the divisions the line can spare (and at
         // most 60% of the front); with too few for both, a small group of one or two still attacks
         let spare = ds.len().saturating_sub(self.min_holders(fi));
-        let cap = ((ds.len() * 3) / 5).min(spare).max(2.min(ds.len() / 3).max(1)).min(ds.len());
-        let need = ((alen / 3.0).ceil() as usize + 1).min(cap).max(1);
+        let cap = ((ds.len() * 3) / 4).min(spare).max(2.min(ds.len() / 3).max(1)).min(ds.len());
+        let need = ((alen / 2.0).ceil() as usize + 2).min(cap).max(1);
         // nearest to where the arrow leaves our land (normally its first point; an arrow drawn from the far
         // side, or across the enemy, is anchored at its point closest to our land), not to any spot along a
         // long border
@@ -363,7 +442,7 @@ impl Sim {
         }
         // only divisions already on this stretch of the front (within ~25 map units, about 500 km, of where the
         // arrow starts) attack; the rest of the front never leaves its posts for it
-        const ATK_REACH: f32 = 25.0;
+        const ATK_REACH: f32 = 40.0;
         let near_n = dist.iter().filter(|x| x.0 <= ATK_REACH).count().max(1);
         let mut out: Vec<u32> = dist.iter().take(need.min(near_n)).map(|x| x.1).collect();
         let line = self.g.fronts[fi].line.clone();
@@ -382,8 +461,8 @@ impl Sim {
                 })
                 .collect();
             ord.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            self.g.fronts[fi].fol = ord.iter().enumerate().filter(|(i, _)| i % 3 == 2).map(|(_, x)| x.1).collect();
-            out = ord.iter().enumerate().filter(|(i, _)| i % 3 != 2).map(|(_, x)| x.1).collect();
+            self.g.fronts[fi].fol = ord.iter().enumerate().filter(|(i, _)| i % 4 == 3).map(|(_, x)| x.1).collect();
+            out = ord.iter().enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, x)| x.1).collect();
         }
         out
     }
@@ -2106,6 +2185,7 @@ impl Sim {
         {
             let f = &mut self.g.fronts[fi];
             f.exec = true;
+            f.op_n = atk.len();
             f.atk = atk.clone();
             f.op_h0 = h;
             f.op_left0 = left;
@@ -3035,6 +3115,7 @@ impl Sim {
         }
         let n = add.len();
         self.g.fronts[fi].atk.extend(add);
+        self.g.fronts[fi].op_n = self.g.fronts[fi].atk.len();
         if let Some(a) = self.parea.get_mut(&self.g.fronts[fi].id) {
             a.nd = 0;
             a.tot_n = 0;

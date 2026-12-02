@@ -1744,6 +1744,7 @@ impl Sim {
         let f = &mut self.g.fronts[fi];
         f.divs.extend_from_slice(&add);
         f.atk.extend_from_slice(&add);
+        f.op_n = f.atk.len();
         if let Some(a) = self.parea.get_mut(&f.id) {
             a.nd = 0;
             a.tot_n = 0;
