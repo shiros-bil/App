@@ -957,12 +957,24 @@ impl App {
         let s = &self.s;
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
-        let gross = s.gross_daily(p) * 30.0;
-        let upkeep = n.army * 0.000015 * 30.0;
-        let nd = s.div_count(p);
-        let mut rows = vec![json!(["Экономика", format!("+${}", fmt(gross)), 1]), json!(["Содержание армии", format!("−${}", fmt(upkeep)), -1])];
-        if nd > 0 {
-            rows.push(json!([format!("Дивизии: {} × ${}", nd, fmt(crate::sim::DIV_UPKEEP)), format!("−${}", fmt(s.div_upkeep(p))), -1]));
+        let mut rows: Vec<Value> = Vec::new();
+        if let Some(b) = s.g.budget.as_ref() {
+            // the state budget a month: taxes in, every spending line and the interest out
+            let m = |v: f64| v / 12.0;
+            rows.push(json!(["Налоги и сборы", format!("+${}", fmt(m(s.revenue(b, p)))), 1]));
+            for k in 0..crate::econ::NSPEND {
+                rows.push(json!([crate::econ::LINES[k].name, format!("−${}", fmt(m(s.budget_line_cost(b, p, k)))), -1]));
+            }
+            rows.push(json!(["Проценты по госдолгу", format!("−${}", fmt(m(b.debt * b.rate / 100.0))), -1]));
+        } else {
+            let gross = s.gross_daily(p) * 30.0;
+            let upkeep = n.army * 0.000015 * 30.0;
+            let nd = s.div_count(p);
+            rows.push(json!(["Экономика", format!("+${}", fmt(gross)), 1]));
+            rows.push(json!(["Содержание армии", format!("−${}", fmt(upkeep)), -1]));
+            if nd > 0 {
+                rows.push(json!([format!("Дивизии: {} × ${}", nd, fmt(crate::sim::DIV_UPKEEP)), format!("−${}", fmt(s.div_upkeep(p))), -1]));
+            }
         }
         for (l, v) in s.transfers(p) {
             rows.push(json!([l, if v >= 0.0 { format!("+${}", fmt(v)) } else { format!("−${}", fmt(-v)) }, if v >= 0.0 { 1 } else { -1 }]));
@@ -977,27 +989,10 @@ impl App {
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
         let pop = s.pop_of(p);
-        let gdp = s.income(p);
         let regs = s.terr(p).len();
         let item = |o: u16, note: String| json!([self.flag(o), s.nm(o), note]);
-        // economy: the treasury, the economy and the monthly budget
-        let inc: Value = serde_json::from_str(&self.inc_json()).unwrap_or(Value::Null);
-        // dollars per person (the GDP is kept in millions), with thin spaces between thousands
-        let per_head = {
-            let d = (if pop > 0.0 { (gdp * 1e6 / pop).round() as i64 } else { 0 }).to_string();
-            let mut t = String::from("$");
-            for (i, ch) in d.chars().enumerate() {
-                if i > 0 && (d.len() - i) % 3 == 0 {
-                    t.push(' ');
-                }
-                t.push(ch);
-            }
-            t
-        };
-        let budget: Vec<Value> = inc["rows"].as_array().cloned().unwrap_or_default().iter().map(|r| json!(["", r[0], r[1]])).collect();
-        let economy = json!({"rows":[["Казна",format!("${}",fmt(n.money))],["Доход в месяц",inc["total"]],["ВВП",format!("${}",fmt(gdp))],
-            ["ВВП на душу",per_head],["Население",fmt_n(pop)],["Регионов",regs.to_string()]],
-            "lists":[{"title":"Бюджет в месяц","items":budget}]});
+        // economy: the macro picture, taxes and spending the player sets, the growth forecast and the debt
+        let economy = self.economy_json();
         let research = json!({"rows":[["Уровень технологий",format!("ур. {:.1}",n.tech)],["Сила армии (армия × технологии)",fmt_n(s.power(p))]],
             "note":"Ветки исследований появятся в следующих обновлениях"});
         let stab = n.stab.round();
@@ -1026,6 +1021,49 @@ impl App {
           "tabs":[{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
                   {"id":"internal","name":"Внутренняя политика","icon":"crown","body":internal},{"id":"diplomacy","name":"Дипломатия","icon":"handshake","body":diplomacy},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
+    }
+    // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
+    pub fn economy_json(&self) -> Value {
+        let s = &self.s;
+        let p = s.g.player;
+        let n = &s.g.nat[p as usize];
+        let gdp = s.income(p).max(1.0);
+        let b = match s.g.budget.clone() {
+            Some(b) => b,
+            None => crate::econ::Budget::default(),
+        };
+        let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
+        let sgn = |v: f64| format!("{}{:.1}", if v >= 0.0 { "+" } else { "−" }, v.abs()).replace('.', ",");
+        let rev = s.revenue(&b, p);
+        let exp = s.spending(&b, p);
+        let interest = b.debt * s.interest_rate(&b, gdp) / 100.0;
+        let bal = rev - exp - interest;
+        let rows = json!([
+            ["ВВП", format!("${}", fmt(gdp))],
+            ["Рост ВВП (год)", format!("{} %", sgn(b.growth))],
+            ["Инфляция", format!("{} %", sgn(b.infl))],
+            ["Безработица", pct(b.unemp)],
+            ["Налоговая нагрузка", format!("{} ВВП", pct(s.tax_burden(&b, p)))],
+            ["Госдолг", format!("${} · {} ВВП", fmt(b.debt), pct(b.debt / gdp * 100.0))],
+            ["Ставка по госдолгу", format!("{} годовых", pct(s.interest_rate(&b, gdp)))],
+            ["Баланс бюджета (год)", format!("{}${} · {} ВВП", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs()), sgn(bal / gdp * 100.0))],
+            ["Казна", format!("${}", fmt(n.money))]
+        ]);
+        let trev = s.tax_revenue(&b, p);
+        let taxes: Vec<Value> = (0..crate::econ::NTAX)
+            .map(|k| json!({"k":k,"name":crate::econ::TAXES[k].name,"v":format!("{} %", b.tax[k]).replace('.', ","),"amt":format!("+${}", fmt(trev[k]))}))
+            .collect();
+        let spend: Vec<Value> = (0..crate::econ::NSPEND)
+            .map(|k| {
+                let c = s.budget_line_cost(&b, p, k);
+                let note = if k == 0 && c > gdp * b.spend[0] / 100.0 + 0.5 { " (мин. на армию)" } else { "" };
+                json!({"k":k,"name":crate::econ::LINES[k].name,"v":format!("{} ВВП", pct(b.spend[k])),"amt":format!("−${}{}", fmt(c), note)})
+            })
+            .collect();
+        let factors: Vec<Value> = s.growth_factors(&b, p).iter().map(|(l, v)| json!([l, format!("{} п.п.", sgn(*v))])).collect();
+        json!({"rows":rows,"budget":{"taxes":taxes,"spend":spend,"factors":factors,
+          "rev":format!("+${}", fmt(rev + 0.0)),"exp":format!("−${}", fmt(exp)),"interest":format!("−${}", fmt(interest)),
+          "bal":format!("{}${}", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())),"neg":bal < 0.0}})
     }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);
@@ -1266,6 +1304,11 @@ impl App {
             "pcrep" => self.s.pc_rep(a, b),
             "incinfo" => return self.inc_json(),
             "state" => return self.state_json(),
+            // budget: "btax" k ±1 (half a point), "bspend" k ±1 (a tenth of a point), "bborrow", "brepay"
+            "btax" => self.s.budget_cmd("tax", a, b),
+            "bspend" => self.s.budget_cmd("spend", a, b),
+            "bborrow" => self.s.budget_cmd("borrow", 0, 0),
+            "brepay" => self.s.budget_cmd("repay", 0, 0),
             "pcsign" => {
                 self.s.pc_sign();
                 self.own_seen = 0;

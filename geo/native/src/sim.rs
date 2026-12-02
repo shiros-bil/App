@@ -219,6 +219,9 @@ pub struct Game {
     // a nation massing troops on a border before it attacks: [nation, target, day the war is due]
     #[serde(default)]
     pub prep: Vec<[i64; 3]>,
+    // the player's state budget, taxes, debt and macro figures (econ.rs)
+    #[serde(default)]
+    pub budget: Option<crate::econ::Budget>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -619,6 +622,12 @@ impl Sim {
     // own earnings per day (economy minus the upkeep of the reserve and of every division), before payments to /
     // from other nations
     pub fn base_daily(&self, o: u16) -> f64 {
+        // the player runs a real budget (econ.rs): taxes minus spending and interest
+        if o == self.g.player {
+            if let Some(v) = self.budget_daily() {
+                return v;
+            }
+        }
         let n = &self.g.nat[o as usize];
         self.income(o) * 0.0009 * (n.stab / 100.0 + 0.3) - n.army * 0.000015 - self.div_upkeep(o) / 30.0
     }
@@ -858,11 +867,18 @@ impl Sim {
             self.zone_econ();
         }
         let me = self.g.player;
+        if self.g.budget.is_none() && !self.terr(me).is_empty() {
+            self.budget_init();
+        }
         let ns = self.nations();
         for &o in &ns {
             let di = self.daily_inc(o);
+            self.g.nat[o as usize].money += di;
+            // the player's treasury never goes below zero: the state borrows instead
+            if o == me {
+                self.budget_cover();
+            }
             let n = &mut self.g.nat[o as usize];
-            n.money += di;
             n.stab += (65.0 - n.stab) * 0.004;
             if n.money < 0.0 {
                 n.stab -= 0.15;
@@ -894,6 +910,9 @@ impl Sim {
         let gone: Vec<u16> = self.g.pup.keys().copied().filter(|&p| self.terr(p).is_empty()).collect();
         for p in gone {
             self.g.pup.remove(&p);
+        }
+        if self.g.day % 30 == 0 && !self.terr(me).is_empty() {
+            self.econ_month();
         }
         if self.g.day % 30 == 0 {
             for r in 0..self.w.nreg() {

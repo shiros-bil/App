@@ -1169,6 +1169,21 @@ fn main() {
                     eprintln!("dep {} -> {} [{}]", d.name, app.w.regions[*r].name, app.w.nations[app.w.regions[*r].nat as usize].n);
                 }
             }
+            // econ <days>: run the simulation day by day, printing the player's economy every year
+            "econ" => {
+                let nd: i64 = p[1].parse().unwrap();
+                for d in 1..=nd {
+                    app.s.day_tick();
+                    if d % 360 == 0 || d == nd {
+                        let pl = app.s.g.player;
+                        let gdp = app.s.income(pl);
+                        let b = app.s.g.budget.clone().unwrap_or_default();
+                        let n = &app.s.g.nat[pl as usize];
+                        eprintln!("y{:>2} gdp {:>9.0} growth {:>5.2} infl {:>5.2} unemp {:>5.2} debt {:>5.1}% rate {:>5.2} rev {:>5.1}% exp {:>5.1}% stab {:>5.1} money {:>9.0} army {:>8.0} tech {:.2}",
+                            d / 360, gdp, b.growth, b.infl, b.unemp, b.debt / gdp * 100.0, b.rate, b.rev / gdp * 100.0, (b.exp + b.interest) / gdp * 100.0, n.stab, n.money, n.army, n.tech);
+                    }
+                }
+            }
             // restot: world totals of every resource
             "restot" => {
                 let rv = app.reserves();

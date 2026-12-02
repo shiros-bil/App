@@ -8,6 +8,7 @@ pub mod content_gl;
 pub mod detail;
 pub mod detail_gl;
 pub mod divs;
+pub mod econ;
 pub mod front;
 pub mod globe;
 pub mod labels;
