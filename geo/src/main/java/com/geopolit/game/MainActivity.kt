@@ -536,12 +536,6 @@ class MainActivity : Activity() {
         }
         c.addView(img, LinearLayout.LayoutParams(-1, u.dp(170)).apply { bottomMargin = u.dp(10) })
     }
-    // money in millions as the game writes it
-    private fun money(v: Double): String = when {
-        v >= 1e6 -> String.format("$%.2f трлн", v / 1e6)
-        v >= 1e3 -> String.format("$%.1f млрд", v / 1e3)
-        else -> String.format("$%.0f млн", v)
-    }
     // the year's budget as two rings, revenue and spending, each with its legend
     private fun addRings(c: LinearLayout, r: JSONObject) {
         c.addView(u.text("Годовой бюджет", 15f, C.TXT, true).apply { setPadding(0, u.dp(18), 0, u.dp(8)) })
