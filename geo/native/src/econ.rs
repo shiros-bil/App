@@ -107,6 +107,17 @@ pub struct Budget {
     pub birth0: f64,
     #[serde(default)]
     pub pc0: f64,
+    // non-resource GDP after last month's step (a change since then is land won or lost)
+    #[serde(default)]
+    pub nonres: f64,
+    // commodity output a year (millions), what imports cost over the start prices (% of GDP, + = a burden)
+    #[serde(default)]
+    pub resva: f64,
+    #[serde(default)]
+    pub tot: f64,
+    // share of the work force under arms (%)
+    #[serde(default)]
+    pub mob: f64,
 }
 impl Default for Budget {
     fn default() -> Self {
@@ -134,12 +145,57 @@ impl Default for Budget {
             death: 8.0,
             birth0: 18.0,
             pc0: 10000.0,
+            nonres: 0.0,
+            resva: 0.0,
+            tot: 0.0,
+            mob: 0.0,
         }
     }
 }
 
 // one factor of the growth forecast: label and contribution (percentage points a year)
 pub type Factor = (&'static str, f64);
+
+// world commodity markets: oil, gas, coal, metals and minerals (everything else that is mined)
+pub const NCOM: usize = 4;
+pub const COM_NAMES: [&str; NCOM] = ["Нефть", "Газ", "Уголь", "Металлы и минералы"];
+// share of the yearly output that is reserves, by resource (world production / proven reserves: oil ~2.1 %,
+// gas ~2.2 %, coal ~0.8 %, iron ore ~1.3 %, gold ~7 %, the rest ~3 %)
+fn depletion(id: &str) -> f64 {
+    match id {
+        "oil" => 0.021,
+        "gas" => 0.022,
+        "coal" => 0.008,
+        "iron" => 0.013,
+        "gold" | "silver" | "platinum" | "diamond" => 0.07,
+        _ => 0.03,
+    }
+}
+fn group(id: &str) -> Option<usize> {
+    match id {
+        "oil" => Some(0),
+        "gas" => Some(1),
+        "coal" => Some(2),
+        "wood" | "peat" | "sand" | "gravel" | "stone" | "clay" => None,
+        _ => Some(3),
+    }
+}
+// short-run price response: price = (demand / supply) ^ PRICE_POW; demand of oil is very inelastic in the
+// short run (~-0.05..-0.1), so losing a tenth of supply lifts prices by about a third, as in 1973, 1990, 2022
+const PRICE_POW: f64 = 3.0;
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Market {
+    // price index (1.0 = the start), yearly supply at the start and now (base-price millions), world GDP at
+    // the start
+    pub price: [f64; NCOM],
+    pub s0: [f64; NCOM],
+    pub supply: [f64; NCOM],
+    pub w0: f64,
+    // production capacity (1.0 = the start): new fields and mines, faster when prices are high
+    #[serde(default)]
+    pub cap: [f64; NCOM],
+}
 
 const ALPHA: f64 = 0.35;
 const DEPREC: f64 = 0.05;
@@ -191,6 +247,7 @@ impl Sim {
     // every nation's budget and economy, from its present GDP, population and army (also takes over a
     // budget saved by an older version of the game)
     pub fn econ_init_all(&mut self) {
+        self.market_init();
         let n = self.w.nations.len();
         if self.g.econ.len() < n {
             self.g.econ.resize(n, None);
@@ -251,10 +308,10 @@ impl Sim {
                 b.tax[k] = (b.tax[k] * 2.0).round() / 2.0;
             }
         }
-        // productivity calibrated so the production function gives today's GDP
-        let l = self.labour(&b, o);
-        b.tfp = gdp / (b.k.powf(ALPHA) * (b.hc * b.human * l).max(1.0).powf(1.0 - ALPHA));
+        // productivity calibrated so the production function gives today's non-commodity GDP
         b.gap = 0.0;
+        b.nonres = (gdp - self.nation_rva(o)).max(gdp * 0.05);
+        self.recalibrate(&mut b, o);
         b.rev = self.revenue(&b, o);
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
@@ -263,7 +320,7 @@ impl Sim {
     }
     // people at work (millions of person-years are not needed: the scale cancels in the calibration)
     fn labour(&self, b: &Budget, o: u16) -> f64 {
-        self.pop_of(o) * b.age[1] * PARTICIPATION * (1.0 - b.unemp / 100.0)
+        self.pop_of(o) * b.age[1] * PARTICIPATION * (1.0 - b.unemp / 100.0) * (1.0 - b.mob / 100.0)
     }
     // potential output of the production function (millions a year)
     fn potential(&self, b: &Budget, o: u16) -> f64 {
@@ -299,7 +356,11 @@ impl Sim {
             .collect()
     }
     pub fn revenue(&self, b: &Budget, o: u16) -> f64 {
-        self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0
+        self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0 + self.res_rent(o)
+    }
+    // royalties and state oil and mining companies: about a third of the value of what is extracted
+    pub fn res_rent(&self, o: u16) -> f64 {
+        self.terr(o).iter().map(|&r| self.g.rva.get(r as usize).copied().unwrap_or(0.0)).sum::<f64>() * 0.33
     }
     // what the army and divisions cost a year: the defence line never falls below it
     pub fn army_upkeep(&self, o: u16) -> f64 {
@@ -332,7 +393,8 @@ impl Sim {
         let gdp = self.income(o).max(1.0);
         let stab = self.g.nat[o as usize].stab;
         let dg = b.debt / gdp * 100.0;
-        let deficit = ((b.exp + b.interest - b.rev) / gdp * 100.0).max(0.0);
+        // markets look at the primary deficit (before interest): otherwise interest would feed on itself
+        let deficit = ((b.exp - b.rev) / gdp * 100.0).max(0.0);
         let war = if self.at_war_any(o) { 1.5 } else { 0.0 };
         (1.0 + 1.0 * b.infl.max(0.0) + 0.02 * dg + 0.25 * deficit + 0.08 * (dg - 100.0).max(0.0) + 0.08 * (60.0 - stab).max(0.0) + war).clamp(0.5, 45.0)
     }
@@ -356,10 +418,12 @@ impl Sim {
         let mut t = (self.deficit_pct(b, o) - 2.0).clamp(-8.0, 10.0) * if dg > 100.0 { 0.15 } else { 0.4 };
         t -= (real_rate - 2.0).max(-4.0) * 0.25;
         t += (stab - 60.0) * 0.03;
+        // dearer imported fuel and metals take spending power away (a terms-of-trade shock)
+        t -= b.tot.max(0.0) * 0.6;
         if self.at_war_any(o) {
             t -= 2.0;
         }
-        t.clamp(-12.0, 6.0)
+        t.clamp(-15.0, 6.0)
     }
     // growth over the next year and where it comes from (percentage points): the change of potential output
     // split into its inputs, plus the demand gap moving toward its target
@@ -372,6 +436,7 @@ impl Sim {
         let dh = self.human_target(b) / b.human.max(0.1) - 1.0;
         let da = self.tfp_growth(b, o);
         let gap_move = (self.gap_target(b, o) - b.gap) * 0.85;
+        let p = &self.g.market.price;
         let mut f: Vec<Factor> = vec![
             ("Капитал (инвестиции)", ALPHA * dk * 100.0),
             ("Рабочая сила (демография)", (1.0 - ALPHA) * (popg + ageing / 100.0) * 100.0),
@@ -379,8 +444,19 @@ impl Sim {
             ("Производительность (технологии)", da * 100.0),
             ("Спрос (бюджет, ставки)", gap_move),
         ];
+        if b.resva > 0.0 && gdp > 0.0 {
+            // the commodity sector: its value moves with world prices (an export windfall or a slump)
+            let avg = (0..NCOM).map(|g| p[g]).sum::<f64>() / NCOM as f64;
+            f.push(("Сырьевой сектор (цены)", (avg - 1.0) * b.resva / gdp * 100.0 * 0.3));
+        }
+        if b.tot > 0.05 {
+            f.push(("Дорогой импорт сырья", -b.tot * 0.6));
+        }
+        if b.mob > 0.5 {
+            f.push(("Мобилизация", -(1.0 - ALPHA) * b.mob * 0.1));
+        }
         if self.at_war_any(o) {
-            f.push(("Война", -1.0));
+            f.push(("Война (уверенность, торговля)", -1.0));
         }
         f
     }
@@ -407,6 +483,24 @@ impl Sim {
         let me = self.g.player;
         let mut b = self.bud(o).cloned().unwrap();
         let gdp = self.income(o).max(1.0);
+        // land won or lost since last month (or GDP destroyed in the fighting): the capital stock follows the
+        // economy it belongs to, and productivity is set again so the model goes on from the new level
+        let nonres = (gdp - self.nation_rva(o)).max(gdp * 0.05);
+        if b.nonres <= 0.0 {
+            // a budget saved before the commodity markets existed
+            b.nonres = nonres;
+            self.recalibrate(&mut b, o);
+        } else if (nonres / b.nonres - 1.0).abs() > 0.0005 {
+            b.k *= nonres / b.nonres;
+            b.nonres = nonres;
+            self.recalibrate(&mut b, o);
+        }
+        // the share of working-age people under arms (the computer nations' armies are capped: their numbers
+        // are a war-game abstraction)
+        let lf = (self.pop_of(o) * b.age[1] * PARTICIPATION).max(1.0);
+        b.mob = (self.g.nat[o as usize].army / lf * 100.0).min(if o == me { 30.0 } else { 3.0 });
+        // terms of trade: what this nation's net imports of fuel and metals cost over the start prices
+        b.tot = self.import_burden(o) / gdp * 100.0;
         b.rev = self.revenue(&b, o);
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
@@ -452,17 +546,29 @@ impl Sim {
         b.gap += (self.gap_target(&b, o) - b.gap) * 0.15;
         let pot = self.potential(&b, o);
         let target = pot * (1.0 + b.gap / 100.0);
-        // GDP moves a twelfth of the way to that level each month (at most 2 % a month either way)
-        let k = (1.0 + (target / gdp - 1.0) / 12.0 * 3.0).clamp(0.98, 1.02);
-        b.growth = b.growth * 0.85 + ((k.powf(12.0) - 1.0) * 100.0) * 0.15;
+        // the non-commodity economy moves a quarter of the way to that level each month (at most 2 %)
+        let k = (1.0 + (target / nonres - 1.0) / 4.0).clamp(0.98, 1.02);
         let pk = npop / pop;
+        let zoned = self.zoned_regions();
         for r in self.terr(o).clone() {
-            self.g.gdp[r as usize] *= k;
-            self.g.pop[r as usize] *= pk;
+            let r = r as usize;
+            let rv = self.g.rva.get(r).copied().unwrap_or(0.0);
+            let mut base = (self.g.gdp[r] - rv).max(0.0) * k;
+            // fighting and occupation destroy factories, roads and homes (~1.5 % of the region a month)
+            if zoned.contains(&(r as u32)) {
+                base *= 0.985;
+            }
+            self.g.gdp[r] = base + rv;
+            self.g.pop[r] *= pk;
         }
+        let new_nonres: f64 = self.terr(o).iter().map(|&r| (self.g.gdp[r as usize] - self.g.rva.get(r as usize).copied().unwrap_or(0.0)).max(0.0)).sum();
+        let total = new_nonres + self.nation_rva(o);
+        b.growth = b.growth * 0.85 + ((total / gdp).powf(12.0) - 1.0) * 100.0 * 0.15;
+        b.nonres = new_nonres;
+        b.resva = self.nation_rva(o);
         // inflation (Phillips): the gap and deficits push it up, it drifts back toward ~3 %
-        let deficit = (b.exp + b.interest - b.rev) / gdp * 100.0;
-        let infl_t = 3.0 + 0.5 * b.gap + 0.6 * (deficit - 3.0).max(0.0);
+        let deficit = (b.exp - b.rev) / gdp * 100.0;
+        let infl_t = 3.0 + 0.5 * b.gap + 0.6 * (deficit - 3.0).max(0.0) + 0.5 * b.tot.max(0.0) + if self.at_war_any(o) { 2.0 } else { 0.0 };
         b.infl += (infl_t - b.infl) * 0.08;
         // unemployment (Okun): a negative gap puts people out of work
         let natural = 5.0 + 0.08 * (b.tax[3] - 14.0).max(0.0) + 0.05 * (b.tax[0] - 25.0).max(0.0);
@@ -521,10 +627,140 @@ impl Sim {
         if self.g.econ.is_empty() || self.g.budget.is_some() {
             self.econ_init_all();
         }
+        self.market_month();
         for o in self.nations() {
             self.econ_month(o);
         }
         self.recalc();
+    }
+    // yearly commodity output of every region at base prices (millions), from its proven reserves
+    pub fn region_prod(&self) -> &Vec<[f64; NCOM]> {
+        self.rprod.get_or_init(|| {
+            let res = crate::mapmode::build_reserves(&self.w);
+            res.iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    let mut v = [0.0; NCOM];
+                    for (k, r) in crate::mapmode::RES.iter().enumerate() {
+                        if let Some(g) = group(r.id) {
+                            v[g] += x[k] * depletion(r.id) * r.usd / 1e6;
+                        }
+                    }
+                    // reserves say what could be pumped, not what is: countries with centuries of reserves
+                    // (Venezuela, the Gulf) produce far less than their share; a region's mining output stays
+                    // within half of its economy
+                    let cap = self.g.gdp.get(i).copied().unwrap_or(0.0) * 0.5;
+                    let tot: f64 = v.iter().sum();
+                    if tot > cap && tot > 0.0 {
+                        let f = cap / tot;
+                        v.iter_mut().for_each(|y| *y *= f);
+                    }
+                    v
+                })
+                .collect()
+        })
+    }
+    fn zoned_regions(&self) -> std::collections::HashSet<u32> {
+        self.g.zones.iter().filter(|z| z.c > 0).map(|z| z.r).collect()
+    }
+    // how much of a region's output reaches the market: little where it is fought over or occupied, a little
+    // less in a country at war (risk, blockades, insurance)
+    fn avail(&self, r: usize, zoned: &std::collections::HashSet<u32>) -> f64 {
+        if zoned.contains(&(r as u32)) {
+            0.2
+        } else if self.at_war_any(self.g.owner[r]) {
+            0.92
+        } else {
+            1.0
+        }
+    }
+    fn nation_rva(&self, o: u16) -> f64 {
+        self.terr(o).iter().map(|&r| self.g.rva.get(r as usize).copied().unwrap_or(0.0)).sum()
+    }
+    // a month of the world commodity markets: supply from every region (what war leaves of it), demand from the
+    // world economy, prices from both; each region's GDP takes the change of its mines' and wells' value
+    // the start of the markets: today's commodity output is already inside every region's GDP
+    pub fn market_init(&mut self) {
+        let n = self.w.nreg();
+        if self.g.rva.len() == n && self.g.market.w0 > 0.0 {
+            return;
+        }
+        let prod = self.region_prod().clone();
+        let world: f64 = self.nations().iter().map(|&o| self.income(o)).sum();
+        self.g.rva = prod.iter().map(|x| x.iter().sum()).collect();
+        let mut s0 = [0.0; NCOM];
+        for x in &prod {
+            for g in 0..NCOM {
+                s0[g] += x[g];
+            }
+        }
+        self.g.market = Market { price: [1.0; NCOM], s0, supply: s0, w0: world.max(1.0), cap: [1.0; NCOM] };
+    }
+    fn market_month(&mut self) {
+        self.market_init();
+        let n = self.w.nreg();
+        let prod = self.region_prod().clone();
+        let zoned = self.zoned_regions();
+        let world: f64 = self.nations().iter().map(|&o| self.income(o)).sum();
+        // capacity keeps up with world demand (new fields and mines), plus extra investment when prices pay for it
+        // (or less when they slump); `cap` holds that extra
+        for g in 0..NCOM {
+            let c = &mut self.g.market.cap[g];
+            if *c <= 0.0 {
+                *c = 1.0;
+            }
+            *c *= 1.0 + (0.03 * (self.g.market.price[g] - 1.0)).clamp(-0.03, 0.06) / 12.0;
+        }
+        let grow = (world / self.g.market.w0.max(1.0)).powf(0.5);
+        let capf = self.g.market.cap.map(|c| c * grow);
+        let mut sup = [0.0; NCOM];
+        for r in 0..n {
+            let a = self.avail(r, &zoned);
+            for g in 0..NCOM {
+                sup[g] += prod[r][g] * a * capf[g];
+            }
+        }
+        let m = &mut self.g.market;
+        for g in 0..NCOM {
+            // demand grows with the world economy (income elasticity ~0.5)
+            let demand = m.s0[g] * (world / m.w0).powf(0.5);
+            let target = (demand / sup[g].max(1.0)).powf(PRICE_POW).clamp(0.25, 5.0);
+            m.price[g] += (target - m.price[g]) * 0.3;
+        }
+        m.supply = sup;
+        let price = m.price;
+        for r in 0..n {
+            let a = self.avail(r, &zoned);
+            let v: f64 = (0..NCOM).map(|g| prod[r][g] * a * capf[g] * price[g]).sum();
+            let old = self.g.rva[r];
+            self.g.gdp[r] = (self.g.gdp[r] + v - old).max(self.g.gdp[r] * 0.1);
+            self.g.rva[r] = v;
+        }
+    }
+    // what a nation's net imports of fuel and metals cost over the start prices (millions a year): its use
+    // follows its share of the world economy
+    fn import_burden(&self, o: u16) -> f64 {
+        let m = &self.g.market;
+        if m.w0 <= 0.0 {
+            return 0.0;
+        }
+        let prod = self.region_prod();
+        let world: f64 = self.nations().iter().map(|&x| self.income(x)).sum::<f64>().max(1.0);
+        let share = self.income(o) / world;
+        let mut cost = 0.0;
+        for g in 0..NCOM {
+            let own: f64 = self.terr(o).iter().map(|&r| prod[r as usize][g]).sum();
+            let use_ = m.s0[g] * (world / m.w0).powf(0.5) * share;
+            cost += (use_ - own) * (m.price[g] - 1.0);
+        }
+        cost
+    }
+    // productivity set so the production function gives the present non-commodity output
+    fn recalibrate(&self, b: &mut Budget, o: u16) {
+        let l = self.labour(b, o);
+        let gdp = self.income(o).max(1.0);
+        let nonres = (gdp - self.nation_rva(o)).max(gdp * 0.05);
+        b.tfp = nonres / (1.0 + b.gap / 100.0) / (b.k.max(1.0).powf(ALPHA) * (b.hc * b.human * l).max(1.0).powf(1.0 - ALPHA));
     }
     // the player's balance a day: revenue minus spending and interest (the treasury takes the rest)
     pub fn budget_daily(&self) -> Option<f64> {

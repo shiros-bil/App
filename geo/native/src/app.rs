@@ -995,6 +995,7 @@ impl App {
         let economy = self.economy_json();
         let research = json!({"rows":[["Уровень технологий",format!("ур. {:.1}",n.tech)],["Сила армии (армия × технологии)",fmt_n(s.power(p))]],
             "note":"Ветки исследований появятся в следующих обновлениях"});
+        let population = self.population_json();
         let stab = n.stab.round();
         let mood = if stab >= 75.0 { "спокойно" } else if stab >= 50.0 { "напряжённо" } else if stab >= 30.0 { "волнения" } else { "на грани бунта" };
         let internal = json!({"rows":[["Стабильность",format!("{}% · {}",stab,mood)],["Население",fmt_n(pop)],["Регионов",regs.to_string()],
@@ -1019,6 +1020,7 @@ impl App {
             "lists":[{"title":"Войны","items":wars}]});
         json!({"name":s.nm(p),"flag":self.flag(p),"date":s.date_str(),
           "tabs":[{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
+                  {"id":"population","name":"Население","icon":"users","body":population},
                   {"id":"internal","name":"Внутренняя политика","icon":"crown","body":internal},{"id":"diplomacy","name":"Дипломатия","icon":"handshake","body":diplomacy},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
     }
@@ -1050,11 +1052,18 @@ impl App {
             ["Казна", format!("${}", fmt(n.money))],
             ["Частные инвестиции", format!("{} ВВП", pct(b.inv))],
             ["Загрузка экономики (разрыв выпуска)", format!("{} %", sgn(b.gap))],
-            ["Население", fmt_n(s.pop_of(p))],
-            ["Возраст 0–14 / 15–64 / 65+", format!("{:.0}% / {:.0}% / {:.0}%", b.age[0] * 100.0, b.age[1] * 100.0, b.age[2] * 100.0)],
-            ["Рождаемость / смертность", format!("{:.1} / {:.1} на 1000", b.birth, b.death).replace('.', ",")],
-            ["Нужно на пенсии и пособия", format!("{} ВВП", pct(s.social_need(&b)))]
+            ["Добыча сырья (в год)", format!("${} · {} ВВП", fmt(b.resva), pct(b.resva / gdp * 100.0))],
+            ["Сырьевая рента в бюджет", format!("${}", fmt(s.res_rent(p)))],
+            ["Импорт сырья дороже обычного", format!("{} ВВП", pct(b.tot.max(0.0)))]
         ]);
+        // world commodity prices against the start
+        let m = &s.g.market;
+        let market: Vec<Value> = (0..crate::econ::NCOM)
+            .map(|g| {
+                let pr = if m.price[g] > 0.0 { m.price[g] } else { 1.0 };
+                json!(["", crate::econ::COM_NAMES[g], format!("{}% к началу", if pr >= 1.0 { format!("+{:.0}", (pr - 1.0) * 100.0) } else { format!("−{:.0}", (1.0 - pr) * 100.0) })])
+            })
+            .collect();
         let trev = s.tax_revenue(&b, p);
         let taxes: Vec<Value> = (0..crate::econ::NTAX)
             .map(|k| json!({"k":k,"name":crate::econ::TAXES[k].name,"v":format!("{} %", b.tax[k]).replace('.', ","),"amt":format!("+${}", fmt(trev[k]))}))
@@ -1067,9 +1076,47 @@ impl App {
             })
             .collect();
         let factors: Vec<Value> = s.growth_factors(&b, p).iter().map(|(l, v)| json!([l, format!("{} п.п.", sgn(*v))])).collect();
-        json!({"rows":rows,"budget":{"taxes":taxes,"spend":spend,"factors":factors,
+        json!({"rows":rows,"market":market,"budget":{"taxes":taxes,"spend":spend,"factors":factors,
           "rev":format!("+${}", fmt(rev + 0.0)),"exp":format!("−${}", fmt(exp)),"interest":format!("−${}", fmt(interest)),
-          "bal":format!("{}${}", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())),"neg":bal < 0.0}})
+          "bal":format!("{}${}", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())),"neg":bal < 0.0,
+          "debt":[["Госдолг",format!("${}", fmt(b.debt))],["Долг к ВВП",pct(b.debt / gdp * 100.0)],["Ставка",format!("{} годовых", pct(s.interest_rate(&b, p)))],
+                  ["Проценты в год",format!("${}", fmt(interest))],["Казна",format!("${}", fmt(n.money))]]}})
+    }
+    // the population tab: size, growth, ages, births and deaths, work, pensions, the biggest regions
+    pub fn population_json(&self) -> Value {
+        let s = &self.s;
+        let p = s.g.player;
+        let b = s.bud(p).cloned().unwrap_or_default();
+        let pop = s.pop_of(p);
+        let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
+        let natural = (b.birth - b.death) / 10.0;
+        let lf = pop * b.age[1] * 0.68;
+        let rows = json!([
+            ["Население", fmt_n(pop)],
+            ["Естественный прирост (год)", format!("{}{}", if natural >= 0.0 { "+" } else { "−" }, pct(natural.abs()))],
+            ["Рождаемость", format!("{:.1} на 1000", b.birth).replace('.', ",")],
+            ["Смертность", format!("{:.1} на 1000", b.death).replace('.', ",")],
+            ["Дети 0–14", pct(b.age[0] * 100.0)],
+            ["Трудоспособные 15–64", pct(b.age[1] * 100.0)],
+            ["Пожилые 65+", pct(b.age[2] * 100.0)],
+            ["Рабочая сила", fmt_n(lf)],
+            ["Безработица", pct(b.unemp)],
+            ["Под ружьём (от рабочей силы)", pct(b.mob)],
+            ["Нужно на пенсии и пособия", format!("{} ВВП", pct(s.social_need(&b)))],
+            ["Тратится на соцзащиту", format!("{} ВВП", pct(b.spend[3]))],
+            ["Стабильность", format!("{:.0}%", s.g.nat[p as usize].stab)]
+        ]);
+        let mut regs: Vec<u32> = s.terr(p).clone();
+        regs.sort_by(|a, c| s.g.pop[*c as usize].partial_cmp(&s.g.pop[*a as usize]).unwrap_or(std::cmp::Ordering::Equal));
+        let top: Vec<Value> = regs.iter().take(10).map(|&r| json!(["", s.rn[r as usize], fmt_n(s.g.pop[r as usize])])).collect();
+        let note = if b.age[2] > 0.2 {
+            "Население стареет: пенсий нужно всё больше, а рабочих рук всё меньше"
+        } else if b.birth > 25.0 {
+            "Молодое население растёт быстро: рабочей силы будет больше, если хватит рабочих мест"
+        } else {
+            "Рождаемость падает по мере роста доходов, смертность растёт со старением и падает с расходами на медицину"
+        };
+        json!({"rows":rows,"note":note,"lists":[{"title":"Крупнейшие регионы","items":top}]})
     }
     pub fn clock_str(&self) -> String {
         let h = (self.s.g.hour % 24) as f64 + self.s.h_acc.min(0.999);

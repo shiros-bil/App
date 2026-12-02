@@ -225,6 +225,11 @@ pub struct Game {
     // every nation's budget, taxes, debt, production and demography (econ.rs), by nation index
     #[serde(default)]
     pub econ: Vec<Option<crate::econ::Budget>>,
+    // world commodity markets (econ.rs) and what each region's mines and wells added to its GDP last month
+    #[serde(default)]
+    pub market: crate::econ::Market,
+    #[serde(default)]
+    pub rva: Vec<f64>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -267,6 +272,8 @@ pub fn fmt_n(n: f64) -> String {
 }
 
 pub struct Sim {
+    // yearly output of every region in the four commodity groups at base prices (millions), from its reserves
+    pub rprod: std::sync::OnceLock<Vec<[f64; crate::econ::NCOM]>>,
     pub w: Arc<World>,
     pub g: Game,
     pub rn: Vec<String>,
@@ -349,6 +356,7 @@ impl Sim {
         let nn = w.nations.len();
         let n = w.nreg();
         Sim {
+            rprod: std::sync::OnceLock::new(),
             rn: w.regions.iter().map(|r| r.name.clone()).collect(),
             w,
             g: Game::default(),

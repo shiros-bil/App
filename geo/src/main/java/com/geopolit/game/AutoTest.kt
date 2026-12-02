@@ -140,7 +140,8 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             click("mapmode_0"); click("mapmode_more"); sleep(800)
             // the state screen (the big flag): economy, then diplomacy
             click("myflag"); sleep(1500); click("statetab_economy"); sleep(1000); shot("03f_state")
-            ui { a.findViewById<View>(android.R.id.content)?.let { r -> findBy(r) { it == "bspend_1_plus" }?.parent?.parent?.let { (it as? View)?.parent as? android.widget.ScrollView }?.scrollTo(0, 2400) } }; sleep(800); shot("03f2_state_budget")
+            click("econsub_2"); sleep(1000); shot("03f2_state_spending")
+            click("econsub_0"); click("statetab_population"); sleep(1000); shot("03f3_state_population")
             click("statetab_diplomacy"); sleep(1000); shot("03g_state_diplomacy")
             ui { a.onBackPressed() }; sleep(800)
             // divisions from the own region panel

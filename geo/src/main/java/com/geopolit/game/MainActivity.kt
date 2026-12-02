@@ -455,36 +455,41 @@ class MainActivity : Activity() {
             setOnClickListener { closeState() }
         }, LinearLayout.LayoutParams(u.dp(40), u.dp(40)))
         c.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(12) })
-        val rows = body.optJSONArray("rows") ?: JSONArray()
-        for (i in 0 until rows.length()) {
-            val r = rows.getJSONArray(i)
-            c.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(9), u.dp(12), u.dp(9))
-                if (i % 2 == 0) background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
-                addView(u.text(r.optString(0), 14f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(u.text(r.optString(1), 14.5f, C.TXT, true))
-            })
+        // the economy: sub-tabs (overview, taxes, spending, budget and debt, growth forecast)
+        val bud = body.optJSONObject("budget")
+        if (bud != null) {
+            val subs = listOf("Обзор", "Налоги", "Расходы", "Бюджет и долг", "Прогноз роста")
+            val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((i, name) in subs.withIndex()) {
+                val on = i == econSub
+                bar.addView(u.text(name, 13f, if (on) Color.WHITE else C.TXT, on).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(u.dp(14), u.dp(8), u.dp(14), u.dp(8))
+                    background = if (on) u.bg(C.ACC, 18f, Color.TRANSPARENT) else u.bg(C.PANEL2, 18f)
+                    contentDescription = "econsub_$i"
+                    setOnClickListener { econSub = i; stateScroll = 0; fillState() }
+                }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(6) })
+            }
+            c.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(10) })
+            when (econSub) {
+                0 -> {
+                    addRows(c, body.optJSONArray("rows") ?: JSONArray())
+                    addList(c, "Мировые цены на сырьё", body.optJSONArray("market") ?: JSONArray())
+                    c.addView(u.text("Цены считаются из спроса мировой экономики и предложения всех регионов добычи: война и оккупация в нефтяных и рудных регионах снижают добычу и поднимают цены для всех", 11.5f, C.MUT).apply { setPadding(u.dp(12), u.dp(6), u.dp(12), 0) })
+                }
+                else -> addBudget(c, bud, econSub)
+            }
+        } else {
+            addRows(c, body.optJSONArray("rows") ?: JSONArray())
         }
-        body.optJSONObject("budget")?.let { addBudget(c, it) }
         body.optString("note").takeIf { it.isNotEmpty() }?.let {
             c.addView(u.text(it, 12.5f, C.MUT).apply { setPadding(u.dp(12), u.dp(10), u.dp(12), 0) })
         }
-        val lists = body.optJSONArray("lists") ?: JSONArray()
-        for (k in 0 until lists.length()) {
-            val l = lists.getJSONObject(k)
-            val items = l.optJSONArray("items") ?: JSONArray()
-            c.addView(u.text(l.optString("title"), 14f, C.TXT, true).apply { setPadding(0, u.dp(18), 0, u.dp(6)) })
-            if (items.length() == 0) c.addView(u.text("Нет", 13f, C.MUT).apply { setPadding(u.dp(12), 0, 0, 0) })
-            for (i in 0 until items.length()) {
-                val e = items.getJSONArray(i)
-                c.addView(LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(7), u.dp(12), u.dp(7))
-                    if (i % 2 == 0) background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
-                    val fl = e.optString(0)
-                    if (fl.isNotEmpty()) { addView(u.flag(fl, 27, 18)); addView(u.space(10, 1)) }
-                    addView(u.text(e.optString(1), 13.5f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(u.text(e.optString(2), 13f, C.MUT, true))
-                })
+        if (bud == null) {
+            val lists = body.optJSONArray("lists") ?: JSONArray()
+            for (k in 0 until lists.length()) {
+                val l = lists.getJSONObject(k)
+                addList(c, l.optString("title"), l.optJSONArray("items") ?: JSONArray())
             }
         }
         val sv = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(c) }
@@ -495,6 +500,33 @@ class MainActivity : Activity() {
         if (y > 0) sv.post { sv.scrollTo(0, y) }
         stateSv = sv
     }
+    private var econSub = 0
+    private fun addRows(c: LinearLayout, rows: JSONArray) {
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONArray(i)
+            c.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(9), u.dp(12), u.dp(9))
+                if (i % 2 == 0) background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
+                addView(u.text(r.optString(0), 14f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text(r.optString(1), 14.5f, C.TXT, true))
+            })
+        }
+    }
+    private fun addList(c: LinearLayout, title: String, items: JSONArray) {
+        c.addView(u.text(title, 14f, C.TXT, true).apply { setPadding(0, u.dp(18), 0, u.dp(6)) })
+        if (items.length() == 0) c.addView(u.text("Нет", 13f, C.MUT).apply { setPadding(u.dp(12), 0, 0, 0) })
+        for (i in 0 until items.length()) {
+            val e = items.getJSONArray(i)
+            c.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(7), u.dp(12), u.dp(7))
+                if (i % 2 == 0) background = u.bg(Color.argb(16, 255, 255, 255), 8f, Color.TRANSPARENT)
+                val fl = e.optString(0)
+                if (fl.isNotEmpty()) { addView(u.flag(fl, 27, 18)); addView(u.space(10, 1)) }
+                addView(u.text(e.optString(1), 13.5f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text(e.optString(2), 13f, C.MUT, true))
+            })
+        }
+    }
     private var stateScroll = 0
     private var stateSv: ScrollView? = null
     private fun stateCmd(c: String, a: Long, b: Long) {
@@ -504,7 +536,7 @@ class MainActivity : Activity() {
         refreshHudOnly()
     }
     // the budget: taxes and spending lines with −/+ steps, totals, the growth forecast and the debt actions
-    private fun addBudget(c: LinearLayout, b: JSONObject) {
+    private fun addBudget(c: LinearLayout, b: JSONObject, sub: Int) {
         fun title(t: String, sub: String = "") {
             c.addView(u.text(t, 15f, C.TXT, true).apply { setPadding(0, u.dp(20), 0, if (sub.isEmpty()) u.dp(6) else 0) })
             if (sub.isNotEmpty()) c.addView(u.text(sub, 11.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
@@ -528,18 +560,23 @@ class MainActivity : Activity() {
                 addView(step("+", "${cmd}_${k}_plus") { stateCmd(cmd, k.toLong(), 1) }, LinearLayout.LayoutParams(u.dp(38), u.dp(34)))
             })
         }
+        if (sub == 1) {
         title("Налоги", "Выше ставки — больше доходов, но медленнее рост и ниже стабильность; слишком высокие ставки уводят базу в тень")
         val taxes = b.optJSONArray("taxes") ?: JSONArray()
         for (i in 0 until taxes.length()) {
             val t = taxes.getJSONObject(i)
             line(i, t.optString("name"), t.optString("v"), t.optString("amt"), C.GOOD, "btax", t.optInt("k"))
         }
+        }
+        if (sub == 2) {
         title("Расходы", "Доля ВВП на каждую отрасль: образование и наука растят экономику годами, соцзащита и медицина держат стабильность, оборона содержит армию")
         val sp = b.optJSONArray("spend") ?: JSONArray()
         for (i in 0 until sp.length()) {
             val t = sp.getJSONObject(i)
             line(i, t.optString("name"), t.optString("v"), t.optString("amt"), Color.rgb(255, 150, 130), "bspend", t.optInt("k"))
         }
+        }
+        if (sub == 3) {
         title("Итог бюджета (год)")
         for ((i, r) in listOf("Доходы" to b.optString("rev"), "Расходы" to b.optString("exp"), "Проценты по госдолгу" to b.optString("interest")).withIndex()) {
             c.addView(LinearLayout(this).apply {
@@ -564,6 +601,9 @@ class MainActivity : Activity() {
                 setPadding(u.dp(12), u.dp(9), u.dp(12), u.dp(9)); background = u.bg(C.PANEL2, 10f); contentDescription = "brepay"
                 setOnClickListener { stateCmd("brepay", 0, 0) }
             }, gap = 8).apply { setPadding(0, u.dp(10), 0, 0) })
+        addRows(c, b.optJSONArray("debt") ?: JSONArray())
+        }
+        if (sub == 4) {
         title("Прогноз роста ВВП", "Из чего складывается рост экономики в следующем году (процентные пункты)")
         val f = b.optJSONArray("factors") ?: JSONArray()
         for (i in 0 until f.length()) {
@@ -575,6 +615,7 @@ class MainActivity : Activity() {
                 addView(u.text(r.optString(0), 13f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(u.text(v, 13f, if (v.startsWith("−")) C.BAD else C.GOOD, true))
             })
+        }
         }
     }
 

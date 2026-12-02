@@ -1175,6 +1175,10 @@ fn main() {
                 let watch: Vec<u16> = p[2..].iter().filter_map(|iso| app.w.nations.iter().position(|n| n.iso == *iso).map(|i| i as u16)).collect();
                 for d in 1..=nd {
                     app.s.day_tick();
+                    if d % 360 == 0 || d == nd {
+                        let m = &app.s.g.market;
+                        eprintln!("y{:>2} prices oil {:.2} gas {:.2} coal {:.2} metals {:.2} cap {:.2}", d / 360, m.price[0], m.price[1], m.price[2], m.price[3], m.cap[0]);
+                    }
                     if d % 1800 == 0 || d == nd {
                         for &o in &watch {
                             let gdp = app.s.income(o);
@@ -1183,6 +1187,7 @@ fn main() {
                             eprintln!("y{:>2} {:>3} gdp {:>9.0} g {:>5.2} infl {:>5.2} u {:>5.2} debt {:>5.1}% r {:>5.2} rev {:>4.1} exp {:>4.1} inv {:>4.1} gap {:>5.2} pop {:>7.1}m 65+ {:>4.1} b {:>4.1} d {:>4.1} stab {:>4.1} army {:>7.0}",
                                 d / 360, app.w.nations[o as usize].iso, gdp, b.growth, b.infl, b.unemp, b.debt / gdp * 100.0, b.rate, b.rev / gdp * 100.0, (b.exp + b.interest) / gdp * 100.0,
                                 b.inv, b.gap, app.s.pop_of(o) / 1e6, b.age[2] * 100.0, b.birth, b.death, n.stab, n.army);
+                            eprintln!("      resva {:.1}% tot {:.2}% mob {:.2}% rent {:.0}", b.resva / gdp * 100.0, b.tot, b.mob, app.s.res_rent(o));
                         }
                     }
                 }
