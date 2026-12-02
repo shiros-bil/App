@@ -11,8 +11,15 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: '17' }
-      # incremental builds: the Rust crates, cargo-ndk and Gradle caches are kept between runs
-      - uses: actions/cache@v4
+      # patch builds: the native core is rebuilt only when geo/native changed (its finished .so files are cached
+      # by a hash of the sources), Gradle keeps its distribution, caches and the project build folders
+      - id: jni
+        uses: actions/cache@v4
+        with:
+          path: geo/src/main/jniLibs
+          key: jni-${{ hashFiles('geo/native/src/**', 'geo/native/data/**', 'geo/native/Cargo.toml', 'geo/native/Cargo.lock') }}
+      - if: steps.jni.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
@@ -23,14 +30,8 @@ jobs:
           restore-keys: |
             rust-android-${{ hashFiles('geo/native/Cargo.lock') }}-
             rust-android-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('**/*.gradle.kts') }}
-          restore-keys: gradle-
       - name: Rust core (Android)
+        if: steps.jni.outputs.cache-hit != 'true'
         run: |
           set -e
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -38,14 +39,29 @@ jobs:
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           cd geo/native
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../src/main/jniLibs build --release --lib 2>&1 | tee ../../rust.log
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            gradle-8.14.3
+            .gradle
+            app/build
+            geo/build
+          key: gradle-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}-${{ github.sha }}
+          restore-keys: |
+            gradle-${{ hashFiles('**/*.gradle.kts', 'gradle.properties') }}-
+            gradle-
       - name: Build
         run: |
           set -o pipefail
           {
             echo "ANDROID_HOME=$ANDROID_HOME"
-            wget -q https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
-            unzip -q gradle-8.14.3-bin.zip
-            ./gradle-8.14.3/bin/gradle :app:assembleRelease :geo:assembleRelease --no-daemon
+            if [ ! -x gradle-8.14.3/bin/gradle ]; then
+              wget -q https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+              unzip -q gradle-8.14.3-bin.zip
+            fi
+            ./gradle-8.14.3/bin/gradle :app:assembleRelease :geo:assembleRelease --no-daemon --build-cache --parallel
           } 2>&1 | tee build.log
       - run: cp app/build/outputs/apk/release/app-release.apk BlueWave.apk && cp geo/build/outputs/apk/release/geo-release.apk GeoPolit.apk
       - uses: actions/upload-artifact@v4
