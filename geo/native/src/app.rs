@@ -958,7 +958,7 @@ impl App {
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
         let mut rows: Vec<Value> = Vec::new();
-        if let Some(b) = s.g.budget.as_ref() {
+        if let Some(b) = s.bud(p) {
             // the state budget a month: taxes in, every spending line and the interest out
             let m = |v: f64| v / 12.0;
             rows.push(json!(["Налоги и сборы", format!("+${}", fmt(m(s.revenue(b, p)))), 1]));
@@ -1028,7 +1028,7 @@ impl App {
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
         let gdp = s.income(p).max(1.0);
-        let b = match s.g.budget.clone() {
+        let b = match s.bud(p).cloned() {
             Some(b) => b,
             None => crate::econ::Budget::default(),
         };
@@ -1036,7 +1036,7 @@ impl App {
         let sgn = |v: f64| format!("{}{:.1}", if v >= 0.0 { "+" } else { "−" }, v.abs()).replace('.', ",");
         let rev = s.revenue(&b, p);
         let exp = s.spending(&b, p);
-        let interest = b.debt * s.interest_rate(&b, gdp) / 100.0;
+        let interest = b.debt * s.interest_rate(&b, p) / 100.0;
         let bal = rev - exp - interest;
         let rows = json!([
             ["ВВП", format!("${}", fmt(gdp))],
@@ -1045,9 +1045,15 @@ impl App {
             ["Безработица", pct(b.unemp)],
             ["Налоговая нагрузка", format!("{} ВВП", pct(s.tax_burden(&b, p)))],
             ["Госдолг", format!("${} · {} ВВП", fmt(b.debt), pct(b.debt / gdp * 100.0))],
-            ["Ставка по госдолгу", format!("{} годовых", pct(s.interest_rate(&b, gdp)))],
+            ["Ставка по госдолгу", format!("{} годовых", pct(s.interest_rate(&b, p)))],
             ["Баланс бюджета (год)", format!("{}${} · {} ВВП", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs()), sgn(bal / gdp * 100.0))],
-            ["Казна", format!("${}", fmt(n.money))]
+            ["Казна", format!("${}", fmt(n.money))],
+            ["Частные инвестиции", format!("{} ВВП", pct(b.inv))],
+            ["Загрузка экономики (разрыв выпуска)", format!("{} %", sgn(b.gap))],
+            ["Население", fmt_n(s.pop_of(p))],
+            ["Возраст 0–14 / 15–64 / 65+", format!("{:.0}% / {:.0}% / {:.0}%", b.age[0] * 100.0, b.age[1] * 100.0, b.age[2] * 100.0)],
+            ["Рождаемость / смертность", format!("{:.1} / {:.1} на 1000", b.birth, b.death).replace('.', ",")],
+            ["Нужно на пенсии и пособия", format!("{} ВВП", pct(s.social_need(&b)))]
         ]);
         let trev = s.tax_revenue(&b, p);
         let taxes: Vec<Value> = (0..crate::econ::NTAX)

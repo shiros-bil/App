@@ -1,5 +1,8 @@
-// The player's state economy: taxes, a budget by function (as in the UN COFOG classification), public debt with
-// a market interest rate, and a macro model (growth, inflation, unemployment) that answers to them.
+// State economies of every nation: taxes, a budget by function (UN COFOG), public debt with a market interest
+// rate, and a macro model: a Cobb-Douglas production function (capital, labour, human capital, productivity),
+// an output gap driven by demand, inflation (Phillips), unemployment (Okun) and demography by age groups.
+// The player sets the budget; the computer nations run a simple fiscal policy of their own. The computer
+// nations' treasuries still fill the old way (their war chests), their GDP, population and debt follow the model.
 //
 // Calibration (real-world orders of magnitude):
 // - spending by function, % of GDP: OECD average social protection ~13-16, health ~8-9, education ~5, economic
@@ -10,7 +13,12 @@
 // - public investment multiplier ~0.2-0.6 short-run, larger when capital is scarce (IMF WP/17/217, World Bank
 //   PRWP 10954); education acts slowly through human capital, science through technology;
 // - Okun's law: each point of growth above trend cuts unemployment by about half a point;
-// - poorer economies converge: they grow faster for the same policies.
+// - poorer economies converge: they grow faster for the same policies;
+// - production: Y = A · K^0.35 · (h·L)^0.65 (capital share ~0.35, Penn World Table), capital/output ~2.5-3.5,
+//   depreciation 5 %/yr, private investment 15-40 % of GDP; human capital index 1.5-3.7 (PWT, Barro-Lee);
+//   frontier productivity growth ~1 %/yr with catch-up for poorer economies;
+// - demography (UN WPP orders): 0-14 / 15-64 / 65+ shares, birth and death rates per 1000 that fall with income
+//   (and, for deaths, with health spending) and rise with age; pensions cost more as the population ages.
 // Figures are in the game's money unit (millions of dollars) per year unless said otherwise.
 use crate::sim::Sim;
 use serde::{Deserialize, Serialize};
@@ -66,16 +74,39 @@ pub struct Budget {
     pub infl: f64,
     pub unemp: f64,
     pub growth: f64,
-    // human capital and public capital stocks (1.0 = what the default budget keeps up)
+    // human capital (relative to the starting level) and public capital (1.0 = what the default budget keeps up)
     pub human: f64,
     pub capital: f64,
-    // last month's figures (millions a year): revenue, spending, interest
+    // last month's figures (millions a year): revenue, spending, interest; the debt's rate (% a year)
     pub rev: f64,
     pub exp: f64,
     pub interest: f64,
     pub rate: f64,
-    // months since the start (for the first-year smoothing)
     pub months: i64,
+    // production: capital stock (millions), total factor productivity, human capital index (PWT scale),
+    // private investment (% of GDP), output gap (% of potential)
+    #[serde(default)]
+    pub k: f64,
+    #[serde(default)]
+    pub tfp: f64,
+    #[serde(default)]
+    pub hc: f64,
+    #[serde(default)]
+    pub inv: f64,
+    #[serde(default)]
+    pub gap: f64,
+    // demography: shares of 0-14, 15-64, 65+ (sum 1), births and deaths per 1000 a year
+    #[serde(default)]
+    pub age: [f64; 3],
+    #[serde(default)]
+    pub birth: f64,
+    #[serde(default)]
+    pub death: f64,
+    // births per 1000 and GDP per head at the start (the birth rate falls from there as incomes rise)
+    #[serde(default)]
+    pub birth0: f64,
+    #[serde(default)]
+    pub pc0: f64,
 }
 impl Default for Budget {
     fn default() -> Self {
@@ -93,6 +124,16 @@ impl Default for Budget {
             interest: 0.0,
             rate: 4.0,
             months: 0,
+            k: 0.0,
+            tfp: 0.0,
+            hc: 0.0,
+            inv: 20.0,
+            gap: 0.0,
+            age: [0.25, 0.65, 0.10],
+            birth: 18.0,
+            death: 8.0,
+            birth0: 18.0,
+            pc0: 10000.0,
         }
     }
 }
@@ -100,40 +141,133 @@ impl Default for Budget {
 // one factor of the growth forecast: label and contribution (percentage points a year)
 pub type Factor = (&'static str, f64);
 
+const ALPHA: f64 = 0.35;
+const DEPREC: f64 = 0.05;
+// people of 15-64 who work or look for work
+const PARTICIPATION: f64 = 0.68;
+
+// real starting figures for the biggest or most unusual economies (others follow their income level):
+// iso, 65+ share %, 0-14 share %, private investment % of GDP, births per 1000, deaths per 1000
+const START: &[(&str, f64, f64, f64, f64, f64)] = &[
+    ("jp", 29.0, 11.5, 22.0, 6.6, 12.9),
+    ("it", 24.0, 12.5, 18.0, 6.7, 12.1),
+    ("de", 22.0, 14.0, 19.0, 8.6, 12.3),
+    ("fr", 21.5, 17.0, 21.0, 10.5, 9.8),
+    ("gb", 19.0, 17.5, 16.0, 9.9, 9.1),
+    ("us", 17.5, 18.0, 18.0, 10.8, 9.2),
+    ("ru", 16.5, 17.5, 19.0, 8.6, 12.5),
+    ("cn", 14.5, 17.0, 38.0, 6.4, 7.9),
+    ("kr", 18.5, 11.0, 28.0, 4.7, 7.3),
+    ("ca", 19.5, 15.5, 20.0, 9.0, 8.3),
+    ("au", 17.0, 18.0, 21.0, 11.0, 6.7),
+    ("br", 10.5, 20.0, 15.0, 12.0, 7.1),
+    ("mx", 8.5, 24.0, 18.0, 14.5, 6.5),
+    ("in", 7.0, 25.0, 28.0, 16.0, 7.4),
+    ("id", 7.0, 25.0, 27.0, 15.5, 6.8),
+    ("tr", 10.0, 22.0, 25.0, 12.5, 5.6),
+    ("ir", 7.5, 23.0, 25.0, 13.0, 4.9),
+    ("sa", 3.0, 25.0, 22.0, 14.0, 3.6),
+    ("ua", 18.0, 15.0, 13.0, 5.5, 15.0),
+    ("pl", 19.0, 15.0, 17.0, 8.0, 11.0),
+    ("ng", 3.0, 42.0, 15.0, 36.0, 12.0),
+    ("ne", 2.6, 48.0, 15.0, 44.0, 8.0),
+    ("et", 3.5, 39.0, 25.0, 30.0, 6.0),
+    ("eg", 5.0, 33.0, 15.0, 22.0, 5.8),
+    ("pk", 4.5, 36.0, 14.0, 27.0, 6.7),
+    ("bd", 6.0, 26.0, 30.0, 17.5, 5.6),
+];
+
 impl Sim {
-    pub fn budget_init(&mut self) {
-        let p = self.g.player;
-        let gdp = self.income(p).max(1.0);
-        let pc = self.gdp_pc(p);
-        let mut b = Budget::default();
-        // a starting debt like the real world's: ~75 % of GDP in rich states, ~45 % in poor ones
-        b.debt = gdp * if pc > 30000.0 { 0.75 } else if pc > 10000.0 { 0.55 } else { 0.45 };
-        // poorer states spend less on welfare (OECD vs low-income averages)
-        let w = (pc / 40000.0).clamp(0.0, 1.0);
-        b.spend[EDU] = 3.5 + 1.0 * w;
-        b.spend[HEALTH] = 2.5 + 3.0 * w;
-        b.spend[SOCIAL] = 3.5 + 6.0 * w;
-        b.spend[SCI] = 0.3 + 0.8 * w;
-        // defence: what the present army costs (it stays the size it is until the player changes the line)
-        b.spend[DEF] = (self.g.nat[p as usize].army * self.soldier_cost(p) / gdp * 100.0).clamp(0.6, 8.0);
-        b.spend[DEF] = (b.spend[DEF] * 10.0).round() / 10.0;
-        b.rate = self.interest_rate(&b, gdp);
-        // taxes set so the state starts with a deficit of ~2 % of GDP, as most real ones do
-        let need = self.spending(&b, p) + b.debt * b.rate / 100.0 - gdp * 0.02;
-        for _ in 0..30 {
-            let r = self.revenue(&b, p);
-            let f = (need / r.max(1.0)).clamp(0.9, 1.1);
-            for k in 0..NTAX {
-                b.tax[k] = (b.tax[k] * f).clamp(0.0, TAXES[k].max);
+    pub fn bud(&self, o: u16) -> Option<&Budget> {
+        self.g.econ.get(o as usize).and_then(|b| b.as_ref())
+    }
+    fn set_bud(&mut self, o: u16, b: Budget) {
+        let n = self.w.nations.len();
+        if self.g.econ.len() < n {
+            self.g.econ.resize(n, None);
+        }
+        self.g.econ[o as usize] = Some(b);
+    }
+    // every nation's budget and economy, from its present GDP, population and army (also takes over a
+    // budget saved by an older version of the game)
+    pub fn econ_init_all(&mut self) {
+        let n = self.w.nations.len();
+        if self.g.econ.len() < n {
+            self.g.econ.resize(n, None);
+        }
+        if let Some(b) = self.g.budget.take() {
+            let p = self.g.player as usize;
+            if self.g.econ[p].is_none() {
+                self.g.econ[p] = Some(b);
             }
         }
-        for k in 0..NTAX {
-            b.tax[k] = (b.tax[k] * 2.0).round() / 2.0;
+        for o in self.nations() {
+            let fresh = self.bud(o).map_or(true, |b| b.k <= 0.0);
+            if fresh {
+                self.budget_init(o);
+            }
         }
-        b.rev = self.revenue(&b, p);
-        b.exp = self.spending(&b, p);
+    }
+    pub fn budget_init(&mut self, o: u16) {
+        let gdp = self.income(o).max(1.0);
+        let pc = self.gdp_pc(o);
+        let iso = self.w.nations[o as usize].iso.clone();
+        let mut b = self.bud(o).cloned().unwrap_or_default();
+        let w = (pc / 40000.0).clamp(0.0, 1.0);
+        let start = START.iter().find(|x| x.0 == iso);
+        // production side
+        b.k = gdp * (2.5 + 1.0 * w);
+        b.hc = 1.5 + 2.2 * w.sqrt();
+        b.inv = start.map(|x| x.3).unwrap_or(15.0 + 8.0 * w);
+        // demography
+        let old = start.map(|x| x.1).unwrap_or(3.0 + 19.0 * w.powf(1.3));
+        let young = start.map(|x| x.2).unwrap_or(44.0 - 28.0 * w);
+        b.age = [young / 100.0, 1.0 - (young + old) / 100.0, old / 100.0];
+        let g = self.w.nations[o as usize].g;
+        b.death = start.map(|x| x.5).unwrap_or(5.0 + 0.3 * old);
+        b.birth = start.map(|x| x.4).unwrap_or((b.death + g * 1000.0).max(5.0));
+        b.birth0 = b.birth;
+        b.pc0 = pc.max(500.0);
+        // fiscal side (the player's may already exist: keep its policy, add what is missing)
+        if b.months == 0 {
+            b.debt = gdp * if pc > 30000.0 { 0.75 } else if pc > 10000.0 { 0.55 } else { 0.45 };
+            b.spend[EDU] = 3.5 + 1.0 * w;
+            b.spend[HEALTH] = 2.5 + 3.0 * w;
+            b.spend[SOCIAL] = (2.0 + 0.45 * old).min(20.0);
+            b.spend[SCI] = 0.3 + 0.8 * w;
+            b.spend[DEF] = (self.g.nat[o as usize].army * self.soldier_cost(o) / gdp * 100.0).clamp(0.6, 8.0);
+            b.spend[DEF] = (b.spend[DEF] * 10.0).round() / 10.0;
+            b.rate = self.interest_rate(&b, o);
+            // taxes set so the state starts with a deficit of ~2 % of GDP, as most real ones do
+            let need = self.spending(&b, o) + b.debt * b.rate / 100.0 - gdp * 0.02;
+            for _ in 0..30 {
+                let r = self.revenue(&b, o);
+                let f = (need / r.max(1.0)).clamp(0.9, 1.1);
+                for k in 0..NTAX {
+                    b.tax[k] = (b.tax[k] * f).clamp(0.0, TAXES[k].max);
+                }
+            }
+            for k in 0..NTAX {
+                b.tax[k] = (b.tax[k] * 2.0).round() / 2.0;
+            }
+        }
+        // productivity calibrated so the production function gives today's GDP
+        let l = self.labour(&b, o);
+        b.tfp = gdp / (b.k.powf(ALPHA) * (b.hc * b.human * l).max(1.0).powf(1.0 - ALPHA));
+        b.gap = 0.0;
+        b.rev = self.revenue(&b, o);
+        b.exp = self.spending(&b, o);
+        b.rate = self.interest_rate(&b, o);
         b.interest = b.debt * b.rate / 100.0;
-        self.g.budget = Some(b);
+        self.set_bud(o, b);
+    }
+    // people at work (millions of person-years are not needed: the scale cancels in the calibration)
+    fn labour(&self, b: &Budget, o: u16) -> f64 {
+        self.pop_of(o) * b.age[1] * PARTICIPATION * (1.0 - b.unemp / 100.0)
+    }
+    // potential output of the production function (millions a year)
+    fn potential(&self, b: &Budget, o: u16) -> f64 {
+        b.tfp * b.k.max(1.0).powf(ALPHA) * (b.hc * b.human * self.labour(b, o)).max(1.0).powf(1.0 - ALPHA)
     }
     // what one soldier costs the state a year (millions): pay, kit and training follow the country's wages
     pub fn soldier_cost(&self, o: u16) -> f64 {
@@ -174,7 +308,8 @@ impl Sim {
     }
     pub fn budget_line_cost(&self, b: &Budget, o: u16, k: usize) -> f64 {
         let v = self.income(o) * b.spend[k] / 100.0;
-        if k == DEF {
+        // the player's army is paid from this line (the computer nations pay theirs from their war chest)
+        if k == DEF && o == self.g.player {
             v.max(self.army_upkeep(o))
         } else {
             v
@@ -188,93 +323,213 @@ impl Sim {
         let gdp = self.income(o).max(1.0);
         self.revenue(b, o) / gdp * 100.0
     }
-    // the market rate on public debt, % a year
-    pub fn interest_rate(&self, b: &Budget, gdp: f64) -> f64 {
-        let p = self.g.player;
-        let stab = self.g.nat[p as usize].stab;
-        let dg = b.debt / gdp.max(1.0) * 100.0;
-        let deficit = ((b.exp + b.interest - b.rev) / gdp.max(1.0) * 100.0).max(0.0);
-        let war = if self.g.war.is_empty() { 0.0 } else { 1.5 };
-        (1.0 + 0.5 * b.infl.max(0.0) + 0.02 * dg + 0.25 * deficit + 0.08 * (dg - 100.0).max(0.0) + 0.08 * (60.0 - stab).max(0.0) + war).clamp(0.5, 45.0)
+    // pensions and benefits an ageing population needs, % of GDP (OECD: ~0.45 points per point of 65+)
+    pub fn social_need(&self, b: &Budget) -> f64 {
+        2.0 + 45.0 * b.age[2]
     }
-    // next year's real growth and what makes it (percentage points)
+    // the market rate on public debt, % a year
+    pub fn interest_rate(&self, b: &Budget, o: u16) -> f64 {
+        let gdp = self.income(o).max(1.0);
+        let stab = self.g.nat[o as usize].stab;
+        let dg = b.debt / gdp * 100.0;
+        let deficit = ((b.exp + b.interest - b.rev) / gdp * 100.0).max(0.0);
+        let war = if self.at_war_any(o) { 1.5 } else { 0.0 };
+        (1.0 + 1.0 * b.infl.max(0.0) + 0.02 * dg + 0.25 * deficit + 0.08 * (dg - 100.0).max(0.0) + 0.08 * (60.0 - stab).max(0.0) + war).clamp(0.5, 45.0)
+    }
+    fn at_war_any(&self, o: u16) -> bool {
+        if o == self.g.player {
+            !self.g.war.is_empty()
+        } else {
+            self.g.aw_t.keys().any(|&k| (k >> 16) as u16 == o || (k & 0xffff) as u16 == o) || self.g.war.contains(&o)
+        }
+    }
+    fn deficit_pct(&self, b: &Budget, o: u16) -> f64 {
+        let gdp = self.income(o).max(1.0);
+        (self.spending(b, o) + b.debt * b.rate / 100.0 - self.revenue(b, o)) / gdp * 100.0
+    }
+    // the target of the output gap (% of potential): fiscal impulse, real interest rate, confidence, war
+    fn gap_target(&self, b: &Budget, o: u16) -> f64 {
+        let gdp = self.income(o).max(1.0);
+        let dg = b.debt / gdp * 100.0;
+        let stab = self.g.nat[o as usize].stab;
+        let real_rate = b.rate - b.infl;
+        let mut t = (self.deficit_pct(b, o) - 2.0).clamp(-8.0, 10.0) * if dg > 100.0 { 0.15 } else { 0.4 };
+        t -= (real_rate - 2.0).max(-4.0) * 0.25;
+        t += (stab - 60.0) * 0.03;
+        if self.at_war_any(o) {
+            t -= 2.0;
+        }
+        t.clamp(-12.0, 6.0)
+    }
+    // growth over the next year and where it comes from (percentage points): the change of potential output
+    // split into its inputs, plus the demand gap moving toward its target
     pub fn growth_factors(&self, b: &Budget, o: u16) -> Vec<Factor> {
         let gdp = self.income(o).max(1.0);
-        let pc = self.gdp_pc(o);
-        let n = &self.g.nat[o as usize];
-        let burden = self.tax_burden(b, o);
-        let deficit = (self.spending(b, o) + b.interest - self.revenue(b, o)) / gdp * 100.0;
-        let dg = b.debt / gdp * 100.0;
-        let mut f: Vec<Factor> = Vec::new();
-        // convergence: poor economies catch up, rich ones grow at the frontier's ~1.5 %
-        f.push(("Догоняющее развитие", 1.5 + 3.5 * (1.0 - (pc / 50000.0).min(1.0))));
-        f.push(("Инфраструктура", (b.capital - 1.0) * 2.5 + (b.spend[INFRA] - 3.5) * 0.12));
-        f.push(("Человеческий капитал", (b.human - 1.0) * 3.0));
-        f.push(("Наука и технологии", (b.spend[SCI] - 0.8) * 0.35 + (n.tech - 1.0) * 0.5));
-        f.push(("Здоровье населения", (b.spend[HEALTH] - 5.5) * 0.05));
-        f.push(("Налоговая нагрузка", -(burden - 28.0) * 0.05));
-        // demand: a deficit stimulates in the short run (multiplier), unless the debt is already heavy
-        f.push(("Госспрос (дефицит)", deficit.clamp(-6.0, 8.0) * if dg > 100.0 { 0.05 } else { 0.25 }));
-        f.push(("Госдолг", -(dg - 90.0).max(0.0) * 0.03));
-        f.push(("Инфляция", -(b.infl - 4.0).max(0.0) * 0.12 - (-b.infl).max(0.0) * 0.3));
-        f.push(("Стабильность", (n.stab - 60.0) * 0.025));
-        if !self.g.war.is_empty() {
-            f.push(("Война", -1.5 - 0.5 * (self.g.war.len() as f64 - 1.0)));
+        let invest = (b.inv + b.spend[INFRA]) / 100.0 * gdp;
+        let dk = (invest - DEPREC * b.k) / b.k.max(1.0);
+        let popg = (b.birth - b.death) / 1000.0;
+        let ageing = -0.02 * (b.age[2] - 0.15).max(0.0) * 10.0;
+        let dh = self.human_target(b) / b.human.max(0.1) - 1.0;
+        let da = self.tfp_growth(b, o);
+        let gap_move = (self.gap_target(b, o) - b.gap) * 0.85;
+        let mut f: Vec<Factor> = vec![
+            ("Капитал (инвестиции)", ALPHA * dk * 100.0),
+            ("Рабочая сила (демография)", (1.0 - ALPHA) * (popg + ageing / 100.0) * 100.0),
+            ("Человеческий капитал", (1.0 - ALPHA) * (dh / 10.0) * 100.0),
+            ("Производительность (технологии)", da * 100.0),
+            ("Спрос (бюджет, ставки)", gap_move),
+        ];
+        if self.at_war_any(o) {
+            f.push(("Война", -1.0));
         }
         f
     }
-    // a month of the player's economy: collect, spend, borrow, grow
-    pub fn econ_month(&mut self) {
-        let p = self.g.player;
-        if self.g.budget.is_none() {
-            self.budget_init();
+    fn human_target(&self, b: &Budget) -> f64 {
+        b.spend[EDU] / 4.5 * (0.7 + 0.3 * b.spend[HEALTH] / 5.5)
+    }
+    // productivity growth a year: the frontier's ~1 %, catch-up for poorer economies, science, institutions,
+    // high inflation and taxes as drags
+    fn tfp_growth(&self, b: &Budget, o: u16) -> f64 {
+        let pc = self.gdp_pc(o);
+        let stab = self.g.nat[o as usize].stab;
+        let catch = 0.018 * (1.0 - (pc / 60000.0).min(1.0)).powf(1.5);
+        let sci = (b.spend[SCI] - 0.8) * 0.003;
+        let inst = (stab - 60.0) * 0.0002;
+        let infl = -(b.infl - 6.0).max(0.0) * 0.0008;
+        let tax = -(self.tax_burden(b, o) - 30.0).max(0.0) * 0.0004;
+        0.01 + catch + sci + inst + infl + tax
+    }
+    // a month of a nation's economy
+    pub fn econ_month(&mut self, o: u16) {
+        if self.bud(o).map_or(true, |b| b.k <= 0.0) {
+            self.budget_init(o);
         }
-        let mut b = self.g.budget.clone().unwrap();
-        let gdp = self.income(p).max(1.0);
-        b.rev = self.revenue(&b, p);
-        b.exp = self.spending(&b, p);
-        b.rate = self.interest_rate(&b, gdp);
+        let me = self.g.player;
+        let mut b = self.bud(o).cloned().unwrap();
+        let gdp = self.income(o).max(1.0);
+        b.rev = self.revenue(&b, o);
+        b.exp = self.spending(&b, o);
+        b.rate = self.interest_rate(&b, o);
         b.interest = b.debt * b.rate / 100.0;
-        // growth this month (annual rate / 12), applied to every province the player owns
-        let factors = self.growth_factors(&b, p);
-        let g: f64 = factors.iter().map(|x| x.1).sum::<f64>().clamp(-15.0, 15.0);
-        b.growth = b.growth * 0.85 + g * 0.15;
-        let k = 1.0 + b.growth / 100.0 / 12.0;
-        for r in self.terr(p).clone() {
-            self.g.gdp[r as usize] *= k;
+        // the computer nations' deficits are borrowed directly (the player's go through the treasury)
+        if o != me {
+            b.debt = (b.debt + (b.exp + b.interest - b.rev) / 12.0).max(0.0);
         }
-        // the army drifts toward what the defence budget can keep (recruiting or demobilising ~2 % a month)
-        let can = (gdp * b.spend[DEF] / 100.0 - self.div_upkeep(p) * 12.0).max(0.0) / self.soldier_cost(p);
-        let a = self.g.nat[p as usize].army;
-        self.g.nat[p as usize].army = a + (can - a) * 0.02;
-        // stocks: public capital and human capital follow their spending slowly (years)
+        // private investment follows the cost of money, the profit tax and confidence
+        let base = START.iter().find(|x| x.0 == self.w.nations[o as usize].iso).map(|x| x.3).unwrap_or(20.0);
+        let stab = self.g.nat[o as usize].stab;
+        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.15 * (b.tax[1] - 20.0) + 0.1 * (stab - 60.0) - if self.at_war_any(o) { 3.0 } else { 0.0 }).clamp(5.0, 45.0);
+        b.inv += (inv_t - b.inv) * 0.05;
+        // capital, human capital, public capital, productivity
+        b.k += ((b.inv + b.spend[INFRA]) / 100.0 * gdp - DEPREC * b.k) / 12.0;
+        b.human += (self.human_target(&b) - b.human) / 120.0;
         b.capital += (b.spend[INFRA] / 3.5 - b.capital) / 60.0;
-        b.human += (b.spend[EDU] / 4.5 * (0.7 + 0.3 * b.spend[HEALTH] / 5.5) - b.human) / 120.0;
-        self.g.nat[p as usize].tech += b.spend[SCI] * 0.0015 * b.human.max(0.3);
-        // inflation: deficits and an overheating economy push it up, it drifts back toward ~3 %
+        b.tfp *= 1.0 + self.tfp_growth(&b, o) / 12.0;
+        self.g.nat[o as usize].tech += b.spend[SCI] * 0.0015 * b.human.max(0.3);
+        // demography: births, deaths and ageing of the three age groups; regions follow the total
+        let pop = self.pop_of(o).max(1.0);
+        let (mut p0, mut p1, mut p2) = (pop * b.age[0], pop * b.age[1], pop * b.age[2]);
+        let births = pop * b.birth / 1000.0 / 12.0;
+        let deaths = pop * b.death / 1000.0 / 12.0;
+        let up0 = p0 / 15.0 / 12.0;
+        let up1 = p1 / 50.0 / 12.0;
+        p0 += births - up0 - deaths * 0.05;
+        p1 += up0 - up1 - deaths * 0.25;
+        p2 += up1 - deaths * 0.70;
+        let (p0, p1, p2) = (p0.max(0.0), p1.max(0.0), p2.max(0.0));
+        let npop = (p0 + p1 + p2).max(1.0);
+        b.age = [p0 / npop, p1 / npop, p2 / npop];
+        // birth rates fall as incomes rise (demographic transition), deaths follow age and health care
+        let pc = self.gdp_pc(o);
+        let w = (pc / 40000.0).clamp(0.0, 1.0);
+        let _ = w;
+        // the demographic transition: births fall about a quarter for every doubling of income (UN WPP)
+        let birth_t = (b.birth0 * (b.pc0 / pc.max(100.0)).powf(0.4)).clamp(5.0, 50.0);
+        b.birth += (birth_t - b.birth) / 600.0;
+        let death_t = (3.0 + 0.35 * b.age[2] * 100.0 - (b.spend[HEALTH] - 5.0) * 0.4 + if self.at_war_any(o) { 1.0 } else { 0.0 }).max(3.0);
+        b.death += (death_t - b.death) / 120.0;
+        // output: potential from the production function, the gap moving toward its demand target
+        b.gap += (self.gap_target(&b, o) - b.gap) * 0.15;
+        let pot = self.potential(&b, o);
+        let target = pot * (1.0 + b.gap / 100.0);
+        // GDP moves a twelfth of the way to that level each month (at most 2 % a month either way)
+        let k = (1.0 + (target / gdp - 1.0) / 12.0 * 3.0).clamp(0.98, 1.02);
+        b.growth = b.growth * 0.85 + ((k.powf(12.0) - 1.0) * 100.0) * 0.15;
+        let pk = npop / pop;
+        for r in self.terr(o).clone() {
+            self.g.gdp[r as usize] *= k;
+            self.g.pop[r as usize] *= pk;
+        }
+        // inflation (Phillips): the gap and deficits push it up, it drifts back toward ~3 %
         let deficit = (b.exp + b.interest - b.rev) / gdp * 100.0;
-        let target = 3.0 + 0.6 * (deficit - 3.0).max(0.0) + 0.4 * (b.growth - 4.0).max(0.0) - 0.3 * (-b.growth).max(0.0);
-        b.infl += (target - b.infl) * 0.08;
-        // unemployment (Okun): growth above ~2.5 % brings it down
+        let infl_t = 3.0 + 0.5 * b.gap + 0.6 * (deficit - 3.0).max(0.0);
+        b.infl += (infl_t - b.infl) * 0.08;
+        // unemployment (Okun): a negative gap puts people out of work
         let natural = 5.0 + 0.08 * (b.tax[3] - 14.0).max(0.0) + 0.05 * (b.tax[0] - 25.0).max(0.0);
-        b.unemp += (natural - 0.5 * (b.growth - 2.5) - b.unemp) * 0.1;
+        b.unemp += (natural - 0.5 * b.gap - b.unemp) * 0.1;
         b.unemp = b.unemp.clamp(1.5, 40.0);
-        // stability: welfare, health and order calm people, taxes, prices and joblessness anger them
-        let burden = self.tax_burden(&b, p);
-        let ds = (b.spend[SOCIAL] - 9.0) * 0.06 + (b.spend[HEALTH] - 5.5) * 0.05 + (b.spend[ADMIN] - 3.5) * 0.08
+        // stability: welfare against what an ageing population needs, health and order calm people; taxes,
+        // prices and joblessness anger them
+        let burden = self.tax_burden(&b, o);
+        let ds = (b.spend[SOCIAL] - self.social_need(&b)) * 0.06 + (b.spend[HEALTH] - 5.5) * 0.05 + (b.spend[ADMIN] - 3.5) * 0.08
             - (burden - 30.0).max(0.0) * 0.04
             - (b.infl - 6.0).max(0.0) * 0.08
             - (b.unemp - 8.0).max(0.0) * 0.1;
-        let n = &mut self.g.nat[p as usize];
-        n.stab = (n.stab + ds).clamp(0.0, 100.0);
+        // the computer nations' stability keeps its old drift; the economy only nudges it
+        let f = if o == me { 1.0 } else { 0.3 };
+        let n = &mut self.g.nat[o as usize];
+        n.stab = (n.stab + ds * f).clamp(0.0, 100.0);
+        // the player's army follows what the defence budget can keep
+        if o == me {
+            let can = (gdp * b.spend[DEF] / 100.0 - self.div_upkeep(o) * 12.0).max(0.0) / self.soldier_cost(o);
+            let a = self.g.nat[o as usize].army;
+            self.g.nat[o as usize].army = a + (can - a) * 0.02;
+        } else {
+            self.ai_fiscal(&mut b, o);
+        }
         b.months += 1;
-        self.g.budget = Some(b);
+        self.set_bud(o, b);
+    }
+    // a computer government's budget policy: consolidate when the deficit or debt is high, spend or cut taxes
+    // when there is room, arm when at war
+    fn ai_fiscal(&self, b: &mut Budget, o: u16) {
+        let gdp = self.income(o).max(1.0);
+        let deficit = self.deficit_pct(b, o);
+        let dg = b.debt / gdp * 100.0;
+        if deficit > 4.0 || (dg > 90.0 && deficit > 1.0) {
+            // raise the lowest tax half a point and trim the biggest line a little
+            let k = (0..NTAX).min_by(|&a, &c| (b.tax[a] / TAXES[a].max).partial_cmp(&(b.tax[c] / TAXES[c].max)).unwrap()).unwrap_or(2);
+            b.tax[k] = (b.tax[k] + 0.5).min(TAXES[k].max);
+            b.spend[SOCIAL] = (b.spend[SOCIAL] - 0.1).max(1.0);
+            b.spend[INFRA] = (b.spend[INFRA] - 0.1).max(1.0);
+        } else if deficit < 0.5 && dg < 60.0 {
+            b.spend[EDU] = (b.spend[EDU] + 0.05).min(LINES[EDU].max);
+            b.spend[INFRA] = (b.spend[INFRA] + 0.05).min(LINES[INFRA].max);
+        }
+        let need = self.social_need(b);
+        if b.spend[SOCIAL] < need - 1.0 && deficit < 4.0 {
+            b.spend[SOCIAL] += 0.1;
+        }
+        if self.at_war_any(o) {
+            b.spend[DEF] = (b.spend[DEF] + 0.2).min(10.0);
+        } else if b.spend[DEF] > 4.0 {
+            b.spend[DEF] -= 0.05;
+        }
+    }
+    // a month of every nation's economy
+    pub fn econ_month_all(&mut self) {
+        if self.g.econ.is_empty() || self.g.budget.is_some() {
+            self.econ_init_all();
+        }
+        for o in self.nations() {
+            self.econ_month(o);
+        }
         self.recalc();
     }
     // the player's balance a day: revenue minus spending and interest (the treasury takes the rest)
     pub fn budget_daily(&self) -> Option<f64> {
-        let b = self.g.budget.as_ref()?;
         let p = self.g.player;
+        let b = self.bud(p)?;
         Some((self.revenue(b, p) - self.spending(b, p) - b.debt * b.rate / 100.0) / 365.0)
     }
     // the treasury ran dry: the state borrows to pay its bills
@@ -282,21 +537,21 @@ impl Sim {
         let p = self.g.player;
         let m = self.g.nat[p as usize].money;
         if m < 0.0 {
-            if let Some(b) = self.g.budget.as_mut() {
+            if let Some(Some(b)) = self.g.econ.get_mut(p as usize) {
                 b.debt += -m;
                 self.g.nat[p as usize].money = 0.0;
             }
         }
     }
-    // the player's commands: "tax" k ±0.5 pt, "spend" k ±0.1 pt (given in tenths), borrow / repay a share of GDP
+    // the player's commands: "tax" k ±0.5 pt, "spend" k ±0.1 pt (given in tenths), borrow / repay 1 % of GDP
     pub fn budget_cmd(&mut self, what: &str, k: i64, d: i64) {
-        if self.g.budget.is_none() {
-            self.budget_init();
-        }
         let p = self.g.player;
+        if self.bud(p).is_none() {
+            self.econ_init_all();
+        }
+        let Some(mut b) = self.bud(p).cloned() else { return };
         let gdp = self.income(p);
         let money = self.g.nat[p as usize].money;
-        let mut b = self.g.budget.clone().unwrap();
         match what {
             "tax" if (k as usize) < NTAX => {
                 let t = &TAXES[k as usize];
@@ -307,13 +562,11 @@ impl Sim {
                 b.spend[k as usize] = ((b.spend[k as usize] + d as f64 * 0.1) * 10.0).round() / 10.0;
                 b.spend[k as usize] = b.spend[k as usize].clamp(0.0, l.max);
             }
-            // borrow 1 % of GDP into the treasury
             "borrow" => {
                 let v = gdp * 0.01;
                 b.debt += v;
                 self.g.nat[p as usize].money += v;
             }
-            // repay up to 1 % of GDP from the treasury
             "repay" => {
                 let v = (gdp * 0.01).min(money).min(b.debt).max(0.0);
                 b.debt -= v;
@@ -323,9 +576,9 @@ impl Sim {
         }
         b.rev = self.revenue(&b, p);
         b.exp = self.spending(&b, p);
-        b.rate = self.interest_rate(&b, gdp);
+        b.rate = self.interest_rate(&b, p);
         b.interest = b.debt * b.rate / 100.0;
-        self.g.budget = Some(b);
+        self.set_bud(p, b);
         self.dirty_ui = true;
     }
 }

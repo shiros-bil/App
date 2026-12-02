@@ -219,9 +219,12 @@ pub struct Game {
     // a nation massing troops on a border before it attacks: [nation, target, day the war is due]
     #[serde(default)]
     pub prep: Vec<[i64; 3]>,
-    // the player's state budget, taxes, debt and macro figures (econ.rs)
+    // the player's budget from an older save (moved into `econ` on load)
     #[serde(default)]
     pub budget: Option<crate::econ::Budget>,
+    // every nation's budget, taxes, debt, production and demography (econ.rs), by nation index
+    #[serde(default)]
+    pub econ: Vec<Option<crate::econ::Budget>>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -867,8 +870,8 @@ impl Sim {
             self.zone_econ();
         }
         let me = self.g.player;
-        if self.g.budget.is_none() && !self.terr(me).is_empty() {
-            self.budget_init();
+        if self.g.econ.is_empty() || self.g.budget.is_some() {
+            self.econ_init_all();
         }
         let ns = self.nations();
         for &o in &ns {
@@ -911,15 +914,10 @@ impl Sim {
         for p in gone {
             self.g.pup.remove(&p);
         }
-        if self.g.day % 30 == 0 && !self.terr(me).is_empty() {
-            self.econ_month();
-        }
+        // a month of every economy: production, demography (population now grows by births and deaths),
+        // budgets, debt, prices and jobs (econ.rs)
         if self.g.day % 30 == 0 {
-            for r in 0..self.w.nreg() {
-                let gr = self.w.nations[self.w.regions[r].nat as usize].g;
-                self.g.pop[r] *= (1.0 + gr).powf(30.0 / 365.0);
-            }
-            self.recalc();
+            self.econ_month_all();
         }
         for _ in 0..6 {
             if ns.is_empty() {

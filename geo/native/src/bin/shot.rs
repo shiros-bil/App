@@ -1172,15 +1172,18 @@ fn main() {
             // econ <days>: run the simulation day by day, printing the player's economy every year
             "econ" => {
                 let nd: i64 = p[1].parse().unwrap();
+                let watch: Vec<u16> = p[2..].iter().filter_map(|iso| app.w.nations.iter().position(|n| n.iso == *iso).map(|i| i as u16)).collect();
                 for d in 1..=nd {
                     app.s.day_tick();
-                    if d % 360 == 0 || d == nd {
-                        let pl = app.s.g.player;
-                        let gdp = app.s.income(pl);
-                        let b = app.s.g.budget.clone().unwrap_or_default();
-                        let n = &app.s.g.nat[pl as usize];
-                        eprintln!("y{:>2} gdp {:>9.0} growth {:>5.2} infl {:>5.2} unemp {:>5.2} debt {:>5.1}% rate {:>5.2} rev {:>5.1}% exp {:>5.1}% stab {:>5.1} money {:>9.0} army {:>8.0} tech {:.2}",
-                            d / 360, gdp, b.growth, b.infl, b.unemp, b.debt / gdp * 100.0, b.rate, b.rev / gdp * 100.0, (b.exp + b.interest) / gdp * 100.0, n.stab, n.money, n.army, n.tech);
+                    if d % 1800 == 0 || d == nd {
+                        for &o in &watch {
+                            let gdp = app.s.income(o);
+                            let b = app.s.bud(o).cloned().unwrap_or_default();
+                            let n = &app.s.g.nat[o as usize];
+                            eprintln!("y{:>2} {:>3} gdp {:>9.0} g {:>5.2} infl {:>5.2} u {:>5.2} debt {:>5.1}% r {:>5.2} rev {:>4.1} exp {:>4.1} inv {:>4.1} gap {:>5.2} pop {:>7.1}m 65+ {:>4.1} b {:>4.1} d {:>4.1} stab {:>4.1} army {:>7.0}",
+                                d / 360, app.w.nations[o as usize].iso, gdp, b.growth, b.infl, b.unemp, b.debt / gdp * 100.0, b.rate, b.rev / gdp * 100.0, (b.exp + b.interest) / gdp * 100.0,
+                                b.inv, b.gap, app.s.pop_of(o) / 1e6, b.age[2] * 100.0, b.birth, b.death, n.stab, n.army);
+                        }
                     }
                 }
             }
