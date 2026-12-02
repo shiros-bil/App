@@ -36,8 +36,10 @@ pub struct ContentGl {
     bld: Prog,
     relief: Prog,
     post: Prog,
+    ter: Prog,
     gbld: HashMap<String, GBld>,
     relief_t: Option<glow::Texture>,
+    ter_t: Option<glow::Texture>,
     fbo: Option<(glow::Framebuffer, glow::Texture, glow::Renderbuffer, i32, i32)>,
 }
 
@@ -83,6 +85,40 @@ void main(){vec2 uv=gl_FragCoord.xy*uPx;vec3 c=tx(uv);\n\
   vec3 e=c-s*c;c=clamp(c+vec3(0.,.7*e.r+e.g,.7*e.r+e.b),0.,1.);}\n\
  o=vec4(c,1.);}";
 
+// Terrain drawn right on the countries: the class map (one texel per map cell) is read through a noise warp
+// (so areas have ragged, natural edges, never squares) and every class is shaded with its own procedural
+// noise (crowns of forest, ridges of mountains, streaks of marsh, ripples of dunes, blocks of towns...).
+// Multiplied onto the map (0.5 = no change). The noise is drawn at two power-of-two scales blended by zoom,
+// so it keeps a steady grain on screen without swimming.
+const TER_FS: &str = "#version 300 es\nprecision highp float;precision highp int;uniform sampler2D uT;uniform float uS,uK;in vec2 vT;out vec4 o;\n\
+float h(vec2 p){uvec2 q=uvec2(ivec2(floor(p))+ivec2(262144));uint x=q.x*1664525u+q.y*1013904223u;x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return float(x>>8u)*(1./16777215.);}\n\
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1.,0.)),f.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.,1.)),f.x),f.y);}\n\
+float pat(int t,vec2 p){\n\
+ if(t==1)return smoothstep(.35,.75,n(p))*.75+.25*n(p*2.3);\n\
+ if(t==2)return smoothstep(.25,.6,n(p*1.4))*.7+.3*n(p*3.1);\n\
+ if(t==3){float r=1.-abs(2.*(n(p*.2)*.67+n(p*.43)*.33)-1.);return .35+.65*r*r;}\n\
+ if(t==4){float r=0.,a=.6;vec2 q=p*.22;for(int i=0;i<3;i++){float z=1.-abs(2.*n(q)-1.);r+=a*z*z;q=q*2.1+vec2(3.3,1.7);a*=.5;}return clamp(r*1.05-.12,0.,1.);}\n\
+ if(t==5){float s=n(vec2(p.x*.25,p.y*1.8));return smoothstep(.45,.65,s)*.8+.2*n(p*2.);}\n\
+ if(t==6)return .5+.5*sin(p.x*.55+p.y*.2+4.*n(p*.15));\n\
+ if(t==7)return smoothstep(.3,.7,n(p*.9))*.6+.4*n(p*2.7);\n\
+ return n(p*.7);}\n\
+vec3 col(int t,float v){\n\
+ if(t==1)return mix(vec3(.46,.52,.44),vec3(.31,.41,.31),v);\n\
+ if(t==2)return mix(vec3(.40,.49,.38),vec3(.23,.36,.25),v);\n\
+ if(t==3)return mix(vec3(.45,.44,.39),vec3(.57,.55,.47),v);\n\
+ if(t==4)return mix(vec3(.38,.35,.32),vec3(.64,.63,.62),v);\n\
+ if(t==5)return mix(vec3(.47,.51,.49),vec3(.35,.44,.56),v);\n\
+ if(t==6)return mix(vec3(.53,.50,.41),vec3(.65,.60,.47),v);\n\
+ if(t==7)return mix(vec3(.38,.38,.40),vec3(.52,.52,.55),v);\n\
+ return mix(vec3(.62,.63,.66),vec3(.71,.72,.75),v);}\n\
+void main(){vec2 m=vT*vec2(2000.,1000.);\n\
+ vec2 w=vec2(n(m*1.6)+.5*n(m*4.1),n(m*1.6+vec2(17.3,5.9))+.5*n(m*4.1+vec2(9.2,2.1)))*(1./1.5)-.5;vec2 q=m+w*1.5;\n\
+ ivec2 ts=textureSize(uT,0);ivec2 c=ivec2(floor(q*vec2(ts)/vec2(2000.,1000.)));c.x=((c.x%ts.x)+ts.x)%ts.x;c.y=clamp(c.y,0,ts.y-1);\n\
+ int t=int(texelFetch(uT,c,0).r*255.+.5);if(t==0)discard;\n\
+ float L=log2(max(uK,1e-3)/7.);float f0=exp2(floor(L));float a=fract(L);\n\
+ float v=mix(pat(t,m*f0),pat(t,m*f0*2.),a);\n\
+ o=vec4(mix(vec3(.5),col(t,v),uS),1.);}";
+
 impl ContentGl {
     unsafe fn new(gl: &glow::Context) -> Result<ContentGl, String> {
         let bld = prog(
@@ -103,7 +139,13 @@ void main(){vT=aP;vec2 q=(aP*vec2(2000.,1000.)*uK+uOff)/uRes*2.-1.;gl_Position=v
 void main(){o=vec4(vec3(mix(.5,texture(uR,vT).r,uS)),1.);}",
         )?;
         let post = prog(gl, "#version 300 es\nlayout(location=0) in vec2 aP;void main(){gl_Position=vec4(aP*2.-1.,0.,1.);}", POST_FS)?;
-        Ok(ContentGl { bld, relief, post, gbld: HashMap::new(), relief_t: None, fbo: None })
+        let ter = prog(
+            gl,
+            "#version 300 es\nprecision highp float;uniform vec2 uRes;uniform float uK;uniform vec2 uOff;layout(location=0) in vec2 aP;out vec2 vT;\n\
+void main(){vT=aP;vec2 q=(aP*vec2(2000.,1000.)*uK+uOff)/uRes*2.-1.;gl_Position=vec4(q.x,-q.y,0.,1.);}",
+            TER_FS,
+        )?;
+        Ok(ContentGl { bld, relief, post, ter, gbld: HashMap::new(), relief_t: None, ter_t: None, fbo: None })
     }
 }
 
@@ -325,6 +367,68 @@ impl App {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
             gl.uniform_1_i32(p.u("uR"), 0);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(r.quad));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 0, 0);
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+        }
+    }
+
+    // terrain on the map (see TER_FS); fades in as the map is zoomed in
+    pub fn draw_terrain(&mut self, v: &View, k: f32) {
+        if self.w.terrain.is_empty() || k < 3.0 || !self.cgl() {
+            return;
+        }
+        let r = self.r.as_mut().unwrap();
+        let gl = &r.gl;
+        let c = r.content.as_mut().unwrap();
+        unsafe {
+            if c.ter_t.is_none() {
+                // one byte per cell: 0 = nothing to draw (plains, water), else class (see terrain.rs); halved by
+                // picking cells (never averaged: classes do not mix) where the GPU cannot take 4096 wide
+                let (gw, gh) = (crate::world::GW, crate::world::GH);
+                let mut d: Vec<u8> = (0..gw * gh).map(|k| if self.w.reg[k] == 0 { 0 } else { self.w.ter(k) }).collect();
+                let (mut tw, mut th) = (gw, gh);
+                let max = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(2048) as usize;
+                while tw > max {
+                    let (nw, nh) = (tw / 2, th / 2);
+                    let mut nd = vec![0u8; nw * nh];
+                    for j in 0..nh {
+                        for i in 0..nw {
+                            let q = [d[(2 * j) * tw + 2 * i], d[(2 * j) * tw + 2 * i + 1], d[(2 * j + 1) * tw + 2 * i], d[(2 * j + 1) * tw + 2 * i + 1]];
+                            nd[j * nw + i] = *q.iter().max_by_key(|&&x| q.iter().filter(|&&y| y == x).count() * 16 + x as usize).unwrap();
+                        }
+                    }
+                    d = nd;
+                    tw = nw;
+                    th = nh;
+                }
+                let t = gl.create_texture().unwrap();
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, tw as i32, th as i32, 0, glow::RED, glow::UNSIGNED_BYTE, Some(&d));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                c.ter_t = Some(t);
+            }
+            let t = c.ter_t.unwrap();
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::DST_COLOR, glow::SRC_COLOR);
+            let p = &c.ter;
+            gl.use_program(Some(p.p));
+            gl.uniform_2_f32(p.u("uRes"), v.res[0], v.res[1]);
+            gl.uniform_1_f32(p.u("uK"), v.kd);
+            gl.uniform_2_f32(p.u("uOff"), v.off[0], v.off[1]);
+            // faint on the continent view, full once a country fills the screen
+            let s = ((k.log2() - 1.3) / 2.0).clamp(0.0, 1.0) * 0.95;
+            gl.uniform_1_f32(p.u("uS"), s);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.uniform_1_i32(p.u("uT"), 0);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(r.quad));
             gl.enable_vertex_attrib_array(0);
