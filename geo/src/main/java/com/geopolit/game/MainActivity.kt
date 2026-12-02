@@ -467,8 +467,8 @@ class MainActivity : Activity() {
             6 -> {
                 mmLegend.addView(title)
                 mmLegend.addView(ramp(Color.rgb(234, 222, 242), Color.rgb(176, 104, 206), Color.rgb(86, 18, 118), "беднее", "богаче"))
-                mmLegend.addView(swatch(Color.rgb(70, 74, 84), "Изведанных запасов нет"))
-                mmLegend.addView(u.text("Нажмите на регион — список его запасов", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
+                mmLegend.addView(swatch(Color.rgb(70, 74, 84), "Ценных запасов нет"))
+                mmLegend.addView(u.text("Песок, гравий, камень и глина есть почти везде — в цвет не входят. Нажмите на регион — список его запасов", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
             }
             5 -> {
                 mmLegend.addView(title)
@@ -626,8 +626,14 @@ class MainActivity : Activity() {
         p.optJSONArray("res")?.let { res ->
             panelBox.addView(u.row(u.icon("droplet", C.GOLD, 16), u.text("Изведанные запасы · " + p.optString("resreg"), 13.5f, C.TXT, true), gap = 6).apply { setPadding(0, 0, 0, u.dp(4)) })
             if (res.length() == 0) panelBox.addView(u.text("Изведанных запасов нет", 13f, C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
+            var building = false
             for (i in 0 until res.length()) {
                 val r = res.getJSONArray(i)
+                // building materials (third item 1) come last, under their own heading
+                if (r.optInt(2) == 1 && !building) {
+                    building = true
+                    panelBox.addView(u.text("Стройматериалы", 12.5f, C.MUT, true).apply { setPadding(0, u.dp(8), 0, u.dp(3)) })
+                }
                 panelBox.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(8), u.dp(5), u.dp(8), u.dp(5))
                     if (i % 2 == 0) background = u.bg(Color.argb(18, 255, 255, 255), 6f, Color.TRANSPARENT)

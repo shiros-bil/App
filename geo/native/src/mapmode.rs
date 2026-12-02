@@ -15,29 +15,94 @@ pub const DISPUTED: u8 = 5;
 pub const RESOURCES: u8 = 6;
 pub const N: u8 = 7;
 
-// natural resources: id in data/resources.json, name, unit, how many base units the file's figures are in, and
-// an indicative price per base unit (USD) to weigh them against each other on the map
+// natural resources: id (in data/resources.json for the mined ones), name, unit, how many base units the
+// file's figures are in, an indicative price per base unit (USD) to weigh them against each other, and whether
+// they count toward the map colour (sand, gravel, stone and clay are almost everywhere: listed, not coloured)
 pub struct Res {
     pub id: &'static str,
     pub name: &'static str,
     pub unit: &'static str,
     pub scale: f64,
     pub usd: f64,
+    pub map: bool,
 }
-pub const RES: [Res; 11] = [
-    Res { id: "oil", name: "Нефть", unit: "барр.", scale: 1e9, usd: 75.0 },
-    Res { id: "gas", name: "Природный газ", unit: "м³", scale: 1e12, usd: 0.28 },
-    Res { id: "coal", name: "Уголь", unit: "т", scale: 1e9, usd: 100.0 },
-    Res { id: "iron", name: "Железная руда", unit: "т", scale: 1e9, usd: 60.0 },
-    Res { id: "copper", name: "Медь", unit: "т", scale: 1e6, usd: 8500.0 },
-    Res { id: "gold", name: "Золото", unit: "т", scale: 1.0, usd: 6.5e7 },
-    Res { id: "uranium", name: "Уран", unit: "т", scale: 1e3, usd: 130000.0 },
-    Res { id: "lithium", name: "Литий", unit: "т", scale: 1e6, usd: 80000.0 },
-    Res { id: "bauxite", name: "Бокситы", unit: "т", scale: 1e9, usd: 40.0 },
-    Res { id: "nickel", name: "Никель", unit: "т", scale: 1e6, usd: 17000.0 },
-    Res { id: "ree", name: "Редкоземельные металлы", unit: "т", scale: 1e6, usd: 10000.0 },
+const fn r(id: &'static str, name: &'static str, unit: &'static str, scale: f64, usd: f64, map: bool) -> Res {
+    Res { id, name, unit, scale, usd, map }
+}
+pub const RES: [Res; NRES] = [
+    r("oil", "Нефть", "барр.", 1e9, 75.0, true),
+    r("gas", "Природный газ", "м³", 1e12, 0.28, true),
+    r("coal", "Уголь", "т", 1e9, 100.0, true),
+    r("iron", "Железная руда", "т", 1e9, 60.0, true),
+    r("copper", "Медь", "т", 1e6, 8500.0, true),
+    r("gold", "Золото", "т", 1.0, 6.5e7, true),
+    r("silver", "Серебро", "т", 1.0, 7.5e5, true),
+    r("platinum", "Платиноиды", "т", 1.0, 3.0e7, true),
+    r("uranium", "Уран", "т", 1e3, 130000.0, true),
+    r("lithium", "Литий", "т", 1e6, 80000.0, true),
+    r("bauxite", "Бокситы", "т", 1e9, 40.0, true),
+    r("nickel", "Никель", "т", 1e6, 17000.0, true),
+    r("cobalt", "Кобальт", "т", 1e3, 33000.0, true),
+    r("zinc", "Цинк", "т", 1e6, 2600.0, true),
+    r("lead", "Свинец", "т", 1e6, 2100.0, true),
+    r("tin", "Олово", "т", 1e3, 25000.0, true),
+    r("tungsten", "Вольфрам", "т", 1e3, 35000.0, true),
+    r("manganese", "Марганец", "т", 1e6, 1700.0, true),
+    r("chromium", "Хромовая руда", "т", 1e6, 300.0, true),
+    r("ree", "Редкоземельные металлы", "т", 1e6, 10000.0, true),
+    r("diamond", "Алмазы", "кар.", 1e6, 80.0, true),
+    r("phosphate", "Фосфориты", "т", 1e9, 100.0, true),
+    r("potash", "Калийные соли", "т", 1e6, 300.0, true),
+    // worked out from the land itself (terrain of every map cell, major rivers), see terrain_reserves
+    r("wood", "Древесина", "м³", 1.0, 50.0, true),
+    r("peat", "Торф", "т", 1.0, 30.0, true),
+    r("sand", "Песок", "т", 1.0, 10.0, false),
+    r("gravel", "Гравий", "т", 1.0, 12.0, false),
+    r("stone", "Строительный камень", "т", 1.0, 15.0, false),
+    r("clay", "Глина", "т", 1.0, 8.0, false),
 ];
-pub const NRES: usize = 11;
+pub const NRES: usize = 29;
+const FIRST_LAND: usize = 23;
+// per km² of each terrain class (plains, forest, jungle, hills, mountains, marsh, desert, urban, arctic):
+// timber growing stock (scaled to FAO FRA 2020: ~560 bn m³ in the world), peat (a peatland ~1.5 m deep,
+// a thin layer in the tundra), and workable sand, gravel, building stone and clay; a major river adds alluvial sand
+// and gravel along its cells
+const LAND_KM2: [[f64; 9]; 6] = [
+    [600.0, 10500.0, 19000.0, 3000.0, 1900.0, 3800.0, 0.0, 400.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 300_000.0, 0.0, 0.0, 8_000.0],
+    [400_000.0, 200_000.0, 200_000.0, 100_000.0, 100_000.0, 150_000.0, 3_000_000.0, 100_000.0, 200_000.0],
+    [250_000.0, 150_000.0, 150_000.0, 1_000_000.0, 600_000.0, 100_000.0, 300_000.0, 100_000.0, 500_000.0],
+    [1_500_000.0, 2_000_000.0, 1_000_000.0, 12_000_000.0, 25_000_000.0, 500_000.0, 3_000_000.0, 1_000_000.0, 5_000_000.0],
+    [2_000_000.0, 1_200_000.0, 1_500_000.0, 800_000.0, 300_000.0, 2_500_000.0, 300_000.0, 1_000_000.0, 200_000.0],
+];
+const RIVER_SAND: f64 = 3_000_000.0;
+const RIVER_GRAVEL: f64 = 2_500_000.0;
+
+// timber, peat, sand, gravel, stone and clay of every region, from the terrain of its cells
+fn terrain_reserves(w: &crate::world::World, out: &mut [[f64; NRES]]) {
+    // a cell's area shrinks toward the poles (the map is equirectangular)
+    let cell_h = 20004.0 / GH as f64;
+    for j in 0..GH {
+        let lat = (90.0 - (j as f64 + 0.5) * 180.0 / GH as f64).to_radians();
+        let km2 = 40075.0 * lat.cos() / GW as f64 * cell_h;
+        for i in 0..GW {
+            let ci = j * GW + i;
+            let rg = w.reg[ci];
+            if rg == 0 {
+                continue;
+            }
+            let t = (w.ter(ci) as usize).min(8);
+            let o = &mut out[rg as usize - 1];
+            for k in 0..6 {
+                o[FIRST_LAND + k] += LAND_KM2[k][t] * km2;
+            }
+            if w.riv.get(ci).copied().unwrap_or(0) != 0 {
+                o[FIRST_LAND + 2] += RIVER_SAND * km2;
+                o[FIRST_LAND + 3] += RIVER_GRAVEL * km2;
+            }
+        }
+    }
+}
 // proven reserves by country (BP/EI Statistical Review: oil, gas, coal; USGS Mineral Commodity Summaries 2024:
 // metals; OECD-NEA/IAEA Red Book 2022: uranium) with the share of each region that holds the fields, basins
 // and mines; a country without shares has them spread over its land by area
@@ -78,7 +143,8 @@ pub fn build_reserves(w: &crate::world::World) -> Vec<[f64; NRES]> {
             _ => &nd.iso,
         }
     };
-    for (k, rs) in RES.iter().enumerate() {
+    terrain_reserves(w, &mut out);
+    for (k, rs) in RES.iter().enumerate().take(FIRST_LAND) {
         let Some(cs) = data.get(rs.id).and_then(|v| v.as_object()) else { continue };
         for (iso, e) in cs {
             let total = e.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0) * rs.scale;
@@ -181,9 +247,12 @@ impl App {
     // the region panel in the resources mode: its proven reserves, richest first
     pub fn reserves_json(&self, r: usize) -> serde_json::Value {
         let Some(x) = self.reserves().get(r) else { return serde_json::Value::Null };
-        let mut v: Vec<usize> = (0..NRES).filter(|&k| x[k] > 0.0).collect();
+        // the valuable ones first (most valuable on top), then the building materials in a fixed order
+        let mut v: Vec<usize> = (0..NRES).filter(|&k| RES[k].map && x[k] >= 1.0).collect();
         v.sort_by(|&a, &b| (x[b] * RES[b].usd).partial_cmp(&(x[a] * RES[a].usd)).unwrap_or(std::cmp::Ordering::Equal));
-        serde_json::Value::Array(v.iter().map(|&k| serde_json::json!([RES[k].name, fmt_amount(x[k], RES[k].unit)])).collect())
+        v.extend((0..NRES).filter(|&k| !RES[k].map && x[k] >= 1.0));
+        // third item: 1 for building materials (the panel puts them under their own heading)
+        serde_json::Value::Array(v.iter().map(|&k| serde_json::json!([RES[k].name, fmt_amount(x[k], RES[k].unit), if RES[k].map { 0 } else { 1 }])).collect())
     }
     // terrain class of every map cell as a texture for the terrain mode (halved where the GPU cannot take
     // 4096 wide; picking cells, never averaging: classes do not mix)
@@ -284,7 +353,7 @@ impl App {
             }
             RESOURCES => {
                 let rv = self.reserves();
-                let v: Vec<f64> = rv.iter().map(|x| (0..NRES).map(|k| x[k] * RES[k].usd).sum()).collect();
+                let v: Vec<f64> = rv.iter().map(|x| (0..NRES).filter(|&k| RES[k].map).map(|k| x[k] * RES[k].usd).sum()).collect();
                 let rk = ranks(&v);
                 Some(rk.iter().map(|t| match t {
                     Some(t) => ramp(*t, RES_LO, RES_MID, RES_HI),

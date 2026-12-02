@@ -1163,6 +1163,14 @@ fn main() {
                     }
                 }
             }
+            // restot: world totals of every resource
+            "restot" => {
+                let rv = app.reserves();
+                for (k, r) in geopolit::mapmode::RES.iter().enumerate() {
+                    let t: f64 = rv.iter().map(|x| x[k]).sum();
+                    eprintln!("{}: {}", r.name, geopolit::mapmode::fmt_amount(t, r.unit));
+                }
+            }
             // mm <path>: the minimap (400 x 200) as a PNG
             "mm" => {
                 let px = app.minimap(400, 200);
