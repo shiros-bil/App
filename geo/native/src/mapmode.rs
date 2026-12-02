@@ -1,6 +1,7 @@
-// Map modes: political (nations), terrain, economy (GDP per head of each region), population density of each
+// Map modes: political (nations), terrain, economy (GDP of each region), population density of each
 // region, the United Nations (member states) and disputed land (unrecognised states and contested provinces, and
-// apart from them armed groups and rebels). The main map and the minimap are coloured the same way.
+// apart from them armed groups and rebels) and natural resources (proven reserves of each region, see
+// data/resources.json). The main map and the minimap are coloured the same way.
 use crate::app::App;
 use crate::colors::nat_color;
 use crate::world::{GH, GW};
@@ -11,7 +12,107 @@ pub const GDP: u8 = 2;
 pub const POP: u8 = 3;
 pub const UN: u8 = 4;
 pub const DISPUTED: u8 = 5;
-pub const N: u8 = 6;
+pub const RESOURCES: u8 = 6;
+pub const N: u8 = 7;
+
+// natural resources: id in data/resources.json, name, unit, how many base units the file's figures are in, and
+// an indicative price per base unit (USD) to weigh them against each other on the map
+pub struct Res {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub unit: &'static str,
+    pub scale: f64,
+    pub usd: f64,
+}
+pub const RES: [Res; 11] = [
+    Res { id: "oil", name: "Нефть", unit: "барр.", scale: 1e9, usd: 75.0 },
+    Res { id: "gas", name: "Природный газ", unit: "м³", scale: 1e12, usd: 0.28 },
+    Res { id: "coal", name: "Уголь", unit: "т", scale: 1e9, usd: 100.0 },
+    Res { id: "iron", name: "Железная руда", unit: "т", scale: 1e9, usd: 60.0 },
+    Res { id: "copper", name: "Медь", unit: "т", scale: 1e6, usd: 8500.0 },
+    Res { id: "gold", name: "Золото", unit: "т", scale: 1.0, usd: 6.5e7 },
+    Res { id: "uranium", name: "Уран", unit: "т", scale: 1e3, usd: 130000.0 },
+    Res { id: "lithium", name: "Литий", unit: "т", scale: 1e6, usd: 80000.0 },
+    Res { id: "bauxite", name: "Бокситы", unit: "т", scale: 1e9, usd: 40.0 },
+    Res { id: "nickel", name: "Никель", unit: "т", scale: 1e6, usd: 17000.0 },
+    Res { id: "ree", name: "Редкоземельные металлы", unit: "т", scale: 1e6, usd: 10000.0 },
+];
+pub const NRES: usize = 11;
+// proven reserves by country (BP/EI Statistical Review: oil, gas, coal; USGS Mineral Commodity Summaries 2024:
+// metals; OECD-NEA/IAEA Red Book 2022: uranium) with the share of each region that holds the fields, basins
+// and mines; a country without shares has them spread over its land by area
+const RES_JSON: &str = include_str!("../data/resources.json");
+const RES_LO: [f32; 3] = [234.0, 222.0, 242.0];
+const RES_MID: [f32; 3] = [176.0, 104.0, 206.0];
+const RES_HI: [f32; 3] = [86.0, 18.0, 118.0];
+const RES_NONE: [u8; 3] = [70, 74, 84];
+
+// "1,2 млрд барр.", "350 тыс. т", "12 т"
+pub fn fmt_amount(v: f64, unit: &str) -> String {
+    let (x, w) = if v >= 1e12 {
+        (v / 1e12, " трлн")
+    } else if v >= 1e9 {
+        (v / 1e9, " млрд")
+    } else if v >= 1e6 {
+        (v / 1e6, " млн")
+    } else if v >= 1e3 {
+        (v / 1e3, " тыс.")
+    } else {
+        (v, "")
+    };
+    let t = if x >= 100.0 { format!("{:.0}", x) } else if x >= 10.0 { format!("{:.1}", x) } else { format!("{:.2}", x) };
+    let t = if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t };
+    format!("{}{} {}", t.replace('.', ","), w, unit)
+}
+
+// the reserves of every region (base units: barrels, m³, tonnes)
+pub fn build_reserves(w: &crate::world::World) -> Vec<[f64; NRES]> {
+    let n = w.nreg();
+    let mut out = vec![[0f64; NRES]; n];
+    let data: serde_json::Value = serde_json::from_str(RES_JSON).unwrap_or_default();
+    // the regions of a country: its own and those of the rebels inside it
+    let country_of = |r: usize| -> &str {
+        let nd = &w.nations[w.regions[r].nat as usize];
+        match nd.par {
+            Some(p) if (p as usize) < w.nations.len() => &w.nations[p as usize].iso,
+            _ => &nd.iso,
+        }
+    };
+    for (k, rs) in RES.iter().enumerate() {
+        let Some(cs) = data.get(rs.id).and_then(|v| v.as_object()) else { continue };
+        for (iso, e) in cs {
+            let total = e.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0) * rs.scale;
+            let regs: Vec<usize> = (0..n).filter(|&r| country_of(r) == iso).collect();
+            if regs.is_empty() || total <= 0.0 {
+                continue;
+            }
+            let wts = e.get(1).and_then(|v| v.as_object());
+            let mut share: Vec<(usize, f64)> = Vec::new();
+            if let Some(wts) = wts.filter(|m| !m.is_empty()) {
+                for (name, wv) in wts {
+                    let wv = wv.as_f64().unwrap_or(0.0);
+                    let hit: Vec<usize> = regs.iter().copied().filter(|&r| &w.regions[r].name == name).collect();
+                    // a name that occurs twice in a country: shared by area
+                    let a: f64 = hit.iter().map(|&r| w.rkm[r] as f64).sum::<f64>().max(1e-9);
+                    for &r in &hit {
+                        share.push((r, wv * w.rkm[r] as f64 / a));
+                    }
+                }
+            }
+            if share.is_empty() {
+                share = regs.iter().map(|&r| (r, w.rkm[r] as f64)).collect();
+            }
+            let sum: f64 = share.iter().map(|x| x.1).sum();
+            if sum <= 0.0 {
+                continue;
+            }
+            for (r, s) in share {
+                out[r][k] += total * s / sum;
+            }
+        }
+    }
+    out
+}
 
 // disputed land: unrecognised or partly recognised states and contested pieces (by iso or, without one, by name),
 // and provinces claimed by two states (by name)
@@ -74,6 +175,16 @@ fn ranks(v: &[f64]) -> Vec<Option<f32>> {
 }
 
 impl App {
+    pub fn reserves(&self) -> &Vec<[f64; NRES]> {
+        self.res.get_or_init(|| build_reserves(&self.w))
+    }
+    // the region panel in the resources mode: its proven reserves, richest first
+    pub fn reserves_json(&self, r: usize) -> serde_json::Value {
+        let Some(x) = self.reserves().get(r) else { return serde_json::Value::Null };
+        let mut v: Vec<usize> = (0..NRES).filter(|&k| x[k] > 0.0).collect();
+        v.sort_by(|&a, &b| (x[b] * RES[b].usd).partial_cmp(&(x[a] * RES[a].usd)).unwrap_or(std::cmp::Ordering::Equal));
+        serde_json::Value::Array(v.iter().map(|&k| serde_json::json!([RES[k].name, fmt_amount(x[k], RES[k].unit)])).collect())
+    }
     // terrain class of every map cell as a texture for the terrain mode (halved where the GPU cannot take
     // 4096 wide; picking cells, never averaging: classes do not mix)
     pub fn ensure_mode_ter(&mut self) {
@@ -140,8 +251,7 @@ impl App {
         let m = self.mode_now();
         match m {
             GDP | POP => {
-                // GDP per head and people per km²: a region's own wealth and crowding, not its size (a big
-                // province no longer looks rich or crowded only because it is big)
+                // the GDP of each region; for population, people per km² (a big empty province is not crowded)
                 let (gdp, pop): (Vec<f64>, Vec<f64>) = if self.started {
                     (self.s.g.gdp.clone(), self.s.g.pop.clone())
                 } else {
@@ -150,7 +260,7 @@ impl App {
                 let v: Vec<f64> = (0..n)
                     .map(|r| {
                         if m == GDP {
-                            if pop[r] > 0.0 { gdp[r] / pop[r] } else { 0.0 }
+                            gdp[r]
                         } else {
                             let km = self.w.rkm.get(r).copied().unwrap_or(0.0) as f64;
                             if km > 0.0 { pop[r] / km } else { 0.0 }
@@ -171,6 +281,15 @@ impl App {
             UN => {
                 let un: Vec<bool> = self.w.nations.iter().map(|nd| !nd.iso.is_empty() && UN_MEMBERS.split_whitespace().any(|c| c == nd.iso)).collect();
                 Some((0..n).map(|r| if un.get(self.region_owner(r) as usize).copied().unwrap_or(false) { UN_IN } else { UN_OUT }).collect())
+            }
+            RESOURCES => {
+                let rv = self.reserves();
+                let v: Vec<f64> = rv.iter().map(|x| (0..NRES).map(|k| x[k] * RES[k].usd).sum()).collect();
+                let rk = ranks(&v);
+                Some(rk.iter().map(|t| match t {
+                    Some(t) => ramp(*t, RES_LO, RES_MID, RES_HI),
+                    None => RES_NONE,
+                }).collect())
             }
             DISPUTED => {
                 let nn = &self.w.nations;

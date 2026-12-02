@@ -386,8 +386,8 @@ class MainActivity : Activity() {
     // ---------------- minimap ----------------
     // bottom right: the world in miniature with a frame around what is on screen (a tap or drag moves the camera
     // there), the map modes under it: three main ones and "•••", which opens a second row with the rest.
-    // Mode ids are the core's (mapmode.rs): 0 political, 1 terrain, 2 GDP per head, 3 population density, 4 UN,
-    // 5 disputed land. Above the minimap: what the colours of the current mode mean
+    // Mode ids are the core's (mapmode.rs): 0 political, 1 terrain, 2 GDP, 3 population density, 4 UN,
+    // 5 disputed land, 6 natural resources (a tap on a region lists its proven reserves). Above the minimap: what the colours of the current mode mean
     private lateinit var mmBox: LinearLayout
     private lateinit var mm: MiniMap
     private lateinit var mmMore: LinearLayout
@@ -396,8 +396,8 @@ class MainActivity : Activity() {
     private var mmT = 0L
     private class MapMode(val id: Int, val icon: String, val name: String)
     private lateinit var mmLegend: LinearLayout
-    private val mmMain = listOf(MapMode(0, "crown", "Политическая"), MapMode(1, "map", "Местность"), MapMode(2, "coins", "Экономика (ВВП на душу)"))
-    private val mmExtra = listOf(MapMode(3, "users", "Плотность населения"), MapMode(4, "un", "ООН"), MapMode(5, "rifle_hand", "Спорные территории"))
+    private val mmMain = listOf(MapMode(0, "crown", "Политическая"), MapMode(1, "map", "Местность"), MapMode(2, "coins", "Экономика (ВВП региона)"))
+    private val mmExtra = listOf(MapMode(3, "users", "Плотность населения"), MapMode(4, "un", "ООН"), MapMode(5, "rifle_hand", "Спорные территории"), MapMode(6, "droplet", "Ресурсы (изведанные запасы)"))
     private val mmBtns = HashMap<Int, View>()
 
     private fun buildMiniMap() {
@@ -441,6 +441,7 @@ class MainActivity : Activity() {
         paintMmModes()
         mmT = 0L // the minimap is redrawn in the new mode right away
         showMmLegend(m)
+        refreshUi() // an open region panel gains or loses its reserves list
     }
     // what the colours mean (same colours as mapmode.rs); nothing for the political and terrain maps
     private fun showMmLegend(m: MapMode) {
@@ -460,9 +461,15 @@ class MainActivity : Activity() {
         }
         val title = u.text(m.name, 12.5f, C.TXT, true)
         when (m.id) {
-            2 -> { mmLegend.addView(title); mmLegend.addView(ramp(Color.rgb(252, 244, 186), Color.rgb(230, 120, 60), Color.rgb(112, 18, 30), "беднее", "богаче")) }
+            2 -> { mmLegend.addView(title); mmLegend.addView(ramp(Color.rgb(252, 244, 186), Color.rgb(230, 120, 60), Color.rgb(112, 18, 30), "меньше ВВП", "больше ВВП")) }
             3 -> { mmLegend.addView(title); mmLegend.addView(ramp(Color.rgb(222, 244, 206), Color.rgb(104, 186, 100), Color.rgb(10, 72, 34), "редко", "густо")) }
             4 -> { mmLegend.addView(title); mmLegend.addView(swatch(Color.rgb(74, 140, 222), "Член ООН")); mmLegend.addView(swatch(Color.rgb(150, 154, 162), "Не член ООН")) }
+            6 -> {
+                mmLegend.addView(title)
+                mmLegend.addView(ramp(Color.rgb(234, 222, 242), Color.rgb(176, 104, 206), Color.rgb(86, 18, 118), "беднее", "богаче"))
+                mmLegend.addView(swatch(Color.rgb(70, 74, 84), "Изведанных запасов нет"))
+                mmLegend.addView(u.text("Нажмите на регион — список его запасов", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
+            }
             5 -> {
                 mmLegend.addView(title)
                 mmLegend.addView(swatch(Color.rgb(226, 64, 52), "Спорные территории (ДНР, ЛНР, Крым, Кашмир…)"))
@@ -615,6 +622,21 @@ class MainActivity : Activity() {
             panelBox.addView(u.chip(u.flag(hi.optString("flag")), u.text("Исторически:", 13f, C.MUT), u.text(hi.optString("name"), 13f, C.TXT, true)))
         }
         panelBox.addView(u.space(1, 8))
+        // resources map mode: the proven reserves of the tapped region first
+        p.optJSONArray("res")?.let { res ->
+            panelBox.addView(u.row(u.icon("droplet", C.GOLD, 16), u.text("Изведанные запасы · " + p.optString("resreg"), 13.5f, C.TXT, true), gap = 6).apply { setPadding(0, 0, 0, u.dp(4)) })
+            if (res.length() == 0) panelBox.addView(u.text("Изведанных запасов нет", 13f, C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
+            for (i in 0 until res.length()) {
+                val r = res.getJSONArray(i)
+                panelBox.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(8), u.dp(5), u.dp(8), u.dp(5))
+                    if (i % 2 == 0) background = u.bg(Color.argb(18, 255, 255, 255), 6f, Color.TRANSPARENT)
+                    addView(u.text(r.getString(0), 13f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(u.text(r.getString(1), 13f, C.GOLD, true))
+                })
+            }
+            panelBox.addView(u.space(1, 10))
+        }
         val rows = p.optJSONArray("rows") ?: JSONArray()
         for (i in 0 until rows.length()) {
             val r = rows.getJSONArray(i)

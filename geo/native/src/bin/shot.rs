@@ -1154,6 +1154,15 @@ fn main() {
                 let b = p.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
                 eprintln!("{}", app.cmd(p[1], a, b, ""));
             }
+            // res <region name...>: proven reserves of the regions with that name
+            "res" => {
+                let name = p[1..].join(" ");
+                for r in 0..app.w.nreg() {
+                    if app.w.regions[r].name == name {
+                        eprintln!("{} [{}]: {}", name, app.w.nations[app.w.regions[r].nat as usize].n, app.reserves_json(r));
+                    }
+                }
+            }
             // mm <path>: the minimap (400 x 200) as a PNG
             "mm" => {
                 let px = app.minimap(400, 200);

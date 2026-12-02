@@ -100,6 +100,8 @@ pub struct App {
     pub mc_off: bool,
     // map mode (mapmode.rs): political, terrain, GDP, population, UN
     pub map_mode: u8,
+    // proven reserves of every region (mapmode.rs), worked out on first use
+    pub res: std::sync::OnceLock<Vec<[f64; crate::mapmode::NRES]>>,
     // post-process: FXAA, colour-blind mode (0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia)
     pub post_fx: bool,
     pub post_cb: u8,
@@ -131,6 +133,7 @@ impl App {
             det: crate::detail::Detail::empty(),
             det_busy: false,
             map_mode: 0,
+            res: std::sync::OnceLock::new(),
             city_boxes: Vec::new(),
             globe_on: false,
             g_rot: 0.0,
@@ -724,6 +727,19 @@ impl App {
         ]
     }
     pub fn panel_json(&self) -> Value {
+        let mut v = self.panel_json_base();
+        // resources mode: the region's proven reserves under its usual rows
+        if self.mode_now() == crate::mapmode::RESOURCES && self.sel >= 0 && self.sel_w.is_none() && self.sel_sea < 0 {
+            if let Some(o) = v.as_object_mut() {
+                if o.get("type").and_then(|t| t.as_str()) == Some("region") {
+                    o.insert("res".into(), self.reserves_json(self.sel as usize));
+                    o.insert("resreg".into(), json!(self.w.regions[self.sel as usize].name));
+                }
+            }
+        }
+        v
+    }
+    fn panel_json_base(&self) -> Value {
         if let Some((lake, i)) = self.sel_w {
             let (n, t, img) = if lake {
                 let l = &self.w.lakes[i];
