@@ -223,6 +223,8 @@ pub struct Game {
 
 // a nation capitulates once it holds less than this share of its land
 pub const CAPIT_SHARE: f64 = 0.08;
+// upkeep of one division a month (millions of dollars), paid from income by every nation
+pub const DIV_UPKEEP: f64 = 7.0;
 
 pub struct Pocket {
     pub me: u16,
@@ -614,10 +616,18 @@ impl Sim {
     pub fn nations(&self) -> Vec<u16> {
         (0..self.ter.len()).filter(|&o| !self.ter[o].is_empty()).map(|o| o as u16).collect()
     }
-    // own earnings per day (economy minus army upkeep), before payments to / from other nations
+    // own earnings per day (economy minus the upkeep of the reserve and of every division), before payments to /
+    // from other nations
     pub fn base_daily(&self, o: u16) -> f64 {
         let n = &self.g.nat[o as usize];
-        self.income(o) * 0.0009 * (n.stab / 100.0 + 0.3) - n.army * 0.000015
+        self.income(o) * 0.0009 * (n.stab / 100.0 + 0.3) - n.army * 0.000015 - self.div_upkeep(o) / 30.0
+    }
+    pub fn div_count(&self, o: u16) -> usize {
+        self.g.divs.iter().filter(|d| d.o == o).count()
+    }
+    // what a nation's divisions cost a month
+    pub fn div_upkeep(&self, o: u16) -> f64 {
+        self.div_count(o) as f64 * DIV_UPKEEP
     }
     // economy part only (what tribute and reparation limits are based on)
     pub fn gross_daily(&self, o: u16) -> f64 {

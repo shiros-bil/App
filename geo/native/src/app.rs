@@ -913,7 +913,11 @@ impl App {
         let n = &s.g.nat[p as usize];
         let gross = s.gross_daily(p) * 30.0;
         let upkeep = n.army * 0.000015 * 30.0;
+        let nd = s.div_count(p);
         let mut rows = vec![json!(["Экономика", format!("+${}", fmt(gross)), 1]), json!(["Содержание армии", format!("−${}", fmt(upkeep)), -1])];
+        if nd > 0 {
+            rows.push(json!([format!("Дивизии: {} × ${}", nd, fmt(crate::sim::DIV_UPKEEP)), format!("−${}", fmt(s.div_upkeep(p))), -1]));
+        }
         for (l, v) in s.transfers(p) {
             rows.push(json!([l, if v >= 0.0 { format!("+${}", fmt(v)) } else { format!("−${}", fmt(-v)) }, if v >= 0.0 { 1 } else { -1 }]));
         }

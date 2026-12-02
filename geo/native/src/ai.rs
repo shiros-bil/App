@@ -30,6 +30,9 @@ const ENC_POWER: f32 = 0.6;
 const ENC_ORG_DEAD: f32 = 0.05;
 // a breakout needs at least this much organisation
 pub const BREAKOUT_ORG: f32 = 0.3;
+// a defence behind a major river: the defender takes this share of the losses, the attacker crossing it more
+const RIVER_DEF: f32 = 0.6;
+const RIVER_ATK: f32 = 1.25;
 // a nation never declares war unless its military is this many times the target's
 const WAR_RATIO: f64 = 1.6;
 const WAR_RATIO_PLAYER: f64 = 2.0;
@@ -323,6 +326,28 @@ impl Sim {
         let k = self.cell_at(q[0], q[1]);
         self.w.reg[k] != 0 && self.ctrl_of(k) != d.o
     }
+    // a major river runs between two divisions (on the straight line from one to the other)
+    fn river_between(&self, i: usize, j: usize) -> bool {
+        let (a, b) = (&self.g.divs[i], &self.g.divs[j]);
+        let mut dx = b.x - a.x;
+        if dx > MW / 2.0 {
+            dx -= MW;
+        } else if dx < -MW / 2.0 {
+            dx += MW;
+        }
+        let dy = b.y - a.y;
+        let (sx, sy) = (GW as f32 / MW, GH as f32 / crate::topo::MH);
+        let steps = ((dx * sx).hypot(dy * sy) * 2.0).ceil() as i32 + 1;
+        for q in 0..=steps {
+            let t = q as f32 / steps as f32;
+            let x = (((a.x + dx * t) * sx).floor() as i32).rem_euclid(GW as i32) as usize;
+            let y = (((a.y + dy * t) * sy).floor() as i32).clamp(0, GH as i32 - 1) as usize;
+            if self.w.riv[y * GW + x] != 0 {
+                return true;
+            }
+        }
+        false
+    }
     pub fn combat_tick(&mut self) {
         let n = self.g.divs.len();
         let cs = 2.0f32;
@@ -400,10 +425,18 @@ impl Sim {
         let mut eng = vec![0u8; n];
         for &(i, j) in &pairs {
             let (ai, aj) = (pw[i] / cnt[i] as f32, pw[j] / cnt[j] as f32);
-            dm[j] += ai * K_STR * def[j];
-            dm[i] += aj * K_STR * def[i];
-            om[j] += (ai / pw[j].max(1.0)).min(3.0) * K_ORG * def[j];
-            om[i] += (aj / pw[i].max(1.0)).min(3.0) * K_ORG * def[i];
+            // an attack across a major river: the side holding behind it takes much less, the one wading over
+            // takes more
+            let (mut fi, mut fj) = (1f32, 1f32);
+            if atk[i] != atk[j] && self.river_between(i, j) {
+                let (a, b) = if atk[i] { (&mut fi, &mut fj) } else { (&mut fj, &mut fi) };
+                *a = RIVER_ATK;
+                *b = RIVER_DEF;
+            }
+            dm[j] += ai * K_STR * def[j] * fj;
+            dm[i] += aj * K_STR * def[i] * fi;
+            om[j] += (ai / pw[j].max(1.0)).min(3.0) * K_ORG * def[j] * fj;
+            om[i] += (aj / pw[i].max(1.0)).min(3.0) * K_ORG * def[i] * fi;
             // a broken division no longer holds anyone back
             if self.g.divs[j].org >= ORG_BROKEN {
                 eng[i] = eng[i].saturating_add(1);
@@ -918,6 +951,10 @@ impl Sim {
         for d in &self.g.divs {
             set.insert(d.o);
         }
+        // every nation keeps a standing army in peacetime too
+        for o in self.nations() {
+            set.insert(o);
+        }
         set.remove(&p);
         let mut v: Vec<u16> = set.into_iter().collect();
         v.sort();
@@ -1308,22 +1345,62 @@ impl Sim {
             }
         }
     }
-    // peace: the army goes home a few divisions at a time (back into the reserve)
+    // the standing army a nation keeps in peacetime: about 0.05% of its people under arms (a big country a few
+    // dozen divisions, a small one one or two), no more than a sixth of its earnings can pay for
+    pub fn standing_army(&self, o: u16) -> usize {
+        let by_pop = (self.pop_of(o) * 0.0005 / 10000.0) as usize;
+        let by_money = (self.gross_daily(o) * 30.0 / 6.0 / crate::sim::DIV_UPKEEP) as usize;
+        by_pop.min(by_money).clamp(1, 60)
+    }
+    // peace: fronts are disbanded; the divisions raised for the war beyond the standing army are sent home a few
+    // at a time (the newest first: those formed for the war), back into the reserve; a nation below its standing
+    // army raises one division at a time in peacetime (as the player can)
     fn ai_demob(&mut self, o: u16) {
         let fr: Vec<usize> = (0..self.g.fronts.len()).filter(|&fi| self.g.fronts[fi].o == o).collect();
         for fi in fr.into_iter().rev() {
             self.drop_front_quiet(fi);
         }
-        let idx: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == o).take(3).collect();
-        if idx.is_empty() {
+        let want = self.standing_army(o);
+        let mut mine: Vec<usize> = (0..self.g.divs.len()).filter(|&i| self.g.divs[i].o == o).collect();
+        if mine.len() > want {
+            // the newest (highest id) go first; those still marching home stay until they are back
+            mine.sort_by_key(|&i| std::cmp::Reverse(self.g.divs[i].id));
+            let idx: Vec<usize> = mine.iter().copied().filter(|&i| self.g.divs[i].ret.is_none()).take((mine.len() - want).min(3)).collect();
+            if idx.is_empty() {
+                return;
+            }
+            let back: f64 = idx.iter().map(|&i| self.g.divs[i].str_ as f64).sum();
+            self.g.nat[o as usize].army += back;
+            let n = idx.len() as u32;
+            self.remove_divs(idx);
+            if let Some(l) = self.ai.lost_n.get_mut(&o) {
+                *l = l.saturating_sub(n);
+            }
             return;
         }
-        let back: f64 = idx.iter().map(|&i| self.g.divs[i].str_ as f64).sum();
-        self.g.nat[o as usize].army += back;
-        let n = idx.len() as u32;
-        self.remove_divs(idx);
-        if let Some(l) = self.ai.lost_n.get_mut(&o) {
-            *l = l.saturating_sub(n);
+        if mine.len() < want {
+            let c = self.div_cost_of(o);
+            let n = &self.g.nat[o as usize];
+            // only from money in hand (no war credit) and with men in the reserve
+            if n.money < c * 3.0 || n.army < 20000.0 {
+                return;
+            }
+            // formed in one of its provinces (near the borders and the capital as much as anywhere)
+            let t = self.terr(o).clone();
+            if t.is_empty() {
+                return;
+            }
+            // a province whose middle is really its land (not a lake, not a piece someone else holds); a nation
+            // with no such land (a city state on a few cells) keeps no standing division
+            for _ in 0..6 {
+                let r = t[(self.rand() * t.len() as f64) as usize % t.len()];
+                let lp = self.w.lp(r as usize);
+                let k = self.cell_at(lp[0], lp[1]);
+                if self.w.reg[k] != 0 && self.ctrl_of(k) == o && !self.is_buf(k) {
+                    self.new_div_for(o, r, None, None, false);
+                    break;
+                }
+            }
         }
     }
     // power of the enemy's divisions within r map units of a point
