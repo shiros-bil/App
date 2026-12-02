@@ -2,7 +2,7 @@
 // (divisions, several fronts per war, offensive plans aimed at a weak spot or as pincers to encircle enemy
 // divisions, stopping failed attacks), battles between divisions, encirclements, and peace treaties whose new
 // borders follow provinces and the line of the front instead of straight cuts.
-use crate::front::{pl_at, pl_len};
+use crate::front::{pl_at, pl_len, OP_BLED, OP_BROKEN, OP_CANCEL, OP_LONG, OP_NOSTART, OP_NO_ATK, OP_PINCER_RB, OP_STALLED, OP_STALL_H};
 use crate::sim::{Rep, Sim, Zone, CAPIT_SHARE};
 use crate::topo::MW;
 use crate::world::{GH, GW};
@@ -75,6 +75,10 @@ pub struct AiState {
     pub kessels: Vec<Kessel>,
     // each nation's reserve (divisions kept off the fronts)
     pub res: HashMap<u16, Vec<u32>>,
+    // how offensives ended (all sides, for tests): see the OP_* codes in front.rs
+    pub os: [u32; 10],
+    // game hours spent by offensives that reached their goal (with os[OP_DONE]: the average length)
+    pub op_hours: i64,
 }
 
 // the largest piece of unoccupied land a treaty still hands over (closed in by the winner): leftovers only
@@ -1039,6 +1043,10 @@ impl Sim {
         }
     }
     fn drop_front_quiet(&mut self, fi: usize) {
+        if self.g.fronts[fi].exec {
+            self.ai.os[OP_CANCEL] += 1;
+        }
+        self.op_reset(fi);
         let f = self.g.fronts.remove(fi);
         self.cover.remove(&f.id);
         self.fseg.remove(&f.id);
@@ -1580,6 +1588,13 @@ impl Sim {
             if mn < 2 {
                 continue;
             }
+            // a worn-out sector rests before it attacks (an attack with troops at a third of their
+            // organisation breaks on the first line)
+            let fd = self.plan_divs(&self.g.fronts[fi]);
+            let forg = fd.iter().map(|&d| self.g.divs[d].org).sum::<f32>() / fd.len().max(1) as f32;
+            if forg < 0.55 {
+                continue;
+            }
             let l = self.g.fronts[fi].line.clone();
             let mut es = 0.0;
             let mut eorg = 0.0;
@@ -1672,33 +1687,89 @@ impl Sim {
         }
     }
     fn start_op(&mut self, fi: usize, plan: Vec<[f32; 2]>) -> bool {
+        self.op_reset(fi);
         self.g.fronts[fi].plan = Some(plan);
-        self.g.fronts[fi].exec = false;
-        self.g.fronts[fi].atk.clear();
-        self.g.fronts[fi].fol.clear();
         if !self.exec_front(fi) {
             self.g.fronts[fi].plan = None;
             let id = self.g.fronts[fi].id;
             self.ai.cool.insert(id, self.g.hour + 24);
+            self.ai.os[OP_NOSTART] += 1;
             return false;
         }
+        self.commit_reserve(fi);
         let id = self.g.fronts[fi].id;
         let s: f32 = self.atk_divs(&self.g.fronts[fi]).iter().map(|&d| self.g.divs[d].str_).sum();
         self.ai.ops.insert(id, (self.g.hour, s));
         self.ai.st[0] += 1;
         true
     }
+    // the reserve backs the blow: up to two rested reserve divisions standing near where the arrow starts join
+    // the strike group (the reserve is what turns a local push into a breakthrough)
+    fn commit_reserve(&mut self, fi: usize) {
+        let o = self.g.fronts[fi].o;
+        let p0 = match self.g.fronts[fi].plan.as_ref().and_then(|p| p.first().copied()) {
+            Some(p) => p,
+            None => return,
+        };
+        let res: Vec<u32> = self.ai.res.get(&o).cloned().unwrap_or_default();
+        let mut cand: Vec<(f32, u32)> = res
+            .iter()
+            .filter_map(|&id| self.div_index(id))
+            .filter(|&i| {
+                let d = &self.g.divs[i];
+                d.path.is_empty() && d.org > 0.7 && !d.enc && !self.ai.rest.contains(&d.id)
+            })
+            .map(|i| (wrap_d(self.g.divs[i].x, self.g.divs[i].y, p0[0], p0[1]), self.g.divs[i].id))
+            .filter(|c| c.0 < 15.0)
+            .collect();
+        if cand.is_empty() {
+            return;
+        }
+        cand.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        // a nation on the defence keeps most of its reserve for counter-attacks
+        let n = if self.wars_of(o).iter().any(|&t| !self.aggressor(o, t)) { 1 } else { 2 };
+        let add: Vec<u32> = cand.iter().take(n).map(|c| c.1).collect();
+        if let Some(r) = self.ai.res.get_mut(&o) {
+            r.retain(|id| !add.contains(id));
+        }
+        for &id in &add {
+            if let Some(i) = self.div_index(id) {
+                let d = &mut self.g.divs[i];
+                d.cv = None;
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+            }
+        }
+        let f = &mut self.g.fronts[fi];
+        f.divs.extend_from_slice(&add);
+        f.atk.extend_from_slice(&add);
+        if let Some(a) = self.parea.get_mut(&f.id) {
+            a.nd = 0;
+            a.tot_n = 0;
+        }
+    }
     fn thrust(&mut self, o: u16, t: u16, fi: usize) -> bool {
         let len = flen(&self.g.fronts[fi].line);
-        // the weakest of a few points along the sector
+        // where to strike: of a few points along the sector, the one where our divisions outweigh the enemy's
+        // the most (a weak spot in his line that we actually stand in front of, not a gap far from our troops)
+        let mine: Vec<(f32, f32, f32)> = self
+            .plan_divs(&self.g.fronts[fi])
+            .iter()
+            .map(|&d| {
+                let dv = &self.g.divs[d];
+                (dv.x, dv.y, dv.str_ * (0.35 + 0.65 * dv.org))
+            })
+            .collect();
         let mut best: Option<([f32; 2], f32)> = None;
         for i in 0..5 {
             let u = 0.15 + 0.7 * i as f32 / 4.0;
             if let Some(q) = self.front_mid(fi, u) {
-                let (s, _) = self.enemy_near(o, q, 5.0);
-                let s = s + self.rand() as f32 * 500.0;
-                if best.map(|b| s < b.1).unwrap_or(true) {
-                    best = Some((q, s));
+                let (es, _) = self.enemy_near(o, q, 5.0);
+                let ms: f32 = mine.iter().filter(|m| wrap_d(m.0, m.1, q[0], q[1]) < 7.0).map(|m| m.2).sum();
+                let r = (ms + 2000.0) / (es + 2000.0) * (0.85 + 0.3 * self.rand() as f32);
+                if best.map(|b| r > b.1).unwrap_or(true) {
+                    best = Some((q, r));
                 }
             }
         }
@@ -1709,6 +1780,29 @@ impl Sim {
         let d = match self.into_dir(o, t, q) {
             Some(d) => d,
             None => return false,
+        };
+        // the blow leans toward the enemy's heartland (its biggest region): attacks go somewhere that matters,
+        // not just straight away from the border wherever it bends
+        let d = match self.terr(t).iter().copied().max_by_key(|&r| self.w.rc[r as usize]) {
+            Some(r) => {
+                let lp = self.w.lp(r as usize);
+                let mut hx = lp[0] - q[0];
+                if hx > MW / 2.0 {
+                    hx -= MW;
+                } else if hx < -MW / 2.0 {
+                    hx += MW;
+                }
+                let (hy, hl) = (lp[1] - q[1], hx.hypot(lp[1] - q[1]).max(1e-3));
+                let (hx, hy) = (hx / hl, hy / hl);
+                if hx * d[0] + hy * d[1] > 0.0 {
+                    let (bx, by) = (d[0] * 0.7 + hx * 0.3, d[1] * 0.7 + hy * 0.3);
+                    let bl = bx.hypot(by).max(1e-3);
+                    [bx / bl, by / bl]
+                } else {
+                    d
+                }
+            }
+            None => d,
         };
         let depth = (len * 0.45).clamp(6.0, 22.0) * (0.8 + 0.4 * self.rand() as f32);
         let side = (self.rand() as f32 - 0.5) * 0.7 * depth;
@@ -1741,17 +1835,25 @@ impl Sim {
             (Some(a), Some(b)) => (a, b),
             _ => return false,
         };
-        let ok_a = self.start_op(fa, pa);
-        let ok_b = self.start_op(fb, pb);
-        if ok_a && ok_b {
-            self.ai.st[1] += 1;
+        // both arms or none: one arm alone is no pincer, only a thrust that the other side can meet in full
+        if !self.start_op(fa, pa) {
+            return false;
         }
-        ok_a || ok_b
+        if !self.start_op(fb, pb) {
+            let id = self.g.fronts[fa].id;
+            self.abort_op(fa, OP_PINCER_RB);
+            self.ai.ops.remove(&id);
+            self.ai.st[0] -= 1;
+            return false;
+        }
+        self.ai.st[1] += 1;
+        true
     }
-    // offensives that bleed out or stall are called off (the attack group goes back to holding the line)
+    // offensives that bleed out or stall are called off (the attack group goes back to holding the line):
+    // judged by what the attack achieves (ground taken), not only by the clock
     fn watch_ops(&mut self, o: u16) {
         let h = self.g.hour;
-        for fi in 0..self.g.fronts.len() {
+        for fi in (0..self.g.fronts.len()).rev() {
             let f = &self.g.fronts[fi];
             if f.o != o {
                 continue;
@@ -1759,7 +1861,7 @@ impl Sim {
             let id = f.id;
             if !f.exec {
                 if self.ai.ops.remove(&id).is_some() {
-                    // the offensive reached its goal: the troops rest a few days
+                    // the offensive is over: the troops rest a day before the next one
                     self.ai.cool.insert(id, h + 24);
                 }
                 continue;
@@ -1775,14 +1877,32 @@ impl Sim {
             let ad = self.atk_divs(f);
             let s: f32 = ad.iter().map(|&d| self.g.divs[d].str_).sum();
             let org = if ad.is_empty() { 0.0 } else { ad.iter().map(|&d| self.g.divs[d].org).sum::<f32>() / ad.len() as f32 };
-            let bled = s < s0 * 0.55;
-            let broken = org < 0.3 && h - h0 > 36;
-            let long = h - h0 > 24 * 28;
-            if ad.is_empty() || bled || broken || long {
-                self.cancel_plan(fi);
+            // the strength it started with grows with the divisions sent in later: those are not losses
+            let s0 = s0.max(1.0);
+            let why = if ad.is_empty() {
+                Some(OP_NO_ATK)
+            } else if s < s0 * 0.55 {
+                Some(OP_BLED)
+            } else if org < 0.3 && h - h0 > 36 {
+                Some(OP_BROKEN)
+            } else if h - f.op_best_h > OP_STALL_H && h - h0 > OP_STALL_H {
+                Some(OP_STALLED)
+            } else if h - h0 > 24 * 28 {
+                Some(OP_LONG)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                self.abort_op(fi, why);
                 self.ai.st[2] += 1;
                 self.ai.ops.remove(&id);
-                self.ai.cool.insert(id, h + 24 * if bled || broken { 3 } else { 1 });
+                // a beaten attack rests longer than one that simply ran out of steam
+                let rest = match why {
+                    OP_BLED | OP_BROKEN => 3,
+                    OP_STALLED => 2,
+                    _ => 1,
+                };
+                self.ai.cool.insert(id, h + 24 * rest);
             }
         }
     }

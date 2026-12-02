@@ -111,8 +111,9 @@ fn main() {
             top = s.g.log.first().cloned();
         }
         if let Ok(v) = std::env::var("AISIM_WATCH") {
-            if hr % 24 == 0 {
-                let mut out = vec![s.date_str()];
+            let every = std::env::var("AISIM_WATCH_H").ok().and_then(|x| x.parse::<i64>().ok()).unwrap_or(24);
+            if hr % every == 0 {
+                let mut out = vec![format!("{} h{}", s.date_str(), hr % 24)];
                 for x in v.split(',') {
                     if let Some(i) = s.w.nations.iter().position(|n| n.iso == x) {
                         let i = i as u16;
@@ -227,6 +228,8 @@ fn main() {
         s.toasts.clear();
     }
     eprintln!("offensives {} pincers {} called off {} killed in battle {} in pockets {} pulled back {} counter-attacks {} breakthroughs {} fallback lines {} bulges cut {}", s.ai.st[0], s.ai.st[1], s.ai.st[2], s.ai.st[3], s.ai.st[4], s.ai.st[5], s.ai.st[6], s.ai.st[7], s.ai.st[8], s.ai.st[9]);
+    let o = s.ai.os;
+    eprintln!("op outcomes: done {} (avg {:.1} days) bled {} broken {} stalled {} too long {} exhausted {} no start {} pincer rolled back {} cancelled {} no attackers {}", o[0], s.ai.op_hours as f64 / 24.0 / o[0].max(1) as f64, o[1], o[2], o[3], o[4], o[5], o[6], o[7], o[8], o[9]);
     let t = s.ai.pt;
     eprintln!("treaties: whole provinces {} parts along the front {} full annexations {} buffer zones {} puppets {} reparations {} white peace {}", t[0], t[1], t[2], t[3], t[4], t[5], t[6]);
     if flip.is_some() {
@@ -288,6 +291,29 @@ fn audit(s: &Sim, seen: &mut std::collections::HashMap<String, u32>) {
         }
         if f.exec && f.plan.is_none() {
             bad.push(("front exec without plan".into(), s.nm(f.o).to_string()));
+        }
+        // offensive state is one piece: attack and follow groups belong to the front, never overlap, exist
+        // only while the offensive runs
+        let ids: std::collections::HashSet<u32> = f.divs.iter().copied().collect();
+        if f.atk.iter().any(|i| !ids.contains(i)) || f.fol.iter().any(|i| !ids.contains(i)) {
+            bad.push(("op group outside its front".into(), s.nm(f.o).to_string()));
+        }
+        if f.atk.iter().any(|i| f.fol.contains(i)) {
+            bad.push(("op division both attacking and following".into(), s.nm(f.o).to_string()));
+        }
+        if !f.exec && (!f.atk.is_empty() || !f.fol.is_empty() || f.line0.is_some()) {
+            bad.push(("op leftovers on an idle front".into(), format!("{} atk {} fol {} line0 {}", s.nm(f.o), f.atk.len(), f.fol.len(), f.line0.is_some())));
+        }
+        if f.exec && f.atk.iter().all(|i| !ids.contains(i)) {
+            bad.push(("op running without attackers".into(), s.nm(f.o).to_string()));
+        }
+    }
+    for d in &s.g.divs {
+        if d.pf != 0 || d.tk.is_some() {
+            let ok = s.g.fronts.iter().any(|f| f.exec && (d.pf == 0 || f.id == d.pf) && f.atk.contains(&d.id));
+            if !ok {
+                bad.push(("division with a stale offensive target".into(), format!("{} {} pf {} tk {:?}", s.nm(d.o), d.n, d.pf, d.tk.is_some())));
+            }
         }
     }
     // divisions in two fronts

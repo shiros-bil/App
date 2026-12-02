@@ -117,6 +117,19 @@ pub struct Front {
     // the front covers only the stretch of the border between these two points (dragged ends); None = all of it
     #[serde(default)]
     pub ends: Option<[[f32; 2]; 2]>,
+    // the running offensive's progress: start hour, enemy cells left in its area at the start, the fewest left
+    // so far and the hour that low was reached (no progress for days = the attack has stalled)
+    #[serde(default)]
+    pub op_h0: i64,
+    #[serde(default)]
+    pub op_left0: usize,
+    #[serde(default)]
+    pub op_best: usize,
+    #[serde(default)]
+    pub op_best_h: i64,
+    // last hour any attacker still found enemy land to go for (none for a day = nothing reachable is left)
+    #[serde(default)]
+    pub op_tgt_h: i64,
     #[serde(skip)]
     pub v: u64,
     #[serde(skip)]

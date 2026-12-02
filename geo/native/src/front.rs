@@ -109,6 +109,24 @@ thread_local! {
 // one holder per this much front line (map units): closer than that the line has no holes
 const HOLD_SPAN: f32 = 2.4;
 
+// how an offensive ended (AiState::os): goal reached, attack group bled white, broken (no organisation left),
+// stalled (no ground taken for days), ran too long, nothing reachable left to take, could not start, one arm of
+// a pincer that could not start taken back, called off by hand or replaced by a new plan, no attackers left
+pub const OP_DONE: usize = 0;
+pub const OP_BLED: usize = 1;
+pub const OP_BROKEN: usize = 2;
+pub const OP_STALLED: usize = 3;
+pub const OP_LONG: usize = 4;
+pub const OP_EXHAUSTED: usize = 5;
+pub const OP_NOSTART: usize = 6;
+pub const OP_PINCER_RB: usize = 7;
+pub const OP_CANCEL: usize = 8;
+pub const OP_NO_ATK: usize = 9;
+// an offensive that has taken no ground for this many hours has stalled
+pub const OP_STALL_H: i64 = 72;
+// no attacker found anything of the enemy to go for during this many hours: nothing reachable is left
+const OP_EXHAUST_H: i64 = 24;
+
 impl Sim {
     // the fewest holders that keep a front's whole line manned (the line comes first: attacks only take
     // what is left over)
@@ -148,8 +166,9 @@ impl Sim {
         v
     }
     // divisions attacking with the plan (all of the front's if no group was chosen)
+    // (while the offensive runs only its strike group: the rest of the front never joins in by itself)
     pub fn atk_divs(&self, f: &Front) -> Vec<usize> {
-        if f.exec && !f.atk.is_empty() {
+        if f.exec {
             let ok: HashSet<u32> = f.divs.iter().copied().collect();
             let ids: Vec<u32> = f.atk.iter().copied().filter(|i| ok.contains(i)).collect();
             self.ids_to_idx(&ids)
@@ -157,6 +176,92 @@ impl Sim {
             self.plan_divs(f)
         }
     }
+    // an offensive is one piece of state: plan, strike and follow groups, the old line, the plan area, the
+    // progress counters and every division's target. This clears all of it at once (nothing is left half
+    // done: no division keeps chasing a target of an offensive that is over). Lines and posts are not touched.
+    pub fn op_reset(&mut self, fi: usize) {
+        let id = self.g.fronts[fi].id;
+        let mine: HashSet<u32> = {
+            let f = &self.g.fronts[fi];
+            f.divs.iter().chain(f.atk.iter()).chain(f.fol.iter()).copied().collect()
+        };
+        {
+            let f = &mut self.g.fronts[fi];
+            f.plan = None;
+            f.exec = false;
+            f.atk.clear();
+            f.fol.clear();
+            f.line0 = None;
+            f.op_h0 = 0;
+            f.op_left0 = 0;
+            f.op_best = 0;
+            f.op_best_h = 0;
+            f.op_tgt_h = 0;
+        }
+        self.parea.remove(&id);
+        for d in self.g.divs.iter_mut() {
+            if d.pf == id || (mine.contains(&d.id) && (d.pf != 0 || d.tk.is_some() || d.ln.is_some() || d.role != 0)) {
+                d.tk = None;
+                d.ln = None;
+                d.pf = 0;
+                d.role = 0;
+            }
+        }
+    }
+    // end an offensive that did not reach its goal: state cleared, the whole front goes back to holding the line
+    pub fn abort_op(&mut self, fi: usize, why: usize) {
+        if self.g.fronts[fi].exec {
+            self.ai.os[why] += 1;
+        }
+        let ds = self.plan_divs(&self.g.fronts[fi]);
+        self.op_reset(fi);
+        for &d in &ds {
+            self.g.divs[d].cv = None;
+        }
+        if self.g.fronts[fi].t.is_some() {
+            self.front_upd(fi);
+            self.g.fronts[fi].cv_s = 0;
+            self.cover_front(fi, true);
+        } else {
+            let l = self.g.fronts[fi].line.clone();
+            self.send_along(&ds, &l);
+        }
+        self.dirty_ui = true;
+    }
+    // the groups of a running offensive stay consistent: only divisions still in the front, never in both
+    // groups; a strike group wiped out ends the offensive (the holders never become the attack by themselves)
+    fn op_sanitize(&mut self, fi: usize) -> bool {
+        let f = &mut self.g.fronts[fi];
+        let ids: HashSet<u32> = f.divs.iter().copied().collect();
+        let had = !f.atk.is_empty();
+        f.atk.retain(|i| ids.contains(i));
+        let atk: HashSet<u32> = f.atk.iter().copied().collect();
+        f.fol.retain(|i| ids.contains(i) && !atk.contains(i));
+        if !f.atk.is_empty() {
+            return true;
+        }
+        // an offensive from an old save (no group recorded): the group is picked now
+        if !had && f.op_h0 == 0 && !f.divs.is_empty() {
+            let a = self.pick_attackers(fi);
+            if !a.is_empty() {
+                let h = self.g.hour;
+                let f = &mut self.g.fronts[fi];
+                f.atk = a;
+                f.op_h0 = h;
+                f.op_best_h = h;
+                f.op_tgt_h = h;
+                f.op_left0 = usize::MAX;
+                f.op_best = usize::MAX;
+                return true;
+            }
+        }
+        if self.g.fronts[fi].o == self.g.player {
+            self.say("Наступление прекращено: ударная группа выбыла");
+        }
+        self.abort_op(fi, OP_NO_ATK);
+        false
+    }
+
     // divisions holding the line: everyone not in the attack group
     pub fn hold_divs(&self, f: &Front) -> Vec<usize> {
         if !f.exec {
@@ -220,8 +325,29 @@ impl Sim {
         let spare = ds.len().saturating_sub(self.min_holders(fi));
         let cap = ((ds.len() * 3) / 5).min(spare).max(2.min(ds.len() / 3).max(1)).min(ds.len());
         let need = ((alen / 3.0).ceil() as usize + 1).min(cap).max(1);
-        // nearest to the start of the arrow (its first point), not to any spot along a long border
-        if let Some(p0) = self.g.fronts[fi].plan.as_ref().and_then(|p| p.first().copied()) {
+        // nearest to where the arrow leaves our land (normally its first point; an arrow drawn from the far
+        // side, or across the enemy, is anchored at its point closest to our land), not to any spot along a
+        // long border
+        let anchor = self.g.fronts[fi].plan.clone().and_then(|p| {
+            let p0 = *p.first()?;
+            let d0 = self.snap_mine(p0[0], p0[1], 60).map(|m| (m[0] - p0[0]).hypot(m[1] - p0[1])).unwrap_or(f32::MAX);
+            if d0 < 2.0 {
+                return Some(p0);
+            }
+            let c = pl_len(&p, 0.0);
+            let mut best = (p0, d0);
+            for i in 0..=24 {
+                let q = pl_at(&p, &c, i as f32 / 24.0);
+                if let Some(m) = self.snap_mine(q[0], q[1], 60) {
+                    let d = (m[0] - q[0]).hypot(m[1] - q[1]);
+                    if d < best.1 {
+                        best = (q, d);
+                    }
+                }
+            }
+            Some(best.0)
+        });
+        if let Some(p0) = anchor {
             for e in dist.iter_mut() {
                 if let Some(d) = self.div_index(e.1) {
                     let dv = &self.g.divs[d];
@@ -990,10 +1116,13 @@ impl Sim {
             }
         }
         if let Some(fi) = self.front_vs(t, &p) {
+            // a new plan over a running offensive: that offensive ends first (its groups go back to the line)
+            if self.g.fronts[fi].exec {
+                self.abort_op(fi, OP_CANCEL);
+            } else {
+                self.op_reset(fi);
+            }
             self.g.fronts[fi].plan = Some(p);
-            self.g.fronts[fi].exec = false;
-            self.g.fronts[fi].atk.clear();
-            self.g.fronts[fi].fol.clear();
             let s = format!("План готов ({}) · нажмите «Наступать»", self.nm(t));
             self.toast(s);
         }
@@ -1490,11 +1619,13 @@ impl Sim {
         let t_route = std::time::Instant::now();
         let mut routed = 0;
         let me = self.ao;
+        if !self.op_sanitize(fi) {
+            return;
+        }
         let ds = self.atk_divs(&self.g.fronts[fi]);
         let id = self.g.fronts[fi].id;
         if ds.is_empty() {
-            self.g.fronts[fi].exec = false;
-            self.parea.remove(&id);
+            self.abort_op(fi, OP_NO_ATK);
             return;
         }
         if !self.parea.contains_key(&id) {
@@ -1503,7 +1634,7 @@ impl Sim {
         let mut a = match self.parea.remove(&id) {
             Some(a) => a,
             None => {
-                self.g.fronts[fi].exec = false;
+                self.abort_op(fi, OP_EXHAUSTED);
                 return;
             }
         };
@@ -1587,6 +1718,21 @@ impl Sim {
         }
         a.seq = seq_now;
         let rem = a.rem.clone();
+        // progress: the fewest enemy cells left so far, and when that low was reached (a gain counts once it is
+        // worth half a percent of the area, so a cell won and lost again is no progress)
+        {
+            let h = self.g.hour;
+            let f = &mut self.g.fronts[fi];
+            if f.op_left0 == usize::MAX {
+                f.op_left0 = a.left;
+                f.op_best = a.left;
+            }
+            let step = (f.op_left0 / 200).max(2);
+            if a.left + step <= f.op_best || (a.left < f.op_best && a.left == 0) {
+                f.op_best = a.left;
+                f.op_best_h = h;
+            }
+        }
         if a.left == 0 {
             self.parea.insert(id, a);
             for &d in &ds {
@@ -1610,12 +1756,19 @@ impl Sim {
         let mut built = false;
         let mut ll: Vec<Vec<u32>> = Vec::new();
         let mut fa: Vec<u32> = Vec::new();
+        // whether any attacker still has (or found) enemy land to go for this hour
+        let mut busy = false;
         for &di in &ds {
             let own = self.g.divs[di].ln.unwrap_or(0).min(n - 1);
             let tk = self.g.divs[di].tk;
+            // in battle: the attack is going on right here
+            if self.g.divs[di].eng > 0 {
+                busy = true;
+            }
             if !self.g.divs[di].path.is_empty() {
                 if let Some(t) = tk {
                     if self.ctrl_of(t as usize) != me {
+                        busy = true;
                         continue;
                     }
                     // its target was taken meanwhile, but it is still far away: it keeps marching toward the
@@ -1663,6 +1816,8 @@ impl Sim {
                 }
             }
             if routed >= 3 && t_route.elapsed().as_secs_f64() > 0.012 {
+                // left for the next hour: not a sign that nothing is reachable
+                busy = true;
                 continue;
             }
             let mut lane = own;
@@ -1774,31 +1929,43 @@ impl Sim {
             if !okr {
                 self.g.divs[di].tk = None;
             } else {
+                busy = true;
                 self.g.divs[di].pf = id;
                 self.g.divs[di].hold = true;
             }
         }
+        let left = a.left;
         self.parea.insert(id, a);
+        let h = self.g.hour;
+        if busy {
+            self.g.fronts[fi].op_tgt_h = h;
+        } else if h - self.g.fronts[fi].op_tgt_h >= OP_EXHAUST_H {
+            // a whole day with no attacker able to reach anything of the enemy in the area (the rest lies over
+            // water, behind a neutral border or deep in a pocket the ring will take): the offensive is over —
+            // won if most of the area is ours, otherwise stopped where it stands
+            let l0 = self.g.fronts[fi].op_left0.max(1);
+            if left * 5 <= l0 {
+                self.finish_plan(fi, &ds);
+            } else {
+                if self.g.fronts[fi].o == self.g.player {
+                    self.say("Наступление остановлено: дальше в области плана пройти нельзя");
+                }
+                self.abort_op(fi, OP_EXHAUSTED);
+            }
+        }
     }
     fn finish_plan(&mut self, fi: usize, ds: &[usize]) {
         let id = self.g.fronts[fi].id;
         self.clean_holes(id);
         // whatever the advance cut off surrenders now, not up to half a day later
         self.close_pockets();
-        self.g.fronts[fi].atk.clear();
-        self.g.fronts[fi].fol.clear();
         let all = self.plan_divs(&self.g.fronts[fi]);
-        let ds: &[usize] = if all.is_empty() { ds } else { &all };
-        let pl = self.g.fronts[fi].plan.take().unwrap_or_default();
-        self.g.fronts[fi].line0 = None;
-        self.g.fronts[fi].exec = false;
-        self.parea.remove(&id);
-        for &d in ds {
-            let dv = &mut self.g.divs[d];
-            dv.tk = None;
-            dv.ln = None;
-            dv.pf = 0;
-        }
+        let ds: Vec<usize> = if all.is_empty() { ds.to_vec() } else { all };
+        let ds: &[usize] = &ds;
+        let pl = self.g.fronts[fi].plan.clone().unwrap_or_default();
+        self.ai.os[OP_DONE] += 1;
+        self.ai.op_hours += self.g.hour - self.g.fronts[fi].op_h0;
+        self.op_reset(fi);
         if self.g.fronts[fi].t.is_some() {
             match self.front_upd(fi) {
                 Some(pts) => {
@@ -1901,7 +2068,9 @@ impl Sim {
             self.toast(s);
         }
     }
-    // start the offensive of one front (its plan must be set): false if the plan area holds no enemy land
+    // start the offensive of one front (its plan must be set): false if the plan area holds no enemy land.
+    // All or nothing: everything is worked out first (area, strike group) and only then put in place; a start
+    // that fails leaves the front exactly as it was
     pub fn exec_front(&mut self, fi: usize) -> bool {
         if self.g.fronts[fi].plan.is_none() || self.g.fronts[fi].exec {
             return false;
@@ -1911,30 +2080,54 @@ impl Sim {
             self.say("На фронте с планом нет дивизий — добавьте их во фронт");
             return false;
         }
-        let line = self.g.fronts[fi].line.clone();
-        self.g.fronts[fi].line0 = Some(line);
-        self.g.fronts[fi].exec = true;
         let id = self.g.fronts[fi].id;
+        let me = self.ao;
+        // the area is judged against the line as it stands now (its side of the arrow)
+        let line = self.g.fronts[fi].line.clone();
+        let line0_was = self.g.fronts[fi].line0.replace(line);
         self.parea.remove(&id);
         self.build_area(fi);
-        if self.parea.get(&id).map(|a| a.cells.is_empty()).unwrap_or(true) {
+        let left = self.parea.get(&id).map(|a| a.cells.iter().filter(|&&k| self.ctrl_of(k as usize) != me).count()).unwrap_or(0);
+        if left == 0 {
             self.say("В области плана нет вражеской территории");
-            self.g.fronts[fi].exec = false;
             self.parea.remove(&id);
+            self.g.fronts[fi].line0 = line0_was;
             return false;
         }
         let atk = self.pick_attackers(fi);
-        self.g.fronts[fi].atk = atk.clone();
+        if atk.is_empty() {
+            self.parea.remove(&id);
+            self.g.fronts[fi].line0 = line0_was;
+            self.g.fronts[fi].fol.clear();
+            return false;
+        }
+        // commit
+        let h = self.g.hour;
+        {
+            let f = &mut self.g.fronts[fi];
+            f.exec = true;
+            f.atk = atk.clone();
+            f.op_h0 = h;
+            f.op_left0 = left;
+            f.op_best = left;
+            f.op_best_h = h;
+            f.op_tgt_h = h;
+        }
         let atk_idx = self.ids_to_idx(&atk);
         for &d in &atk_idx {
-            self.g.divs[d].path.clear();
-            self.g.divs[d].tk = None;
-            self.g.divs[d].cv = None;
+            let dv = &mut self.g.divs[d];
+            dv.path.clear();
+            dv.tk = None;
+            dv.ln = None;
+            dv.cv = None;
+            dv.pf = 0;
         }
         self.plan_tick(fi);
         // holders re-spread over the rest of the front right away
-        self.g.fronts[fi].cv_s = 0;
-        self.cover_front(fi, true);
+        if fi < self.g.fronts.len() && self.g.fronts[fi].id == id {
+            self.g.fronts[fi].cv_s = 0;
+            self.cover_front(fi, true);
+        }
         true
     }
     pub fn exec_plans(&mut self) {
@@ -2431,37 +2624,15 @@ impl Sim {
     }
     // cancel a front's plan: the attack group goes back to holding the line
     pub fn cancel_plan(&mut self, fi: usize) {
-        let id = self.g.fronts[fi].id;
-        let ds = self.plan_divs(&self.g.fronts[fi]);
-        {
-            let f = &mut self.g.fronts[fi];
-            f.plan = None;
-            f.exec = false;
-            f.atk.clear();
-            f.fol.clear();
-            f.line0 = None;
-        }
-        self.parea.remove(&id);
-        for &d in &ds {
-            let dv = &mut self.g.divs[d];
-            dv.tk = None;
-            dv.ln = None;
-            dv.pf = 0;
-            dv.cv = None;
-        }
-        if self.g.fronts[fi].t.is_some() {
-            self.front_upd(fi);
-            self.g.fronts[fi].cv_s = 0;
-            self.cover_front(fi, true);
-        } else {
-            let l = self.g.fronts[fi].line.clone();
-            self.send_along(&ds, &l);
-        }
+        self.abort_op(fi, OP_CANCEL);
         self.say("План отменён");
-        self.dirty_ui = true;
     }
     // disband a front: its divisions stop where they are
     pub fn delete_front(&mut self, fi: usize) {
+        if self.g.fronts[fi].exec {
+            self.ai.os[OP_CANCEL] += 1;
+        }
+        self.op_reset(fi);
         let f = self.g.fronts.remove(fi);
         self.cover.remove(&f.id);
         self.fseg.remove(&f.id);
@@ -2533,6 +2704,7 @@ impl Sim {
                     continue;
                 }
             }
+            self.op_reset(fi);
             let f = self.g.fronts.remove(fi);
             self.cover.remove(&f.id);
             self.fseg.remove(&f.id);
@@ -2827,7 +2999,9 @@ impl Sim {
         }
         let org = atk.iter().map(|&d| self.g.divs[d].org).sum::<f32>() / atk.len() as f32;
         let st = atk.iter().map(|&d| self.g.divs[d].str_).sum::<f32>() / atk.len() as f32;
-        if org >= 0.45 && st >= 6500.0 {
+        // an attack that has taken no ground for two days needs more weight too, not only a worn-out one
+        let stalled = self.g.hour - self.g.fronts[fi].op_best_h > 48;
+        if org >= 0.45 && st >= 6500.0 && !stalled {
             return;
         }
         let set: HashSet<u32> = self.g.fronts[fi].atk.iter().chain(self.g.fronts[fi].fol.iter()).copied().collect();
