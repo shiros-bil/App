@@ -268,11 +268,7 @@ impl Sim {
             Some(p) => p,
             None => return 0.0,
         };
-        let (mut g, mut p) = (0.0, 0.0);
-        for &m in &pc.members {
-            g += self.income(m);
-            p += self.pop_of(m);
-        }
+        let (g, p) = self.land_totals(&pc.members);
         let sel = self.pc_stats(&|v| v >= 1 && v < 250);
         let mut v = 0.0;
         for (&r, &k) in &sel.3 {
@@ -282,10 +278,21 @@ impl Sim {
         v * PTS_ALL + if pc.puppet { PTS_PUPPET } else { 0.0 } + pc.rep_step as f64 * PTS_REP
     }
     // what a piece of land costs: its share of the people and output of the nation(s) it is taken from
+    // the output and people of all the land the nations own, occupied or not (an occupied region's income goes
+    // to the occupier, but it is still the loser's to give away)
+    fn land_totals(&self, from: &[u16]) -> (f64, f64) {
+        let (mut g, mut p) = (0.0, 0.0);
+        for &m in from {
+            for &r in self.terr(m) {
+                g += self.g.gdp[r as usize];
+                p += self.g.pop[r as usize];
+            }
+        }
+        (g.max(1.0), p.max(1.0))
+    }
     fn land_cost(&self, r: u32, cells: usize, from: &[u16]) -> f64 {
         let f = cells as f64 / self.w.rc[r as usize].max(1) as f64;
-        let g: f64 = from.iter().map(|&m| self.income(m)).sum::<f64>().max(1.0);
-        let p: f64 = from.iter().map(|&m| self.pop_of(m)).sum::<f64>().max(1.0);
+        let (g, p) = self.land_totals(from);
         (0.5 * self.g.gdp[r as usize] * f / g + 0.5 * self.g.pop[r as usize] * f / p) * PTS_ALL
     }
     // the others' moves after the player's: every party in turn (the enemy first, the player's allies after),
@@ -370,7 +377,12 @@ impl Sim {
         // a hostile military union of the player (one no member of the enemy coalition belongs to)
         let asked = self.pc.as_ref()?.conf.as_ref()?.parties.iter().any(|p| p.union_out.is_some());
         if side == 1 && !uo && !asked && left >= PTS_UNION {
-            let u = self.unions_of(me, crate::unions::MIL).into_iter().find(|&u| !self.g.unions[u].members.iter().any(|m| members.contains(m)));
+            // only a nation of a rival bloc asks it (a neutral one does not care which alliance we are in)
+            let sides: Vec<u8> = self.unions_of(o, crate::unions::MIL).iter().map(|&v| self.udef(v).side).collect();
+            let u = self.unions_of(me, crate::unions::MIL).into_iter().find(|&u| {
+                let sd = self.udef(u).side;
+                !self.g.unions[u].members.iter().any(|m| members.contains(m)) && sides.iter().any(|&x| x != 0 && sd != 0 && x != sd)
+            });
             if let Some(u) = u {
                 let short = self.udef(u).short;
                 let p = &mut self.pc.as_mut().unwrap().conf.as_mut().unwrap().parties[k];
@@ -381,7 +393,7 @@ impl Sim {
         }
         let payer = if side == 1 { me } else { x };
         if left >= PTS_REP && rep < 10 && self.gross_daily(payer) > 0.0 {
-            let step = self.rep_cap(payer) / 20.0;
+            let step = self.rep_step_of(payer, o);
             let p = &mut self.pc.as_mut().unwrap().conf.as_mut().unwrap().parties[k];
             p.rep += 1;
             p.spent += PTS_REP;
@@ -513,6 +525,11 @@ impl Sim {
             members: vec![x], conf: None,
         });
         self.dirty_ui = true;
+    }
+    // a step of reparations at the conference (ten at most): a twentieth of what the payer can pay, and never more
+    // than a fortieth of the receiver's own monthly earnings (a small winner can not bleed a giant)
+    pub fn rep_step_of(&self, payer: u16, to: u16) -> f64 {
+        (self.rep_cap(payer) / 20.0).min(self.gross_daily(to) * 30.0 * 0.025)
     }
     // the most a defeated nation can be made to pay per month: half of its own monthly earnings
     pub fn rep_cap(&self, x: u16) -> f64 {
@@ -729,7 +746,7 @@ impl Sim {
                 }
                 if p.rep > 0 {
                     let payer = if p.side == 1 { me } else { pc.x };
-                    claims.push(format!("репарации {}/мес на 1 год", money_ru(self.rep_cap(payer) / 20.0 * p.rep as f64)));
+                    claims.push(format!("репарации {}/мес на 1 год", money_ru(self.rep_step_of(payer, p.o) * p.rep as f64)));
                 }
                 serde_json::json!({"flag": self.w.nations[p.o as usize].f, "name": self.nm(p.o), "side": p.side, "pts": p.pts, "spent": p.spent, "claims": claims})
             }).collect();
@@ -937,7 +954,7 @@ impl Sim {
                         self.add_log(s);
                     }
                     if p.rep > 0 {
-                        let m = self.rep_cap(me) / 20.0 * p.rep as f64;
+                        let m = self.rep_step_of(me, p.o) * p.rep as f64;
                         foe_rep += m;
                         self.g.reps.push(crate::sim::Rep { from: me, to: p.o, m, n: 12 });
                     }
@@ -946,7 +963,7 @@ impl Sim {
                         ally_got.push(format!("{} — {}", self.nm(p.o), p.land.len()));
                     }
                     if p.rep > 0 {
-                        self.g.reps.push(crate::sim::Rep { from: x, to: p.o, m: self.rep_cap(x) / 20.0 * p.rep as f64, n: 12 });
+                        self.g.reps.push(crate::sim::Rep { from: x, to: p.o, m: self.rep_step_of(x, p.o) * p.rep as f64, n: 12 });
                     }
                 }
             }
