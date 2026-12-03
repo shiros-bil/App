@@ -2132,6 +2132,7 @@ impl Sim {
     pub fn declare_ai_war(&mut self, o: u16, n: u16) {
         self.declare_war_raw(o, n);
         self.call_allies(o, n);
+        self.pup_follow_war(o, n);
     }
     pub fn declare_war_raw(&mut self, o: u16, n: u16) {
         let p = self.g.player;
@@ -2183,6 +2184,10 @@ impl Sim {
             }
             if self.held_frac(a) < CAPIT_SHARE {
                 self.sign_peace(b, a, true);
+                continue;
+            }
+            // a puppet fighting for its overlord makes no peace of its own (it ends with the overlord's war)
+            if self.pup_bound(a, b) || self.pup_bound(b, a) {
                 continue;
             }
             let key = pk(a, b);
@@ -3098,7 +3103,7 @@ impl Sim {
     }
     // the loser's land within a few cells of the new border with w becomes a demilitarised zone: one unbroken
     // strip of even depth that follows the border line exactly, through every province it crosses
-    fn buffer_strip(&mut self, w: u16, l: u16) -> usize {
+    pub(crate) fn buffer_strip(&mut self, w: u16, l: u16) -> usize {
         let (bl, bw) = match (self.nat_box(l), self.nat_box(w)) {
             (Some(a), Some(b)) => (a, b),
             _ => return 0,

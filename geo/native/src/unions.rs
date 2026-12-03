@@ -264,12 +264,54 @@ impl Sim {
             self.add_log(s);
             self.declare_war_raw(m, a);
             self.note_join(m, a, v);
+            self.pup_follow_war(m, a);
         }
         // the player is asked to help (a button in the war tab for two months)
         if self.unions_of(v, MIL).iter().any(|&u| self.g.unions[u].members.contains(&p)) && a != p && v != p && !self.at_war(p, a) {
             self.g.calls.retain(|c| !(c[0] == v as i64 && c[1] == a as i64));
             self.g.calls.push([v as i64, a as i64, self.g.day]);
         }
+    }
+
+    // ---------------- puppets ----------------
+    pub fn puppets_of(&self, o: u16) -> Vec<u16> {
+        self.g.pup.iter().filter(|(&p, &ov)| ov == o && !self.terr(p).is_empty()).map(|(&p, _)| p).collect()
+    }
+    // a puppet belongs to its overlord's military unions and to no other: it neither joins nor leaves by itself
+    pub fn pup_unions(&mut self) {
+        let pups: Vec<(u16, u16)> = self.g.pup.iter().map(|(&p, &o)| (p, o)).collect();
+        for u in 0..self.g.unions.len() {
+            if self.udef(u).kind != MIL {
+                continue;
+            }
+            for &(p, ov) in &pups {
+                let has_o = self.g.unions[u].members.contains(&ov);
+                let has_p = self.g.unions[u].members.contains(&p);
+                if has_o && !has_p && !self.terr(p).is_empty() {
+                    self.g.unions[u].members.push(p);
+                } else if !has_o && has_p {
+                    self.g.unions[u].members.retain(|&m| m != p);
+                }
+            }
+        }
+    }
+    // a war between a and v: the puppets of both go to war on their overlord's side
+    pub fn pup_follow_war(&mut self, a: u16, v: u16) {
+        for (lord, foe) in [(a, v), (v, a)] {
+            for pp in self.puppets_of(lord) {
+                if pp == foe || self.at_war(pp, foe) {
+                    continue;
+                }
+                let s = format!("{} вступает в войну против {} вслед за сюзереном ({}).", self.nm(pp), self.nm(foe), self.nm(lord));
+                self.add_log(s);
+                self.declare_war_raw(pp, foe);
+                self.note_join(pp, foe, lord);
+            }
+        }
+    }
+    // a puppet that fights for its overlord makes no peace of its own
+    pub fn pup_bound(&self, m: u16, e: u16) -> bool {
+        self.g.pup.contains_key(&m) && self.g.cw.iter().any(|c| c[0] == m && c[1] == e)
     }
 
     // ---------------- coalition wars ----------------
@@ -471,6 +513,9 @@ impl Sim {
         let d = self.udef(u);
         let ms: Vec<u16> = self.g.unions[u].members.iter().copied().filter(|&m| !self.terr(m).is_empty()).collect();
         let mut out = Vec::new();
+        if d.kind == MIL {
+            out.push(("Не марионетка (её союзы решает сюзерен)".into(), !self.g.pup.contains_key(&p)));
+        }
         let cont = &self.w.nations[p as usize].c;
         out.push((format!("Страна в регионе союза ({})", cont_names(d.cont)), d.cont.split(',').any(|c| c == cont)));
         let state = matches!(self.kind(p), crate::standing::Kind::State | crate::standing::Kind::Partial);
@@ -519,6 +564,10 @@ impl Sim {
         let p = self.g.player;
         let d = self.udef(u);
         let member = self.g.unions[u].members.contains(&p);
+        if d.kind == MIL && self.g.pup.contains_key(&p) {
+            self.toast("Марионетка не решает сама: её военные союзы — союзы сюзерена");
+            return;
+        }
         let partners: Vec<u16> = self.g.unions[u].members.iter().copied().filter(|&m| m != p).collect();
         if join && !member {
             if let Some((c, _)) = self.join_conditions(u).into_iter().find(|x| !x.1) {
@@ -540,6 +589,9 @@ impl Sim {
                 *r = (*r - 15.0).max(-100.0);
             }
             self.g.nat[p as usize].stab = (self.g.nat[p as usize].stab - 2.0).max(0.0);
+            // the player's puppets leave with it
+            let pups = self.puppets_of(p);
+            self.g.unions[u].members.retain(|m| !pups.contains(m));
             let s = format!("Вы вышли из союза: {} ({}). Его члены недовольны.", d.name, d.short);
             self.add_log(s.clone());
             self.toast(s);

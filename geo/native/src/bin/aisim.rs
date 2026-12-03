@@ -105,7 +105,10 @@ fn main() {
                 for _ in 0..12 {
                     let j: serde_json::Value = serde_json::from_str(&s.pc_state_json()).unwrap();
                     let c = &j["conf"];
-                    eprintln!("CONF round {} cost {:.1}/{} foe {:.1}/{} done {} foe {} log {}", c["round"], c["cost"].as_f64().unwrap_or(0.0), c["pts"][0], c["foe_spent"].as_f64().unwrap_or(0.0), c["pts"][1], c["done"], c["foe"], c["log"].as_array().and_then(|a| a.last()).cloned().unwrap_or_default());
+                    eprintln!("CONF round {} cost {:.1}/{} enemy total {} done {} last: {}", c["round"], c["cost"].as_f64().unwrap_or(0.0), c["pts"][0], c["pts"][1], c["done"], c["log"].as_array().and_then(|a| a.last()).cloned().unwrap_or_default());
+                    for p in c["parties"].as_array().cloned().unwrap_or_default() {
+                        eprintln!("CONF   side {} {} {}/{} {:?}", p["side"], p["name"], p["spent"], p["pts"], p["claims"]);
+                    }
                     if c["done"].as_bool().unwrap_or(false) {
                         break;
                     }

@@ -945,7 +945,7 @@ impl App {
             };
             let mut ours: Vec<u16> = vec![me];
             for o in s.nations() {
-                if o != me && !foes.contains(&o) && s.same_union(o, me, crate::unions::MIL) && foes.iter().any(|&f| s.at_war(o, f)) {
+                if o != me && !foes.contains(&o) && (s.same_union(o, me, crate::unions::MIL) || s.is_pup_of(o, me)) && foes.iter().any(|&f| s.at_war(o, f)) {
                     ours.push(o);
                 }
             }
@@ -3114,7 +3114,7 @@ impl App {
             for k in 1..16 {
                 let it = pc.items.get(k - 1);
                 // the last colour: land the enemy takes at a turn-based conference
-                let rgb = if inc && k == 1 { [255u8, 145, 30] } else if k == 15 { [235u8, 60, 55] } else if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
+                let rgb = if inc && k == 1 { [255u8, 145, 30] } else if k == 15 { [235u8, 60, 55] } else if k == 14 && !inc { [70u8, 140, 255] } else if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
                 for q in 0..3 {
                     c[k * 3 + q] = rgb[q] as f32 / 255.0;
                 }

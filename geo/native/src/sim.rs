@@ -911,7 +911,9 @@ impl Sim {
         if self.g.econ.is_empty() || self.g.budget.is_some() {
             self.econ_init_all();
         }
-        // military access follows the wars of the day; the calls for help fade after two months
+        // puppets in their overlord's unions; military access follows the wars of the day; the calls for help
+        // fade after two months
+        self.pup_unions();
         self.access_update();
         let day = self.g.day;
         self.g.calls.retain(|c| day - c[2] < 60);
@@ -1079,6 +1081,7 @@ impl Sim {
                 // a war of its own (it may grow into a coalition), and the victim's military allies come to its aid
                 self.g.wl.insert(x, x);
                 self.call_allies(me, x);
+                self.pup_follow_war(me, x);
                 let s = format!("Вы объявили войну: {}!", self.nm(x));
                 self.add_log(s);
                 self.own_ver += 1;

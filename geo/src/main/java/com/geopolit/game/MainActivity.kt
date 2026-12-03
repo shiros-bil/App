@@ -2659,7 +2659,10 @@ class MainActivity : Activity() {
         val done = cf.optBoolean("done")
         val pts = cf.optJSONArray("pts") ?: JSONArray()
         val (pm, pe) = Pair(pts.optDouble(0), pts.optDouble(1))
-        val cost = cf.optDouble("cost"); val fs = cf.optDouble("foe_spent"); val over = cf.optBoolean("over")
+        val cost = cf.optDouble("cost"); val over = cf.optBoolean("over")
+        val parties = cf.optJSONArray("parties") ?: JSONArray()
+        var fs = 0.0
+        for (i in 0 until parties.length()) { val pp = parties.getJSONObject(i); if (pp.optInt("side") == 1) fs += pp.optDouble("spent") }
         k.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(u.text("ТОРГ", 10f, C.GOLD, true).apply { letterSpacing = 0.08f }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -2675,22 +2678,30 @@ class MainActivity : Activity() {
         k.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(7), 0, u.dp(4))
             addView(side("Ваши очки", cost, pm, C.GOOD, over), LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = u.dp(4) })
-            addView(side("Противник", fs, pe, Color.rgb(255, 120, 100), false), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u.dp(4) })
+            addView(side("Сторона противника", fs, pe, Color.rgb(255, 120, 100), false), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u.dp(4) })
         })
         k.addView(u.text(if (over) "Требования дороже ваших очков — уберите часть" else "Территории стоят очков по доле людей и экономики, марионетка 30, шаг репараций 3", 10.5f, if (over) Color.rgb(255, 130, 120) else C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(4)) })
-        val mem = cf.optJSONArray("members") ?: JSONArray()
-        if (mem.length() > 1) {
-            val fl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (i in 0 until mem.length()) fl.addView(u.flag(mem.getJSONArray(i).optString(0), 22, 15), LinearLayout.LayoutParams(u.dp(22), u.dp(15)).apply { rightMargin = u.dp(3) })
-            k.addView(u.text("Коалиция противника: ${mem.length()} стран", 11f, C.MUT))
-            k.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fl); setPadding(0, u.dp(3), 0, u.dp(4)) })
-        }
-        val foe = cf.optJSONArray("foe") ?: JSONArray()
-        val frep = cf.optString("foe_rep")
-        if (foe.length() > 0 || frep.isNotEmpty()) {
-            k.addView(u.text("Противник забирает:", 11.5f, Color.rgb(255, 130, 120), true).apply { setPadding(0, u.dp(4), 0, u.dp(2)) })
-            for (i in 0 until foe.length()) k.addView(u.text("• " + foe.optString(i), 11.5f, C.TXT))
-            if (frep.isNotEmpty()) k.addView(u.text("• репарации $frep", 11.5f, C.TXT))
+        // every nation at the table: its points and what it demands (the enemy red, our allies blue)
+        for (side in listOf(1, 2)) {
+            val list = (0 until parties.length()).map { parties.getJSONObject(it) }.filter { it.optInt("side") == side }
+            if (list.isEmpty()) continue
+            val col = if (side == 1) Color.rgb(255, 130, 120) else Color.rgb(120, 170, 255)
+            k.addView(u.text(if (side == 1) "Требования противника" else "Ваши союзники", 11.5f, col, true).apply { setPadding(0, u.dp(6), 0, u.dp(3)) })
+            for (pp in list) {
+                val claims = pp.optJSONArray("claims") ?: JSONArray()
+                k.addView(u.col().apply {
+                    background = u.bg(Color.argb(40, Color.red(col), Color.green(col), Color.blue(col)), 9f, Color.TRANSPARENT)
+                    setPadding(u.dp(8), u.dp(6), u.dp(8), u.dp(6))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        addView(u.flag(pp.optString("flag"), 22, 15)); addView(u.space(6, 1))
+                        addView(u.text(pp.optString("name"), 12f, C.TXT, true).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(u.text(String.format(java.util.Locale.US, "%.0f / %.0f", pp.optDouble("spent"), pp.optDouble("pts")), 11f, C.MUT, true))
+                    })
+                    if (claims.length() == 0) addView(u.text("пока ничего не требует", 10.5f, C.MUT))
+                    for (i in 0 until claims.length()) addView(u.text("• " + claims.optString(i), 10.5f, C.TXT))
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(4) })
+            }
         }
         val log = cf.optJSONArray("log") ?: JSONArray()
         if (log.length() > 0) {
