@@ -23,7 +23,7 @@
 use crate::sim::Sim;
 use serde::{Deserialize, Serialize};
 
-pub const NTAX: usize = 12;
+pub const NTAX: usize = 20;
 pub const NSPEND: usize = 20;
 // the seven functions of the macro model (COFOG groups); every spending line feeds one or more of them
 pub const NGRP: usize = 7;
@@ -42,7 +42,10 @@ pub const TAXES: [Tax; NTAX] = [
     Tax { name: "Подоходный: низкие доходы", base: 0.13, def: 10.0, max: 50.0, laffer: 0.9, hint: "бьёт по бедным: стабильность" },
     Tax { name: "Подоходный: средние доходы", base: 0.17, def: 15.0, max: 55.0, laffer: 0.9, hint: "основа бюджета" },
     Tax { name: "Подоходный: высокие доходы", base: 0.12, def: 20.0, max: 75.0, laffer: 1.4, hint: "богатые уходят в тень и уезжают" },
-    Tax { name: "Налог на прибыль", base: 0.12, def: 20.0, max: 50.0, laffer: 1.1, hint: "меньше инвестиций" },
+    // profit tax by the size of the firm (the base: each size's share of profits, ~20 / 30 / 50 %)
+    Tax { name: "Налог на прибыль: малый бизнес", base: 0.025, def: 10.0, max: 50.0, laffer: 1.4, hint: "малый бизнес уходит в тень: рабочие места, стабильность" },
+    Tax { name: "Налог на прибыль: средний бизнес", base: 0.035, def: 18.0, max: 50.0, laffer: 1.1, hint: "рабочие места и инвестиции" },
+    Tax { name: "Налог на прибыль: крупный бизнес", base: 0.06, def: 22.0, max: 50.0, laffer: 1.0, hint: "инвестиции, вывод прибыли за рубеж" },
     Tax { name: "НДС", base: 0.55, def: 15.0, max: 30.0, laffer: 0.9, hint: "дорожают товары: стабильность" },
     Tax { name: "Социальные взносы", base: 0.42, def: 14.0, max: 40.0, laffer: 0.9, hint: "дороже нанимать: безработица" },
     Tax { name: "Акцизы (алкоголь, табак, топливо)", base: 0.06, def: 30.0, max: 100.0, laffer: 0.5, hint: "меньше пьют и курят" },
@@ -51,18 +54,33 @@ pub const TAXES: [Tax; NTAX] = [
     Tax { name: "НДПИ (налог на добычу сырья)", base: 1.0, def: 33.0, max: 80.0, laffer: 0.6, hint: "доля сырьевой выручки" },
     Tax { name: "Налог на дивиденды и капитал", base: 0.06, def: 13.0, max: 50.0, laffer: 1.2, hint: "меньше инвестиций" },
     Tax { name: "Налог на богатство", base: 0.8, def: 0.0, max: 5.0, laffer: 20.0, hint: "бегство капитала" },
+    // the new ones start at zero almost everywhere
+    Tax { name: "Налог на банки (сверхприбыль)", base: 0.035, def: 0.0, max: 40.0, laffer: 1.0, hint: "банки дают меньше кредитов: инвестиции" },
+    Tax { name: "Углеродный налог", base: 0.05, def: 0.0, max: 40.0, laffer: 0.6, hint: "дороже энергия: рост; чище воздух: здоровье" },
+    Tax { name: "Налог на наследство", base: 0.015, def: 0.0, max: 60.0, laffer: 1.8, hint: "богатые семьи уезжают; меньше неравенства" },
+    Tax { name: "Налог на роскошь", base: 0.02, def: 0.0, max: 50.0, laffer: 1.5, hint: "богатые покупают за границей" },
+    Tax { name: "Туристический сбор", base: 0.03, def: 0.0, max: 20.0, laffer: 2.5, hint: "меньше туристов" },
+    Tax { name: "Налог на цифровые услуги (IT-гиганты)", base: 0.012, def: 0.0, max: 20.0, laffer: 1.5, hint: "злит США; иностранные сервисы дорожают" },
 ];
 const T_LOW: usize = 0;
 const T_HIGH: usize = 2;
-const T_CORP: usize = 3;
-const T_VAT: usize = 4;
-const T_SOC: usize = 5;
-const T_EXC: usize = 6;
-const T_CUST: usize = 7;
-const T_PROP: usize = 8;
-const T_NDPI: usize = 9;
-const T_DIV: usize = 10;
-const T_WEALTH: usize = 11;
+const T_SMALL: usize = 3;
+const T_MIDB: usize = 4;
+const T_CORP: usize = 5;
+const T_VAT: usize = 6;
+const T_SOC: usize = 7;
+const T_EXC: usize = 8;
+const T_CUST: usize = 9;
+const T_PROP: usize = 10;
+const T_NDPI: usize = 11;
+const T_DIV: usize = 12;
+const T_WEALTH: usize = 13;
+const T_BANK: usize = 14;
+const T_CARBON: usize = 15;
+const T_INHER: usize = 16;
+const T_LUX: usize = 17;
+const T_TOUR: usize = 18;
+pub const T_DIGI: usize = 19;
 
 // spending lines: name, the share it takes of its function's usual budget (to split a function's total among
 // its lines), the most the player may set (% of GDP), the functions it feeds (weights), and what it does
@@ -108,6 +126,20 @@ const ADMIN: usize = 6;
 // lines with effects of their own
 const L_DEF: usize = 0;
 pub const L_INTEL: usize = 1;
+pub const L_SCHOOL: usize = 4;
+pub const L_HEALTH: usize = 6;
+pub const L_PENS: usize = 7;
+pub const L_BEN: usize = 8;
+// lines paid per person: the line, payments a year, what is paid for
+pub const PP_LINES: [(usize, f64, &str); 4] = [(L_PENS, 12.0, "в месяц на пенсионера"), (L_BEN, 12.0, "в месяц на получателя"), (L_SCHOOL, 1.0, "в год на школьника"), (L_HEALTH, 1.0, "в год на жителя")];
+// statutory retirement ages (2026, the average of men and women where they differ)
+const RET_AGE: &[(&str, f64)] = &[("us", 67.0), ("ca", 65.0), ("gb", 66.0), ("de", 66.0), ("fr", 64.0), ("it", 67.0), ("es", 66.0), ("nl", 67.0), ("jp", 65.0),
+    ("kr", 63.0), ("au", 67.0), ("ru", 62.0), ("cn", 58.0), ("in", 60.0), ("br", 63.0), ("tr", 60.0), ("ua", 60.0), ("pl", 63.0), ("kz", 61.0), ("id", 58.0),
+    ("mx", 65.0), ("sa", 60.0), ("za", 60.0), ("by", 61.0), ("se", 66.0), ("no", 67.0), ("ch", 65.0), ("ar", 62.0), ("eg", 60.0), ("ir", 62.0)];
+// statutory minimum wages, $ a month (2025)
+const MIN_WAGE: &[(&str, f64)] = &[("us", 1257.0), ("ru", 255.0), ("cn", 330.0), ("de", 2400.0), ("fr", 1950.0), ("gb", 2650.0), ("jp", 1200.0), ("in", 110.0),
+    ("br", 270.0), ("tr", 560.0), ("ua", 190.0), ("kz", 165.0), ("pl", 1200.0), ("es", 1380.0), ("it", 0.0), ("kr", 1550.0), ("ca", 2200.0), ("au", 2900.0),
+    ("mx", 480.0), ("id", 200.0), ("by", 260.0), ("ar", 250.0)];
 const L_AGRI: usize = 15;
 const L_IND: usize = 16;
 const L_ECO: usize = 17;
@@ -257,6 +289,21 @@ pub struct Budget {
     // the productivity an economic union's market has added so far (fraction; −1: not set yet)
     #[serde(default = "unset")]
     pub ul: f64,
+    // social policy set per person, in dollars: pension a month per pensioner, unemployment benefit a month per
+    // jobless person, schooling a year per pupil, health care a year per resident (PP_LINES; 0: not set yet —
+    // taken from the budget line). The budget line follows: its cost is the amount times the people it pays for
+    #[serde(default)]
+    pub pp: [f64; 4],
+    // retirement age (years), minimum wage ($ a month); at the start: pension and minimum wage over the
+    // average wage (the anger and relief come from changing them)
+    #[serde(default)]
+    pub ra: f64,
+    #[serde(default)]
+    pub mw: f64,
+    #[serde(default)]
+    pub pr0: f64,
+    #[serde(default)]
+    pub kz0: f64,
 }
 fn unset() -> f64 {
     -1.0
@@ -271,6 +318,12 @@ impl Budget {
         if self.tax.len() == 4 {
             let t = self.tax.clone();
             self.tax = vec![t[0] * 0.7, t[0], t[0] * 1.3, t[1], t[2], t[3], 30.0, 4.0, 0.4, 33.0, 13.0, 0.0];
+        }
+        // twelve taxes: the profit tax split by the size of the firm, the new taxes at zero
+        if self.tax.len() == 12 {
+            let t = self.tax.clone();
+            let r = |v: f64| (v * 2.0).round() / 2.0;
+            self.tax = vec![t[0], t[1], t[2], r(t[3] * 0.5), r(t[3] * 0.9), r(t[3] * 1.1), t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         }
         if self.tax.len() != NTAX {
             self.tax = TAXES.iter().map(|t| t.def).collect();
@@ -332,6 +385,11 @@ impl Default for Budget {
             d0: 0.0,
             h0: 0.0,
             ul: -1.0,
+            pp: [0.0; 4],
+            ra: 0.0,
+            mw: 0.0,
+            pr0: 0.0,
+            kz0: 0.0,
         }
     }
 }
@@ -474,6 +532,10 @@ impl Sim {
         let mut b = self.bud(o).cloned().unwrap_or_default();
         let w = (pc / 40000.0).clamp(0.0, 1.0);
         let (old, young, inv, birth, death) = self.start_figs(o);
+        // the retirement age decides who works: set before productivity is calibrated
+        if b.ra <= 0.0 {
+            b.ra = RET_AGE.iter().find(|x| x.0 == nd.iso).map(|x| x.1).unwrap_or((58.0 + 7.0 * w).round());
+        }
         // production side
         b.k = gdp * (2.5 + 1.0 * w);
         b.hc = 1.5 + 2.2 * w.sqrt();
@@ -540,7 +602,7 @@ impl Sim {
             }
             b.rate = self.interest_rate(&b, o);
             // the labour market settles where it is now under the starting taxes
-            b.u0 = b.unemp - self.unemp_policy(&b);
+            b.u0 = b.unemp - self.unemp_policy(&b, o);
             b.h0 = 0.0;
             b.h0 = self.human_target(&b);
             b.capital = b.g(INFRA) / 3.5;
@@ -555,15 +617,99 @@ impl Sim {
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
         b.interest = self.interest_total(&b, o);
+        self.social_init(&mut b, o);
         self.set_bud(o, b);
     }
     // how taxes and industrial subsidies move the natural rate of unemployment (points)
-    fn unemp_policy(&self, b: &Budget) -> f64 {
+    // ... and the profit tax on small and medium firms (they hire most people), generous benefits (people
+    // look for work longer) and a minimum wage high against wages (the Kaitz index past ~0.5 prices the
+    // least skilled out of work)
+    fn unemp_policy(&self, b: &Budget, o: u16) -> f64 {
+        let aw = self.avg_wage(b, o).max(1.0);
         0.08 * (b.tax[T_SOC] - 14.0).max(0.0) + 0.05 * (b.tax[T_LOW] - 15.0).max(0.0) - 0.3 * (b.spend[L_IND] - 0.4).max(0.0)
+            + 0.06 * (b.tax[T_SMALL] - 10.0).max(0.0)
+            + 0.03 * (b.tax[T_MIDB] - 18.0).max(0.0)
+            + 6.0 * (b.pp[1] / aw - 0.35).max(0.0)
+            + 10.0 * (b.mw / (aw * 0.8) - 0.5).max(0.0)
     }
     // people at work (millions of person-years are not needed: the scale cancels in the calibration)
     fn labour(&self, b: &Budget, o: u16) -> f64 {
-        self.pop_of(o) * b.age[1] * PARTICIPATION * (1.0 - b.unemp / 100.0) * (1.0 - b.mob / 100.0)
+        self.workforce(b, o) * (1.0 - b.unemp / 100.0) * (1.0 - b.mob / 100.0)
+    }
+    // the labour force: working-age people who work or look for work; a retirement age above 65 keeps about half
+    // of each year's cohort (~1.3 % of the people) at work, a lower one sends them home
+    pub fn workforce(&self, b: &Budget, o: u16) -> f64 {
+        let ra = if b.ra > 0.0 { b.ra } else { 65.0 };
+        (self.pop_of(o) * (b.age[1] * PARTICIPATION + (ra - 65.0) * 0.013 * 0.5)).max(1.0)
+    }
+    // people drawing a pension: the over-65s and each year's cohort below 65 the retirement age lets go
+    pub fn pensioners(&self, b: &Budget, o: u16) -> f64 {
+        let ra = if b.ra > 0.0 { b.ra } else { 65.0 };
+        self.pop_of(o) * (b.age[2] + (65.0 - ra) * 0.013).max(b.age[2] * 0.4)
+    }
+    pub fn unemployed(&self, b: &Budget, o: u16) -> f64 {
+        self.workforce(b, o) * b.unemp / 100.0
+    }
+    // the people a per-person line pays for
+    pub fn recipients(&self, b: &Budget, o: u16, slot: usize) -> f64 {
+        let pop = self.pop_of(o);
+        match slot {
+            0 => self.pensioners(b, o),
+            // the jobless and the poor families, disabled and carers the benefits also pay (~12 % of people)
+            1 => self.unemployed(b, o) + pop * 0.12,
+            2 => pop * b.age[0] * 0.8,
+            _ => pop,
+        }
+    }
+    // average gross wage, $ a month (wages are ~35 % of GDP)
+    pub fn avg_wage(&self, b: &Budget, o: u16) -> f64 {
+        self.income(o) * 0.35 * 1e6 / self.labour(b, o).max(1.0) / 12.0
+    }
+    // the per-person amounts from the budget lines (a new budget, or lines the government just changed)
+    pub fn spend_to_pp(&self, b: &mut Budget, o: u16) {
+        let gdp = self.income(o).max(1.0);
+        for (i, &(k, per, _)) in PP_LINES.iter().enumerate() {
+            let n = self.recipients(b, o, i);
+            if n > 0.0 {
+                b.pp[i] = b.spend[k] / 100.0 * gdp * 1e6 / (per * n);
+            }
+        }
+    }
+    // the budget lines from the per-person amounts: more pensioners or a smaller economy cost a bigger share
+    pub fn pp_to_spend(&self, b: &mut Budget, o: u16) {
+        let gdp = self.income(o).max(1.0);
+        for (i, &(k, per, _)) in PP_LINES.iter().enumerate() {
+            if b.pp[i] > 0.0 {
+                b.spend[k] = (b.pp[i] * per * self.recipients(b, o, i) / 1e6 / gdp * 100.0).clamp(0.0, LINES[k].max);
+            }
+        }
+    }
+    // pension and minimum wage over the average wage
+    pub fn pension_ratio(&self, b: &Budget, o: u16) -> f64 {
+        b.pp[0] / self.avg_wage(b, o).max(1.0)
+    }
+    pub fn kaitz(&self, b: &Budget, o: u16) -> f64 {
+        b.mw / (self.avg_wage(b, o) * 0.8).max(1.0)
+    }
+    // the social policy of a new budget: retirement age and minimum wage of the country, amounts per person
+    fn social_init(&self, b: &mut Budget, o: u16) {
+        let iso = self.w.nations[o as usize].iso.as_str();
+        let w = (self.gdp_pc(o) / 40000.0).clamp(0.0, 1.0);
+        if b.ra <= 0.0 {
+            b.ra = RET_AGE.iter().find(|x| x.0 == iso).map(|x| x.1).unwrap_or((58.0 + 7.0 * w).round());
+        }
+        let fresh = b.mw <= 0.0;
+        if b.mw <= 0.0 {
+            let aw = self.avg_wage(b, o);
+            b.mw = MIN_WAGE.iter().find(|x| x.0 == iso && x.1 > 0.0).map(|x| x.1).unwrap_or((aw * 0.8 * 0.45 / 10.0).round() * 10.0);
+        }
+        self.spend_to_pp(b, o);
+        b.pr0 = self.pension_ratio(b, o);
+        b.kz0 = self.kaitz(b, o);
+        // the labour market settles where it is now, with this minimum wage and these benefits
+        if fresh && b.months == 0 {
+            b.u0 = b.unemp - self.unemp_policy(b, o);
+        }
     }
     // potential output of the production function (millions a year)
     fn potential(&self, b: &Budget, o: u16) -> f64 {
@@ -812,9 +958,11 @@ impl Sim {
         let infl = -(b.infl - 6.0).max(0.0) * 0.0008;
         let tax = -(self.tax_burden(b, o) - 30.0).max(0.0) * 0.0004;
         // the rich leave and stop investing when the top income tax or a wealth tax is high
-        let top = -(b.tax[T_HIGH] - 35.0).max(0.0) * 0.0002 - b.tax[T_WEALTH] * 0.0015;
+        let top = -(b.tax[T_HIGH] - 35.0).max(0.0) * 0.0002 - b.tax[T_WEALTH] * 0.0015 - b.tax[T_INHER] * 0.00005 - b.tax[T_LUX] * 0.00005;
+        // dearer energy, fewer tourists, dearer foreign services, less bank credit
+        let other = -b.tax[T_CARBON] * 0.0003 - b.tax[T_TOUR] * 0.0002 - b.tax[T_DIGI] * 0.0002 - b.tax[T_BANK] * 0.0002;
         let (cust, subs) = self.policy_tfp(b, o);
-        0.01 + catch + sci + inst + infl + tax + top + cust + subs
+        0.01 + catch + sci + inst + infl + tax + top + other + cust + subs
     }
     // a month of a nation's economy
     pub fn econ_month(&mut self, o: u16) {
@@ -824,6 +972,13 @@ impl Sim {
         let me = self.g.player;
         let mut b = self.bud(o).cloned().unwrap();
         let gdp = self.income(o).max(1.0);
+        // social policy per person: a budget saved before it takes it from its lines; otherwise the lines follow
+        // the amounts (more pensioners, more jobless, a smaller economy: a bigger share of GDP)
+        if b.mw <= 0.0 {
+            self.social_init(&mut b, o);
+        } else {
+            self.pp_to_spend(&mut b, o);
+        }
         // land won or lost since last month (or GDP destroyed in the fighting): the capital stock follows the
         // economy it belongs to, and productivity is set again so the model goes on from the new level
         let nonres = (gdp - self.nation_rva(o)).max(gdp * 0.05);
@@ -868,7 +1023,7 @@ impl Sim {
         let base = if b.inv0 > 0.0 { b.inv0 } else { START.iter().find(|x| x.0 == self.w.nations[o as usize].iso).map(|x| x.3).unwrap_or(20.0) };
         let stab = self.g.nat[o as usize].stab;
         // ... and the taxes on profit, dividends and wealth, and the state's own borrowing at home
-        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.15 * (b.tax[T_CORP] - 20.0) - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0)
+        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.10 * (b.tax[T_CORP] - 22.0) - 0.05 * (b.tax[T_MIDB] - 18.0) - 0.02 * (b.tax[T_SMALL] - 10.0) - 0.12 * b.tax[T_BANK] - 0.05 * b.tax[T_CARBON] - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0)
             - if self.at_war_any(o) { if self.union_shield(o) { 1.5 } else { 3.0 } } else { 0.0 })
         .clamp(5.0, 45.0);
         b.inv += (inv_t - b.inv) * 0.05;
@@ -907,7 +1062,7 @@ impl Sim {
         let birth_t = (b.birth0 * (b.pc0 / pc.max(100.0)).powf(0.4)).clamp(5.0, 50.0);
         b.birth += (birth_t - b.birth) / 600.0;
         // deaths: age, health care, clean air and water, and fewer drinkers and smokers when excise is high
-        let death_t = (3.0 + 0.35 * b.age[2] * 100.0 - (b.g(HEALTH) - 5.0) * 0.4 - (b.spend[L_ECO] - 0.4) * 0.5 - (b.tax[T_EXC] - 30.0) * 0.008
+        let death_t = (3.0 + 0.35 * b.age[2] * 100.0 - (b.g(HEALTH) - 5.0) * 0.4 - (b.spend[L_ECO] - 0.4) * 0.5 - (b.tax[T_EXC] - 30.0) * 0.008 - b.tax[T_CARBON] * 0.01
             + if self.at_war_any(o) { 1.0 } else { 0.0 })
         .max(3.0);
         b.death += (death_t - b.death) / 120.0;
@@ -947,7 +1102,7 @@ impl Sim {
         b.infl += (infl_t - b.infl) * 0.08;
         // unemployment (Okun): a negative gap puts people out of work
         // ... around the country's own natural rate (South Africa ~30 %, Japan ~2.5 %)
-        let natural = (if b.u0 != 0.0 { b.u0 } else { 5.0 }) + self.unemp_policy(&b);
+        let natural = (if b.u0 != 0.0 { b.u0 } else { 5.0 }) + self.unemp_policy(&b, o);
         b.unemp += (natural - 0.5 * b.gap - b.unemp) * 0.1;
         b.unemp = b.unemp.clamp(1.5, 40.0);
         // stability: welfare against what an ageing population needs, health and order calm people; taxes,
@@ -965,18 +1120,41 @@ impl Sim {
             + (b.spend[L_CULT] - 0.4) * 0.06
             - (burden - 30.0).max(0.0) * 0.04
             - (b.infl - 6.0).max(0.0) * 0.08
-            - (b.unemp - 8.0).max(0.0) * 0.1;
+            - (b.unemp - 8.0).max(0.0) * 0.1
+            // small business owners, the rich, drivers and heating bills
+            - (t[T_SMALL] - 15.0).max(0.0) * 0.01
+            - (t[T_LUX] - 15.0).max(0.0) * 0.003
+            - (t[T_INHER] - 30.0).max(0.0) * 0.003
+            - (t[T_CARBON] - 10.0).max(0.0) * 0.006
+            // pensions and the minimum wage against wages, as against the start; pensioners in poverty
+            + (self.pension_ratio(&b, o) - b.pr0).clamp(-0.3, 0.3) * 0.15
+            - (0.2 - self.pension_ratio(&b, o)).max(0.0) * 0.3
+            + (self.kaitz(&b, o) - b.kz0).clamp(-0.2, 0.2) * 0.1;
         // the computer nations' stability keeps its old drift; the economy only nudges it
         let f = if o == me { 1.0 } else { 0.3 };
         let n = &mut self.g.nat[o as usize];
         n.stab = (n.stab + ds * f).clamp(0.0, 100.0);
         // the player's army follows what the defence budget can keep
+        // a tax on the American tech giants: Washington takes it badly
+        if o == me && b.tax[T_DIGI] > 2.0 {
+            if let Some(us) = self.w.nations.iter().position(|n| n.iso == "us").map(|i| i as u16) {
+                let r = self.g.rel.entry(us).or_insert(0.0);
+                *r = (*r - 0.04 * b.tax[T_DIGI]).max(-100.0);
+            }
+        }
         if o == me {
             let can = (gdp * b.spend[L_DEF] / 100.0 - self.div_upkeep(o) * 12.0).max(0.0) / self.soldier_cost(o);
             let a = self.g.nat[o as usize].army;
             self.g.nat[o as usize].army = a + (can - a) * 0.02;
         } else {
+            // governments cut pensions last: unless the deficit is dire the pension per head stays
+            let pension = b.pp[0];
             self.ai_fiscal(&mut b, o);
+            self.spend_to_pp(&mut b, o);
+            if self.deficit_pct(&b, o) < 8.0 && pension > 0.0 {
+                b.pp[0] = pension;
+                self.pp_to_spend(&mut b, o);
+            }
         }
         if o == me {
             let gdp_now = self.income(o);
@@ -1002,6 +1180,10 @@ impl Sim {
                 }
             }
         };
+        // an ageing state deep in debt raises the retirement age a year, every few years
+        if dg > 90.0 && deficit > 3.0 && b.age[2] > 0.15 && b.ra < 67.0 && b.months % 48 == 47 {
+            b.ra += 1.0;
+        }
         if deficit > 4.0 || (dg > 90.0 && deficit > 1.0) {
             // raise the lowest main tax half a point and trim welfare and investment a little
             let k = (0..=T_SOC).min_by(|&a, &c| (b.tax[a] / TAXES[a].max).partial_cmp(&(b.tax[c] / TAXES[c].max)).unwrap()).unwrap_or(T_VAT);
@@ -1241,6 +1423,8 @@ impl Sim {
                 }
                 if k == 3 {
                     b.tax[T_CORP] = (b.tax[T_CORP] - 5.0).max(5.0);
+                    b.tax[T_MIDB] = (b.tax[T_MIDB] - 5.0).max(5.0);
+                    b.tax[T_SMALL] = (b.tax[T_SMALL] - 5.0).max(0.0);
                 }
                 b.rate = self.interest_rate(&b, p);
                 self.fit_taxes(&mut b, p, deficit);
@@ -1352,7 +1536,51 @@ impl Sim {
                 let n = &mut self.g.nat[p as usize];
                 n.stab -= if l.kind == 0 { 10.0 } else { 3.0 };
             }
+            // social policy: k = 0 pension ($ a month per pensioner), 1 unemployment benefit ($ a month), 2 schooling
+            // ($ a year per pupil), 3 health care ($ a year per resident), 4 retirement age (years), 5 minimum
+            // wage ($ a month); d = the new value in tenths
+            "soc" => {
+                let v = (d as f64 / 10.0).max(0.0);
+                match ku {
+                    0..=3 => {
+                        let old = b.pp[ku];
+                        let (line, per, _) = PP_LINES[ku];
+                        // no more than the line's ceiling of GDP
+                        let cap = LINES[line].max / 100.0 * gdp * 1e6 / (per * self.recipients(&b, p, ku).max(1.0));
+                        b.pp[ku] = v.min(cap).round();
+                        // a pension cut hurts at once (a raise is welcome slowly, through stability)
+                        if ku == 0 && old > 0.0 && b.pp[0] < old * 0.97 {
+                            let cut = (old - b.pp[0]) / old;
+                            let n = &mut self.g.nat[p as usize];
+                            n.stab = (n.stab - (cut * 30.0).min(10.0)).max(0.0);
+                            self.toast(format!("Пенсии урезаны на {:.0}%: пенсионеры протестуют", cut * 100.0));
+                        }
+                        self.pp_to_spend(&mut b, p);
+                    }
+                    4 => {
+                        let nv = v.round().clamp(50.0, 75.0);
+                        let dy = nv - b.ra;
+                        // raising the retirement age is among the least popular reforms there are (Russia 2018,
+                        // France 2023)
+                        let n = &mut self.g.nat[p as usize];
+                        if dy > 0.0 {
+                            n.stab = (n.stab - 3.0 * dy).max(0.0);
+                            self.toast(format!("Пенсионный возраст повышен до {:.0} лет: протесты по стране", nv));
+                        } else if dy < 0.0 {
+                            n.stab = (n.stab + 1.0 * -dy).min(100.0);
+                        }
+                        b.ra = nv;
+                        self.pp_to_spend(&mut b, p);
+                    }
+                    5 => b.mw = (v / 5.0).round() * 5.0,
+                    _ => {}
+                }
+            }
             _ => {}
+        }
+        // lines set as a share of GDP: the amounts per person follow them
+        if matches!(what, "spend" | "spendset" | "preset") {
+            self.spend_to_pp(&mut b, p);
         }
         b.rev = self.revenue(&b, p);
         b.exp = self.spending(&b, p);

@@ -638,6 +638,9 @@ class MainActivity : Activity() {
         fun show(v: Double) = String.format(java.util.Locale.US, if (step < 0.5) "%.1f" else "%.1f", v).replace('.', ',') + unit
         val col = u.col().apply { setPadding(0, u.dp(10), 0, u.dp(6)) }
         val valT = u.text(show(t.optDouble("num")), 15f, goodColor(good(t.optDouble("num"))), true)
+        val setCmd0 = if (isTax) "btaxset" else "bspendset"
+        valT.setOnClickListener { askNumber(t.optString("name"), t.optDouble("num"), unit.trim(), 0.0, max) { v -> stateCmd(setCmd0, kk.toLong(), Math.round(v * 10)) } }
+        valT.setPadding(u.dp(8), u.dp(4), 0, u.dp(4))
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(u.col().apply {
@@ -658,6 +661,61 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
         k.addView(col)
         k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1))
+    }
+    // a social policy line: an amount per person (or the retirement age), a slider from min to max with the
+    // usual level marked, − / + steps, a tap on the number to type it
+    private fun socialLine(k: LinearLayout, t: JSONObject) {
+        val kk = t.optInt("k")
+        val min = t.optDouble("min", 0.0); val max = maxOf(t.optDouble("max", 1.0), min + 1.0)
+        val norm = t.optDouble("norm", 0.0); val step = t.optDouble("step", 1.0)
+        val unit = t.optString("unit")
+        val isAge = kk == 4
+        // below the usual level: redder (the retirement age: lower is kinder to people but dearer)
+        val good: (Double) -> Double = if (isAge) { v -> 1.0 - Math.abs(v - norm) / 12.0 } else { v -> if (norm <= 0.0) 0.8 else minOf(1.0, v / norm) }
+        fun show(v: Double) = if (isAge) String.format(java.util.Locale.US, "%.0f лет", v) else "$" + String.format(java.util.Locale.US, "%,.0f", v).replace(',', ' ')
+        val col = u.col().apply { setPadding(0, u.dp(10), 0, u.dp(6)) }
+        val valT = u.text(show(t.optDouble("num")), 16f, goodColor(good(t.optDouble("num"))), true).apply { setPadding(u.dp(8), u.dp(4), 0, u.dp(4)) }
+        valT.setOnClickListener { askNumber(t.optString("name"), t.optDouble("num"), unit, min, max * 3) { v -> stateCmd("bsoc", kk.toLong(), Math.round(v * 10)) } }
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(u.col().apply {
+                addView(u.text(t.optString("name"), 14f, C.TXT, true))
+                addView(u.text(unit + " · " + t.optString("hint"), 11.5f, C.MUT).apply { maxLines = 3 })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(valT)
+        })
+        col.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            val cur = t.optDouble("num")
+            addView(stepBtn("−", "bsoc_${kk}_minus") { stateCmd("bsoc", kk.toLong(), Math.round(maxOf(min, cur - step) * 10)) }, LinearLayout.LayoutParams(u.dp(34), u.dp(32)))
+            addView(SliderView(this@MainActivity, min, max, cur, step, norm, good,
+                { v -> valT.text = show(v); valT.setTextColor(goodColor(good(v))) },
+                { v -> stateCmd("bsoc", kk.toLong(), Math.round(v * 10)) }), LinearLayout.LayoutParams(0, u.dp(40), 1f))
+            addView(stepBtn("+", "bsoc_${kk}_plus") { stateCmd("bsoc", kk.toLong(), Math.round(minOf(max * 3, cur + step) * 10)) }, LinearLayout.LayoutParams(u.dp(34), u.dp(32)))
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
+        val sub = t.optString("sub")
+        if (sub.isNotEmpty()) col.addView(u.text(sub, 11.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(4), 0, 0) })
+        k.addView(col)
+        k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1))
+    }
+    // a dialog to type an exact value
+    private fun askNumber(title: String, cur: Double, unit: String, min: Double, max: Double, onOk: (Double) -> Unit) {
+        val et = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(if (cur == Math.floor(cur)) String.format(java.util.Locale.US, "%.0f", cur) else String.format(java.util.Locale.US, "%.1f", cur))
+            setSelectAllOnFocus(true)
+        }
+        val box = FrameLayout(this).apply { setPadding(u.dp(20), u.dp(6), u.dp(20), 0); addView(et) }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setMessage(if (unit.isNotEmpty()) "Значение ($unit), от ${String.format(java.util.Locale.US, "%.0f", min)} до ${String.format(java.util.Locale.US, "%.0f", max)}" else "")
+            .setView(box)
+            .setPositiveButton("Готово") { _, _ ->
+                et.text.toString().replace(',', '.').replace(" ", "").toDoubleOrNull()?.let { onOk(it.coerceIn(min, max)) }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+        et.requestFocus()
     }
     // borrowing choices kept between redraws: amount (tenths of a % of GDP), term (years), the chosen lender
     private var debtAmt = 20
@@ -823,7 +881,7 @@ class MainActivity : Activity() {
 
     private fun economyTab(c: LinearLayout, body: JSONObject) {
         val bud = body.optJSONObject("budget") ?: JSONObject()
-        chipBar(c, listOf("Обзор", "Налоги", "Расходы", "Бюджет и долг", "Прогноз роста"), econSub, "econsub") { econSub = it; stateScroll = 0; fillState() }
+        chipBar(c, listOf("Обзор", "Налоги", "Расходы", "Соцполитика", "Бюджет и долг", "Прогноз роста"), econSub, "econsub") { econSub = it; stateScroll = 0; fillState() }
         when (econSub) {
             0 -> {
                 body.optJSONArray("kpi")?.let { tiles(c, it) }
@@ -854,9 +912,14 @@ class MainActivity : Activity() {
                 for (i in 0 until taxes.length()) { val t = taxes.getJSONObject(i); ring.put(JSONArray().put(t.optString("name")).put(t.optDouble("val"))) }
                 val k0 = card(c, "Откуда налоги", "налоговая нагрузка " + pctf(bud.optDouble("burden")) + " ВВП")
                 ringCard(k0, ring, money(bud.optDouble("revv")), "доходы")
-                val k = card(c, "Ставки налогов", "выше ставки — больше доходов, но медленнее рост и ниже стабильность; слишком высокие уводят базу в тень")
+                val k = card(c, "Ставки налогов", "выше ставки — больше доходов, но медленнее рост и ниже стабильность; слишком высокие уводят базу в тень. Нажмите на число, чтобы вписать ставку")
                 k.addView(u.text("Метка на ползунке — обычная ставка. Цвет: зелёный — мягко, красный — душит экономику и злит людей", 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(4)) })
-                for (i in 0 until taxes.length()) sliderLine(k, taxes.getJSONObject(i), true)
+                var grp = ""
+                for (i in 0 until taxes.length()) {
+                    val t = taxes.getJSONObject(i)
+                    if (t.optString("grp") != grp) { grp = t.optString("grp"); k.addView(u.text(grp, 13f, C.GOLD, true).apply { setPadding(0, u.dp(14), 0, u.dp(2)) }) }
+                    sliderLine(k, t, true)
+                }
             }
             2 -> {
                 val k0 = card(c, "Готовые бюджеты", "расходы по целям, налоги подстраиваются под допустимый дефицит")
@@ -873,6 +936,13 @@ class MainActivity : Activity() {
                 for (i in 0 until sp.length()) sliderLine(k, sp.getJSONObject(i), false)
             }
             3 -> {
+                val k = card(c, "Социальная политика на человека", "пенсия, пособия, школы и медицина задаются суммой на одного человека; бюджет считает сам, сколько это стоит при нынешнем числе пенсионеров, безработных и детей")
+                k.addView(u.text("Нажмите на число справа, чтобы вписать точное значение. Метка на ползунке — обычный уровень для страны вашего богатства", 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(4)) })
+                val so = body.optJSONArray("social") ?: JSONArray()
+                for (i in 0 until so.length()) socialLine(k, so.getJSONObject(i))
+                lines(card(c, "Люди и зарплаты"), body.optJSONArray("socrows") ?: JSONArray())
+            }
+            4 -> {
                 val bal = bud.optDouble("balv"); val neg = bal < 0
                 val k = card(c)
                 k.addView(u.text(if (neg) "Дефицит бюджета" else "Профицит бюджета", 13f, C.MUT))

@@ -582,6 +582,8 @@ impl Sim {
     }
 
     pub fn start_game(&mut self) {
+        // the unions exist from the first frame (the union map modes), also in a game saved before them
+        self.unions_init();
         self.own_ver += 1;
         let p = self.g.player;
         self.ao = p;

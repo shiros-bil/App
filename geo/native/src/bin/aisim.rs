@@ -65,6 +65,20 @@ fn main() {
         s.econ_init_all();
         econ_table(&s, &econ);
     }
+    // AISIM_SOCCMD=k:value: a social policy command of the player on day one (econ.rs "soc"), printed before and after
+    if let Ok(v) = std::env::var("AISIM_SOCCMD") {
+        s.econ_init_all();
+        let p = s.g.player;
+        for part in v.split(';') {
+            let kv: Vec<f64> = part.split(':').filter_map(|x| x.parse().ok()).collect();
+            if kv.len() == 2 {
+                let before = s.bud(p).map(|b| (b.pp, b.ra, b.mw, b.spend[7], s.g.nat[p as usize].stab)).unwrap();
+                s.budget_cmd("soc", kv[0] as i64, (kv[1] * 10.0) as i64);
+                let b = s.bud(p).unwrap();
+                eprintln!("SOCCMD {:?}: before pp {:?} ra {} mw {} pens.line {:.2}% stab {:.0} -> pp {:?} ra {} mw {} pens.line {:.2}% stab {:.0} toasts {:?}", kv, before.0, before.1, before.2, before.3, before.4, b.pp, b.ra, b.mw, b.spend[7], s.g.nat[p as usize].stab, s.toasts);
+            }
+        }
+    }
     // AISIM_JOIN=eu: the player asks to join that union on day one (the conditions and the answer are printed)
     if let Ok(id) = std::env::var("AISIM_JOIN") {
         s.econ_init_all();
@@ -449,6 +463,10 @@ fn econ_table(s: &Sim, l: &[u16]) {
             if std::env::var("AISIM_FACT").is_ok() {
                 let f: Vec<String> = s.growth_factors(b, o).iter().map(|(l, v)| format!("{}:{:+.2}", l.chars().take(12).collect::<String>(), v)).collect();
                 eprintln!("FACT  {} gap {:.2} inv {:.1} human {:.3} | {}", s.w.nations[o as usize].iso, b.gap, b.inv, b.human, f.join(" "));
+            }
+            if std::env::var("AISIM_SOC").is_ok() {
+                eprintln!("SOC   {:<14} wage {:>6.0} pension {:>6.0} ({:.0}%) benefit {:>5.0} school {:>6.0} health {:>6.0} retire {:.0} minwage {:>5.0} ({:.0}%) pens.line {:.1}% GDP",
+                    s.w.nations[o as usize].e.chars().take(14).collect::<String>(), s.avg_wage(b, o), b.pp[0], s.pension_ratio(b, o) * 100.0, b.pp[1], b.pp[2], b.pp[3], b.ra, b.mw, s.kaitz(b, o) * 100.0, b.spend[7]);
             }
             eprintln!("ECON  {:<14} {:>9.0} {:>8.0} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.2}", s.w.nations[o as usize].e.chars().take(14).collect::<String>(), g / 1000.0, s.gdp_pc(o), b.growth, b.infl, b.unemp, b.debt / g * 100.0, s.revenue(b, o) / g * 100.0, (s.spending(b, o) + it) / g * 100.0, (s.revenue(b, o) - s.spending(b, o) - it) / g * 100.0, b.rate);
         }

@@ -1086,7 +1086,9 @@ impl App {
             .map(|k| {
                 let c = s.budget_line_cost(&b, p, k);
                 let note = if k == 0 && c > gdp * b.spend[0] / 100.0 + 0.5 { " (мин. на армию)" } else { "" };
-                json!({"k":k,"name":crate::econ::LINES[k].name,"v":format!("{} ВВП", pct(b.spend[k])),"amt":format!("−${}{}", fmt(c), note)})
+                // a line paid per person shows the amount per head too
+                let pp = crate::econ::PP_LINES.iter().position(|x| x.0 == k).map(|i| format!(" · ${} {}", fmt_n(b.pp[i]), crate::econ::PP_LINES[i].2)).unwrap_or_default();
+                json!({"k":k,"name":crate::econ::LINES[k].name,"v":format!("{} ВВП", pct(b.spend[k])),"amt":format!("−${}{}{}", fmt(c), note, pp)})
             })
             .collect();
         let factors: Vec<Value> = s.growth_factors(&b, p).iter().map(|(l, v)| json!([l, format!("{} п.п.", sgn(*v)), v])).collect();
@@ -1107,6 +1109,10 @@ impl App {
         let norm = s.default_spend(p, &b);
         let taxes: Vec<Value> = taxes.into_iter().enumerate().map(|(k, mut v)| {
             let t = &crate::econ::TAXES[k];
+            // groups for the headings of the taxes card
+            let grp = match k { 0..=2 => "Налоги на доходы людей", 3..=5 => "Налог на прибыль по размеру бизнеса", 6..=9 => "Налоги на потребление и торговлю",
+                10..=13 => "Имущество, сырьё и капитал", _ => "Особые налоги" };
+            v["grp"] = json!(grp);
             v["num"] = json!(b.tax[k]); v["max"] = json!(t.max); v["val"] = json!(trev[k]); v["hint"] = json!(t.hint); v["norm"] = json!(t.def); v["step"] = json!(if t.max <= 5.0 { 0.1 } else { 0.5 });
             v
         }).collect();
@@ -1115,6 +1121,51 @@ impl App {
             v["hint"] = json!(crate::econ::LINES[k].hint); v["norm"] = json!(norm[k]); v["step"] = json!(0.1);
             v
         }).collect();
+        // social policy per person: [id, name, what it does, value, min, max, step, usual, unit, the line under it]
+        let aw = s.avg_wage(&b, p).max(1.0);
+        let usual = |i: usize| -> f64 {
+            // what a country this rich usually pays (share of the average wage, or of GDP per head)
+            match i {
+                0 => aw * 0.45,
+                1 => aw * 0.35,
+                2 => s.gdp_pc(p) * 0.22,
+                _ => s.gdp_pc(p) * 0.07,
+            }
+        };
+        let mut social: Vec<Value> = Vec::new();
+        let names = ["Пенсия", "Социальные пособия: на получателя", "Школы: на одного ученика", "Здравоохранение: на одного жителя"];
+        let hints = ["держит стабильность; урезание — протесты, стареющее население дорожает",
+            "безработные, бедные семьи, инвалиды: стабильность; очень щедрое пособие удлиняет поиск работы",
+            "человеческий капитал: рост через годы", "смертность, стабильность, человеческий капитал"];
+        for i in 0..4 {
+            let (line, per, unit) = crate::econ::PP_LINES[i];
+            let n = s.recipients(&b, p, i);
+            let cost = b.pp[i] * per * n / 1e6;
+            let cap = crate::econ::LINES[line].max / 100.0 * gdp * 1e6 / (per * n.max(1.0));
+            let mx = (usual(i) * 3.0).max(b.pp[i] * 1.5).min(cap).max(10.0);
+            let sub = match i {
+                0 => format!("{} пенсионеров · ${} в год · {} ВВП · {:.0}% средней зарплаты", fmt_n(n), fmt(cost), pct(cost / gdp * 100.0), b.pp[0] / aw * 100.0),
+                1 => format!("{} получателей, из них {} безработных · ${} в год · {:.0}% средней зарплаты", fmt_n(n), fmt_n(s.unemployed(&b, p)), fmt(cost), b.pp[1] / aw * 100.0),
+                2 => format!("{} школьников · ${} в год · {} ВВП", fmt_n(n), fmt(cost), pct(cost / gdp * 100.0)),
+                _ => format!("${} в год · {} ВВП", fmt(cost), pct(cost / gdp * 100.0)),
+            };
+            social.push(json!({"k":i,"name":names[i],"hint":hints[i],"num":b.pp[i].round(),"max":mx.round(),"norm":usual(i).round(),"step":if mx > 2000.0 { 10.0 } else { 1.0 },"unit":format!("$ {}", unit),"sub":sub}));
+        }
+        let ra = b.ra;
+        social.push(json!({"k":4,"name":"Пенсионный возраст","hint":"выше — меньше пенсионеров и больше работников, но каждый год повышения бьёт по стабильности",
+            "num":ra,"max":75.0,"min":50.0,"norm":65.0,"step":1.0,"unit":"лет","sub":format!("{} пенсионеров · {:.1}% населения", fmt_n(s.pensioners(&b, p)), s.pensioners(&b, p) / s.pop_of(p).max(1.0) * 100.0).replace('.', ",")}));
+        let kz = s.kaitz(&b, p);
+        social.push(json!({"k":5,"name":"Минимальная зарплата (МРОТ)","hint":"выше — беднее меньше людей и спокойнее, но выше 50–60% от медианной зарплаты бизнес не нанимает неквалифицированных",
+            "num":b.mw.round(),"max":(aw * 1.2).round(),"norm":(aw * 0.8 * 0.45).round(),"step":5.0,"unit":"$ в месяц",
+            "sub":format!("{:.0}% медианной зарплаты · средняя зарплата ${} в месяц", kz * 100.0, fmt_n(aw.round()))}));
+        let soc_rows = json!([
+            ["Средняя зарплата", format!("${} в месяц", fmt_n(aw.round()))],
+            ["Пенсия к зарплате", format!("{:.0}%", b.pp[0] / aw * 100.0)],
+            ["МРОТ к медианной зарплате", format!("{:.0}%", kz * 100.0)],
+            ["Пенсионеров", fmt_n(s.pensioners(&b, p))],
+            ["Безработных", fmt_n(s.unemployed(&b, p))],
+            ["Работающих", fmt_n(s.workforce(&b, p) * (1.0 - b.unemp / 100.0))]
+        ]);
         // debt: every loan, and what can be borrowed where
         let loans: Vec<Value> = b.loans.iter().enumerate().map(|(i, l)| {
             let who = if l.lender >= 0 { s.nm(l.lender as u16).to_string() } else if l.kind == 3 { "МВФ".into() } else if l.kind == 1 { "мировой рынок".into() } else { "население и банки".into() };
@@ -1151,7 +1202,7 @@ impl App {
             "euro":if b.sanc > 0.3 || b.default_until > s.g.day { "закрыты".to_string() } else { format!("{:.1}%", (market_rate - 0.5 + b.sanc * 10.0 + if s.gdp_pc(p) < 10000.0 { 1.5 } else { 0.0 }).max(0.8)).replace('.', ",") },
             "imf":"2,5%","defaulted":b.default_until > s.g.day,"total":format!("${}", fmt(b.debt))});
         let presets = json!(["Сбалансированный", "Социальное государство", "Военная экономика", "Рост и инвестиции", "Жёсткая экономия"]);
-        json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"debtinfo":debt_info,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
+        json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"debtinfo":debt_info,"social":social,"socrows":soc_rows,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
           "revv":rev,"expv":exp,"intv":interest,"balv":bal,"debtpct":dg,"burden":s.tax_burden(&b, p),
           "rev":format!("+${}", fmt(rev + 0.0)),"exp":format!("−${}", fmt(exp)),"interest":format!("−${}", fmt(interest)),
           "bal":format!("{}${}", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())),"neg":bal < 0.0,
@@ -1640,6 +1691,8 @@ impl App {
             "bpreset" => self.s.budget_cmd("preset", a, 0),
             "btaxset" => self.s.budget_cmd("taxset", a, b),
             "bspendset" => self.s.budget_cmd("spendset", a, b),
+            // social policy: "bsoc" k value×10 (econ.rs "soc")
+            "bsoc" => self.s.budget_cmd("soc", a, b),
             // debt: amount in tenths of a % of GDP, term in years; a third value comes in the string
             "bdom" => self.s.budget_cmd3("dom", 0, a, b),
             "beuro" => self.s.budget_cmd3("euro", 0, a, b),
