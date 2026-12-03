@@ -305,6 +305,35 @@ pub struct NationDef {
     pub par: Option<i64>,
     pub army: Option<f64>,
     pub peace: Option<Value>,
+    // the economy in 2025 (tools/econ/y2025.py: IMF WEO / Fiscal Monitor, World Bank), absent where unknown:
+    // real growth, inflation, unemployment (%), general government gross debt, revenue, expenditure, overall
+    // and primary balance, current account (% of GDP), GDP per head at PPP ($), effective rate on the debt (%),
+    // military spending (% of GDP), population 0-14 and 65+ (%), births and deaths per 1000, gross investment
+    // (% of GDP), Gini, reserves (millions of $)
+    pub growth: Option<f64>,
+    pub infl: Option<f64>,
+    pub unemp: Option<f64>,
+    pub debt: Option<f64>,
+    pub rev: Option<f64>,
+    pub exp: Option<f64>,
+    pub bal: Option<f64>,
+    pub pb: Option<f64>,
+    pub ca: Option<f64>,
+    pub ppp: Option<f64>,
+    pub ir: Option<f64>,
+    pub mil: Option<f64>,
+    pub old: Option<f64>,
+    pub young: Option<f64>,
+    pub birth: Option<f64>,
+    pub death: Option<f64>,
+    pub inv: Option<f64>,
+    pub gini: Option<f64>,
+    pub res: Option<f64>,
+    // the 2020 population and GDP the map's regions were built on (they are scaled to `pop` and `gdp`)
+    #[serde(default)]
+    pub pop20: f64,
+    #[serde(default)]
+    pub gdp20: f64,
 }
 
 pub struct Lake {
@@ -559,6 +588,33 @@ pub fn load(a: &Assets, progress: &dyn Fn(&str)) -> World {
             gdp: g.props.get("g").and_then(|v| v.as_f64()).unwrap_or(-1.0),
         })
         .collect();
+    // the regions carry 2020 figures: bring every nation's regions to its present population and GDP
+    let mut regions = regions;
+    {
+        let k = nations.len();
+        let (mut sp, mut sg, mut all) = (vec![0f64; k], vec![0f64; k], vec![true; k]);
+        for r in &regions {
+            let i = r.nat as usize;
+            if i < k {
+                sp[i] += r.pop.max(0.0);
+                sg[i] += r.gdp.max(0.0);
+                all[i] &= r.gdp >= 0.0;
+            }
+        }
+        for r in regions.iter_mut() {
+            let i = r.nat as usize;
+            if i >= k {
+                continue;
+            }
+            let nd = &nations[i];
+            if sp[i] > 0.0 && nd.pop > 0.0 {
+                r.pop *= nd.pop / sp[i];
+            }
+            if all[i] && sg[i] > 0.0 && nd.gdp > 0.0 {
+                r.gdp *= nd.gdp / sg[i];
+            }
+        }
+    }
     let nat_of: Vec<u16> = regions.iter().map(|r| r.nat).collect();
     let nb = neighbours(&lo, regions.len());
     let lod0 = build_lod(&lo, &nat_of);

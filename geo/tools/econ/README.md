@@ -56,3 +56,26 @@ Steps
 
 Nations that hold part of another country (DNR/LNR, Somaliland, SDF, RSF, M23…) get the figures of the
 regions they hold, so their parent country's total is lower than the World Bank figure by that much.
+
+## 2025: the economy at the start of the game (1 January 2026)
+
+`fetch2025.sh <imf_dir> <wb_dir>` downloads, `y2025.py <imf_dir> <wb_dir>` writes nations.json and
+`econ2025.csv` (every figure of every nation, with its source). The 2020 figures of the map stay in the map
+files and in nations.json as `pop20`/`gdp20`; the game scales every nation's regions to its 2025 `pop`/`gdp`
+when the world loads (world.rs), keeping the shares inside the country.
+
+- GDP (current USD), real growth, inflation, unemployment, GDP per head at PPP, general government gross debt,
+  overall balance, current account: IMF World Economic Outlook, October 2026, year 2025;
+- revenue, expenditure, primary balance: IMF Fiscal Monitor, October 2026; effective interest on the debt:
+  IMF Public Finances in Modern History (interest paid / debt, 2024), else (primary - overall balance) / debt;
+- population: UN WPP via World Bank SP.POP.TOTL (2025, else 2024 grown with the IMF's LP) — the IMF's LP is
+  far off for Yemen (18.8 M against ~41 M) and Sudan;
+- unemployment where the WEO has none (ILO modelled), military spending (SIPRI), ages 0-14 / 65+, births and
+  deaths per 1000, gross capital formation, reserves, Gini: World Bank WDI, latest year up to 2025.
+- Not in the WEO: Syria (World Bank estimate, GDP ~$21.6 bn), North Korea (Bank of Korea: ~$32 bn), Eritrea
+  (last WEO year 2019 brought forward with the world GDP per head), Cuba (no USD figure since 2021: 2020 kept),
+  Monaco and dependent territories (their sovereign's / the world's GDP per head growth since 2020).
+- Armed groups and their parent state are one family scaled to the parent's IMF total (Houthis and STC with
+  Yemen, RSF with Sudan, SDF with Syria, Somaliland, Puntland and al-Shabaab with Somalia…); DNR/LNR,
+  Abkhazia, South Ossetia, Transnistria, Artsakh, Northern Cyprus take the factors of Ukraine, Georgia,
+  Moldova, Azerbaijan and Turkey, and their inflation, jobs and demography.

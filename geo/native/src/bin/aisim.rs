@@ -59,7 +59,16 @@ fn main() {
     let flip = std::env::var("FLIP").ok().map(|v| s.w.nations.iter().position(|n| n.iso == v).unwrap() as u16);
     let mut prev: Vec<u16> = Vec::new();
     let mut flips: std::collections::HashMap<usize, u32> = Default::default();
+    // AISIM_ECON=us,jp,…: the economies of these nations at the start and every year
+    let econ: Vec<u16> = std::env::var("AISIM_ECON").ok().map(|v| v.split(',').filter_map(|x| s.w.nations.iter().position(|n| n.iso == x).map(|i| i as u16)).collect()).unwrap_or_default();
+    if !econ.is_empty() {
+        s.econ_init_all();
+        econ_table(&s, &econ);
+    }
     for hr in 0..days * 24 {
+        if !econ.is_empty() && hr > 0 && hr % (365 * 24) == 0 {
+            econ_table(&s, &econ);
+        }
         if let Ok(v) = std::env::var("AISIM_PPEACE") {
             let mut it = v.split(',');
             let day: i64 = it.next().unwrap().parse().unwrap();
@@ -417,5 +426,20 @@ fn audit(s: &Sim, seen: &mut std::collections::HashMap<String, u32>) {
             eprintln!("AUDIT-FIRST {} {}: {}", s.date_str(), k, v);
         }
         *e += 1;
+    }
+}
+
+fn econ_table(s: &Sim, l: &[u16]) {
+    eprintln!("ECON {}  {:<14} {:>9} {:>8} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", s.date_str(), "nation", "GDP $bn", "pc $", "growth", "infl", "unemp", "debt%", "rev%", "exp%", "bal%", "rate");
+    for &o in l {
+        if let Some(b) = s.bud(o) {
+            let g = s.income(o).max(1.0);
+            let it = s.interest_total(b, o);
+            if std::env::var("AISIM_FACT").is_ok() {
+                let f: Vec<String> = s.growth_factors(b, o).iter().map(|(l, v)| format!("{}:{:+.2}", l.chars().take(12).collect::<String>(), v)).collect();
+                eprintln!("FACT  {} gap {:.2} inv {:.1} human {:.3} | {}", s.w.nations[o as usize].iso, b.gap, b.inv, b.human, f.join(" "));
+            }
+            eprintln!("ECON  {:<14} {:>9.0} {:>8.0} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.2}", s.w.nations[o as usize].e.chars().take(14).collect::<String>(), g / 1000.0, s.gdp_pc(o), b.growth, b.infl, b.unemp, b.debt / g * 100.0, s.revenue(b, o) / g * 100.0, (s.spending(b, o) + it) / g * 100.0, (s.revenue(b, o) - s.spending(b, o) - it) / g * 100.0, b.rate);
+        }
     }
 }

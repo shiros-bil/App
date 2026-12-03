@@ -1042,12 +1042,20 @@ impl App {
         let exp = s.spending(&b, p);
         let interest = s.interest_total(&b, p);
         let bal = rev - exp - interest;
+        let pc = s.gdp_pc(p);
+        let nd = &s.w.nations[p as usize];
+        let ppp = if b.pppk > 0.0 { format!("${}", fmt_n(pc * b.pppk)) } else { "нет данных".into() };
+        let opt = |v: Option<f64>, f: &dyn Fn(f64) -> String| v.map(f).unwrap_or_else(|| "нет данных".into());
         let rows = json!([
             ["ВВП", format!("${}", fmt(gdp))],
+            ["ВВП на душу населения", format!("${}", fmt_n(pc))],
+            ["ВВП на душу по ППС", ppp],
             ["Рост ВВП (год)", format!("{} %", sgn(b.growth))],
             ["Инфляция", format!("{} %", sgn(b.infl))],
             ["Безработица", pct(b.unemp)],
             ["Налоговая нагрузка", format!("{} ВВП", pct(s.tax_burden(&b, p)))],
+            ["Доходы бюджета", format!("${} · {} ВВП", fmt(rev), pct(rev / gdp * 100.0))],
+            ["Расходы бюджета (с процентами)", format!("${} · {} ВВП", fmt(exp + interest), pct((exp + interest) / gdp * 100.0))],
             ["Госдолг", format!("${} · {} ВВП", fmt(b.debt), pct(b.debt / gdp * 100.0))],
             ["Ставка по госдолгу", format!("{} годовых", pct(s.interest_rate(&b, p)))],
             ["Баланс бюджета (год)", format!("{}${} · {} ВВП", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs()), sgn(bal / gdp * 100.0))],
@@ -1056,7 +1064,10 @@ impl App {
             ["Загрузка экономики (разрыв выпуска)", format!("{} %", sgn(b.gap))],
             ["Добыча сырья (в год)", format!("${} · {} ВВП", fmt(b.resva), pct(b.resva / gdp * 100.0))],
             ["Сырьевая рента в бюджет", format!("${}", fmt(s.res_rent(p)))],
-            ["Импорт сырья дороже обычного", format!("{} ВВП", pct(b.tot.max(0.0)))]
+            ["Импорт сырья дороже обычного", format!("{} ВВП", pct(b.tot.max(0.0)))],
+            ["Счёт текущих операций (2025)", opt(nd.ca, &|v| format!("{} ВВП", sgn(v)))],
+            ["Валютные резервы (2025)", opt(nd.res, &|v| format!("${}", fmt(v)))],
+            ["Неравенство, Джини (последние данные)", opt(nd.gini, &|v| format!("{:.1}", v).replace('.', ","))]
         ]);
         // world commodity prices against the start
         let m = &s.g.market;
@@ -1233,6 +1244,8 @@ impl App {
             ["Площадь", format!("{} км²", fmt_n(area))],
             ["Регионов", s.terr(p).len().to_string()],
             ["ВВП", format!("${} · {}-е место в мире", fmt(gdp), rank)],
+            ["ВВП на душу населения", format!("${}", fmt_n(s.gdp_pc(p)))],
+            ["Госдолг", s.bud(p).map(|b| format!("{:.1}% ВВП", b.debt / gdp.max(1.0) * 100.0).replace('.', ",")).unwrap_or_else(|| "нет данных".into())],
             ["Армия", fmt_n(n.army)],
             ["Стабильность", format!("{:.0}%", n.stab)],
             ["Репутация в мире", format!("{} · {:.0} из 100", s.rep_name(p), s.rep(p))],
