@@ -65,6 +65,17 @@ fn main() {
         s.econ_init_all();
         econ_table(&s, &econ);
     }
+    // AISIM_JOIN=eu: the player asks to join that union on day one (the conditions and the answer are printed)
+    if let Ok(id) = std::env::var("AISIM_JOIN") {
+        s.econ_init_all();
+        if let Some(u) = s.g.unions.iter().position(|x| x.id == id) {
+            for (c, ok) in s.join_conditions(u) {
+                eprintln!("JOIN {} {}", if ok { "+" } else { "-" }, c);
+            }
+            s.union_cmd(u, true);
+            eprintln!("JOIN member: {} · level {:.3} · transfer {:.2}% · toasts {:?}", s.g.unions[u].members.contains(&s.g.player), s.union_level(s.g.player), s.union_transfer(s.g.player), s.toasts);
+        }
+    }
     for hr in 0..days * 24 {
         if !econ.is_empty() && hr > 0 && hr % (365 * 24) == 0 {
             econ_table(&s, &econ);

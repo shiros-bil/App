@@ -481,6 +481,7 @@ class MainActivity : Activity() {
             "economy" -> economyTab(c, body)
             "population" -> populationTab(c, body)
             "overview" -> overviewTab(c, body)
+            "unions" -> unionsTab(c, body)
             else -> plainTab(c, body)
         }
         val sv = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(c) }
@@ -963,6 +964,79 @@ class MainActivity : Activity() {
     }
 
     // research, internal politics, diplomacy, war: figures as tiles, lists as cards
+    // unions: economic or military (chips), the player's own first; each card: what the union is, its weight,
+    // what it gives the player, the conditions to join, members' flags and the join / leave button
+    private var unionKind = 0
+    private fun unionsTab(c: LinearLayout, body: JSONObject) {
+        tiles(c, body.optJSONArray("kpi") ?: JSONArray())
+        chipBar(c, listOf("Экономические союзы", "Военные союзы"), unionKind, "unionkind") { unionKind = it; stateScroll = 0; fillState() }
+        note(c, body.optString("note"))
+        val arr = body.optJSONArray(if (unionKind == 0) "econ" else "mil") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val un = arr.getJSONObject(i)
+            val col = try { Color.parseColor(un.optString("col")) } catch (_: Throwable) { C.ACC }
+            val member = un.optBoolean("member")
+            val k = card(c)
+            k.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(View(this@MainActivity).apply { background = u.bg(col, 4f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(14), u.dp(14)))
+                addView(u.space(10, 1))
+                addView(u.col().apply {
+                    addView(u.text(un.optString("short"), 16f, C.TXT, true))
+                    addView(u.text(un.optString("name"), 11.5f, C.MUT).apply { maxLines = 2 })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (member) addView(u.text("Вы член", 12f, C.GOOD, true).apply {
+                    setPadding(u.dp(10), u.dp(4), u.dp(10), u.dp(4)); background = u.bg(Color.argb(40, 63, 208, 122), 12f, Color.TRANSPARENT)
+                })
+            })
+            k.addView(u.text(un.optString("about"), 12.5f, C.TXT).apply { setPadding(0, u.dp(8), 0, u.dp(4)) })
+            k.addView(u.text("${un.optInt("members")} членов · ВВП ${un.optString("gdp")} · ${un.optString("share")}", 12f, C.MUT).apply { setPadding(0, 0, 0, u.dp(6)) })
+            // members' flags
+            val fl = un.optJSONArray("flags") ?: JSONArray()
+            val fr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (j in 0 until fl.length()) {
+                val f = fl.getJSONArray(j)
+                fr.addView(u.flag(f.optString(0), 24, 16).apply { contentDescription = f.optString(1) }, LinearLayout.LayoutParams(u.dp(24), u.dp(16)).apply { rightMargin = u.dp(4) })
+            }
+            k.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fr) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(8) })
+            // what it gives
+            k.addView(u.text(if (member) "Что даёт вам" else "Что даст вступление", 13f, C.TXT, true).apply { setPadding(0, u.dp(4), 0, u.dp(2)) })
+            val ef = un.optJSONArray("effects") ?: JSONArray()
+            for (j in 0 until ef.length()) {
+                val e = ef.getJSONArray(j)
+                k.addView(u.col().apply {
+                    setPadding(u.dp(2), u.dp(6), u.dp(2), u.dp(6))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        addView(u.text(e.optString(0), 13f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(u.text(e.optString(1), 13.5f, toneColor(e.optInt(3)), true))
+                    })
+                    val sub = e.optString(2)
+                    if (sub.isNotEmpty()) addView(u.text(sub, 11f, C.MUT))
+                })
+            }
+            // conditions to join
+            val cond = un.optJSONArray("cond") ?: JSONArray()
+            if (cond.length() > 0) {
+                k.addView(u.text("Условия вступления", 13f, C.TXT, true).apply { setPadding(0, u.dp(8), 0, u.dp(2)) })
+                for (j in 0 until cond.length()) {
+                    val q = cond.getJSONArray(j)
+                    val ok = q.optBoolean(1)
+                    k.addView(u.row(u.text(if (ok) "✓" else "✗", 13f, if (ok) C.GOOD else Color.rgb(255, 110, 100), true), u.text(q.optString(0), 12.5f, if (ok) C.TXT else C.MUT), gap = 8).apply { setPadding(0, u.dp(3), 0, u.dp(3)) })
+                }
+            }
+            val idx = un.optInt("i").toLong()
+            val can = un.optBoolean("can")
+            val btn = u.text(if (member) "Выйти из союза" else "Вступить", 14f, if (member || can) Color.WHITE else C.MUT, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(u.dp(16), u.dp(10), u.dp(16), u.dp(10))
+                background = when { member -> u.bg(Color.rgb(170, 60, 60), 12f, Color.TRANSPARENT); can -> u.bg(C.ACC, 12f, Color.TRANSPARENT); else -> u.bg(SCARD2, 12f, SLINE) }
+                contentDescription = "union_${idx}_${if (member) "leave" else "join"}"
+                setOnClickListener { stateCmd("union", idx, if (member) 0 else 1) }
+            }
+            k.addView(btn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
+        }
+    }
     private fun plainTab(c: LinearLayout, body: JSONObject) {
         val rows = body.optJSONArray("rows") ?: JSONArray()
         val t = JSONArray()
@@ -977,7 +1051,8 @@ class MainActivity : Activity() {
     // bottom right: the world in miniature with a frame around what is on screen (a tap or drag moves the camera
     // there), the map modes under it: three main ones and "•••", which opens a second row with the rest.
     // Mode ids are the core's (mapmode.rs): 0 political, 1 terrain, 2 GDP, 3 population density, 4 UN,
-    // 5 disputed land, 6 natural resources (a tap on a region lists its proven reserves). Above the minimap: what the colours of the current mode mean
+    // 5 disputed land, 6 natural resources (a tap on a region lists its proven reserves), 7 economic unions,
+    // 8 military unions. Above the minimap: what the colours of the current mode mean
     private lateinit var mmBox: LinearLayout
     private lateinit var mm: MiniMap
     private lateinit var mmMore: LinearLayout
@@ -987,7 +1062,8 @@ class MainActivity : Activity() {
     private class MapMode(val id: Int, val icon: String, val name: String)
     private lateinit var mmLegend: LinearLayout
     private val mmMain = listOf(MapMode(0, "crown", "Политическая"), MapMode(1, "map", "Местность"), MapMode(2, "coins", "Экономика (ВВП региона)"))
-    private val mmExtra = listOf(MapMode(3, "users", "Плотность населения"), MapMode(4, "un", "ООН"), MapMode(5, "rifle_hand", "Спорные территории"), MapMode(6, "droplet", "Ресурсы (изведанные запасы)"))
+    private val mmExtra = listOf(MapMode(3, "users", "Плотность населения"), MapMode(4, "un", "ООН"), MapMode(5, "rifle_hand", "Спорные территории"), MapMode(6, "droplet", "Ресурсы (изведанные запасы)"),
+        MapMode(7, "link", "Экономические союзы"), MapMode(8, "shield", "Военные союзы"))
     private val mmBtns = HashMap<Int, View>()
 
     private fun buildMiniMap() {
@@ -1058,6 +1134,20 @@ class MainActivity : Activity() {
                 mmLegend.addView(title)
                 mmLegend.addView(ramp(Color.rgb(234, 222, 242), Color.rgb(176, 104, 206), Color.rgb(86, 18, 118), "только стройматериалы", "богаче на км²"))
                 mmLegend.addView(u.text("Цвет — ценность запасов на км². Нажмите на регион — список его запасов", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
+            }
+            7, 8 -> {
+                mmLegend.addView(title)
+                val lg = try { JSONArray(Native.cmd("unionlegend", (m.id - 7).toLong(), 0, "")) } catch (_: Throwable) { JSONArray() }
+                // two to a line: up to a dozen unions stay compact above the minimap
+                val all = (0 until lg.length()).map { val e = lg.getJSONArray(it); Pair(try { Color.parseColor(e.optString(2)) } catch (_: Throwable) { C.ACC }, e.optString(0)) } +
+                    listOf(Pair(Color.rgb(86, 92, 104), "Не входит"))
+                for (r in all.chunked(2)) {
+                    val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (x in r) line.addView(swatch(x.first, x.second).apply { (getChildAt(2) as TextView).maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (r.size == 1) line.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                    mmLegend.addView(line)
+                }
+                mmLegend.addView(u.text("Вступить или выйти: экран государства → Союзы", 10.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, 0) })
             }
             5 -> {
                 mmLegend.addView(title)

@@ -277,6 +277,11 @@ impl Sim {
         }
         m
     }
+    // the strength an attacker must face: the target with its military union behind it (the partners are bound
+    // to come only to defend: a member that attacks fights alone)
+    fn defended_mil(&self, o: u16) -> f64 {
+        self.bloc_mil(o) + self.union_cover(o) * 0.5
+    }
     // temperament 0.15..1: how readily a nation fights (fixed per nation)
     pub fn aggr(&self, o: u16) -> f64 {
         let mut h = (o as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15);
@@ -2040,7 +2045,7 @@ impl Sim {
                 continue;
             }
             let need = if n == p { WAR_RATIO_PLAYER } else { WAR_RATIO } * 0.8;
-            if self.bloc_mil(o) >= self.bloc_mil(n) * need && self.wars_of(o).is_empty() {
+            if self.bloc_mil(o) >= self.defended_mil(n) * need && self.wars_of(o).is_empty() {
                 self.declare_ai_war(o, n);
             } else if n == p {
                 let s = format!("{} отводит войска от границы.", self.nm(o));
@@ -2075,6 +2080,10 @@ impl Sim {
                 if self.truce(o, t) || self.g.pup.contains_key(&t) || self.is_pup_of(o, t) || self.terr(t).is_empty() {
                     continue;
                 }
+                // partners in a union do not attack each other (an attack would cost the military union)
+                if self.same_union(o, t, crate::unions::MIL) || self.same_union(o, t, crate::unions::ECON) {
+                    continue;
+                }
                 // microstates and tiny enclaves are left alone
                 let cells: u64 = self.terr(t).iter().map(|&r| self.w.rc[r as usize] as u64).sum();
                 if cells < 25 {
@@ -2090,7 +2099,7 @@ impl Sim {
                         continue;
                     }
                 }
-                let mt = self.bloc_mil(t);
+                let mt = self.defended_mil(t);
                 let need = if t == p { WAR_RATIO_PLAYER } else { WAR_RATIO };
                 // never against someone stronger; only with a clear edge
                 if mt <= 0.0 || mo < mt * need {
@@ -2119,7 +2128,12 @@ impl Sim {
             }
         }
     }
+    // a war declared by a computer nation: the victim's military allies come to its aid (unions.rs)
     pub fn declare_ai_war(&mut self, o: u16, n: u16) {
+        self.declare_war_raw(o, n);
+        self.call_allies(o, n);
+    }
+    pub fn declare_war_raw(&mut self, o: u16, n: u16) {
         let p = self.g.player;
         self.note_aggression(o, n);
         // demilitarised zones between them stop existing

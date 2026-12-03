@@ -1,7 +1,8 @@
 // Map modes: political (nations), terrain, economy (GDP of each region), population density of each
 // region, the United Nations (member states) and disputed land (unrecognised states and contested provinces, and
 // apart from them armed groups and rebels) and natural resources (proven reserves of each region, see
-// data/resources.json). The main map and the minimap are coloured the same way.
+// data/resources.json), economic unions and military unions (unions.rs: each union in its colour). The main map
+// and the minimap are coloured the same way.
 use crate::app::App;
 use crate::colors::nat_color;
 use crate::world::{GH, GW};
@@ -13,7 +14,11 @@ pub const POP: u8 = 3;
 pub const UN: u8 = 4;
 pub const DISPUTED: u8 = 5;
 pub const RESOURCES: u8 = 6;
-pub const N: u8 = 7;
+pub const ECON_UNIONS: u8 = 7;
+pub const MIL_UNIONS: u8 = 8;
+pub const N: u8 = 9;
+// a nation in no union of the kind shown
+const NO_UNION: [u8; 3] = [86, 92, 104];
 
 // natural resources: id (in data/resources.json for the mined ones), name, unit, how many base units the
 // file's figures are in, an indicative price per base unit (USD) to weigh them against each other, and whether
@@ -452,6 +457,23 @@ impl App {
                         })
                         .collect(),
                 )
+            }
+            ECON_UNIONS | MIL_UNIONS => {
+                let kind = if m == ECON_UNIONS { crate::unions::ECON } else { crate::unions::MIL };
+                // each nation's colour: its first union of that kind (in the order of unions.rs)
+                let mut col = vec![NO_UNION; self.w.nations.len()];
+                for (u, x) in self.s.g.unions.iter().enumerate().rev() {
+                    let d = self.s.udef(u);
+                    if d.kind != kind {
+                        continue;
+                    }
+                    for &o in &x.members {
+                        if let Some(c) = col.get_mut(o as usize) {
+                            *c = d.col;
+                        }
+                    }
+                }
+                Some((0..n).map(|r| col.get(self.region_owner(r) as usize).copied().unwrap_or(NO_UNION)).collect())
             }
             DISPUTED => {
                 let nn = &self.w.nations;

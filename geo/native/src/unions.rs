@@ -1,0 +1,391 @@
+// Economic and military unions: the real blocs of 2026 (the EU, the EAEU, USMCA, Mercosur, ASEAN, the GCC,
+// ECOWAS, the EAC, SACU, the Andean Community, EFTA, CARICOM; NATO, the CSTO, the Alliance of Sahel States,
+// ANZUS, the US treaty allies in Asia, the Russia-North Korea treaty). Members can change: the player joins
+// and leaves, a member that attacks a fellow member of a military union is thrown out, a nation with no land
+// left drops out.
+//
+// What membership does (econ.rs uses these):
+// - economic union: access to the partners' market lifts productivity (a level effect that builds up over
+//   ~5 years: 10 % x sqrt(the partners' share of the world economy) — the EU single market is worth ~4 % of
+//   GDP to a member, close to the estimates of its gains and of what Brexit cost Britain); a customs union
+//   also spares its members most of the damage of their tariffs (their trade is mostly inside); partners never
+//   sanction each other; their business cycles move together (a third of the partners' output gap passes
+//   on); a common budget (EU) takes ~0.5 % of GDP from the richest members and pays the poorer ones up to
+//   3 % in structural funds, which are invested;
+// - military union: an attack on a member is an attack on all (the computer members declare war on the
+//   aggressor; a member that attacks fights alone), the partners' strength deters attackers, investors fear a war less (half the war penalty on
+//   investment and on the debt's rate), and members are held to a defence target (NATO: 2 % of GDP in 2025
+//   rising to 3.5 % by 2035 — the Hague summit).
+use crate::sim::Sim;
+use serde::{Deserialize, Serialize};
+
+pub const ECON: u8 = 0;
+pub const MIL: u8 = 1;
+
+pub struct UDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub short: &'static str,
+    pub kind: u8,
+    pub col: [u8; 3],
+    // members at the start (ISO codes)
+    pub members: &'static str,
+    // continents a nation must be on to join (nations.json "c", comma-separated)
+    pub cont: &'static str,
+    // a customs union (one tariff to the world), a common budget with transfers
+    pub customs: bool,
+    pub budget: bool,
+    // military: the side (1 the West, 2 Russia and its partners, 0 neither); defence target (% of GDP)
+    pub side: u8,
+    pub defence: f64,
+    pub about: &'static str,
+}
+const fn u(
+    id: &'static str, name: &'static str, short: &'static str, kind: u8, col: [u8; 3], members: &'static str, cont: &'static str, customs: bool,
+    budget: bool, side: u8, defence: f64, about: &'static str,
+) -> UDef {
+    UDef { id, name, short, kind, col, members, cont, customs, budget, side, defence, about }
+}
+pub const DEFS: &[UDef] = &[
+    u("eu", "Европейский союз", "ЕС", ECON, [46, 92, 214], "at be bg hr cy cz dk ee fi fr de gr hu ie it lv lt lu mt nl pl pt ro sk si es se", "Europe", true, true, 0, 0.0,
+        "Единый рынок 27 стран, таможенный союз и общий бюджет: богатые платят взносы, бедные получают фонды"),
+    u("eaeu", "Евразийский экономический союз", "ЕАЭС", ECON, [208, 52, 52], "ru by kz kg am", "Europe,Asia", true, false, 0, 0.0,
+        "Таможенный союз и общий рынок труда вокруг России"),
+    u("usmca", "Соглашение США–Мексика–Канада", "USMCA", ECON, [64, 140, 220], "us ca mx", "North America", false, false, 0, 0.0,
+        "Зона свободной торговли Северной Америки (бывшая НАФТА)"),
+    u("mercosur", "Меркосур", "Меркосур", ECON, [40, 170, 90], "ar br py uy bo", "South America", true, false, 0, 0.0,
+        "Общий рынок юга Южной Америки (Венесуэла приостановлена)"),
+    u("asean", "АСЕАН", "АСЕАН", ECON, [250, 190, 40], "bn kh id la my mm ph sg th vn tl", "Asia", false, false, 0, 0.0,
+        "Зона свободной торговли Юго-Восточной Азии (Восточный Тимор принят в 2025)"),
+    u("gcc", "Совет сотрудничества арабских государств Персидского залива", "ССАГПЗ", ECON, [30, 150, 140], "sa ae qa kw om bh", "Asia", true, false, 0, 0.0,
+        "Таможенный союз нефтяных монархий Залива"),
+    u("ecowas", "ЭКОВАС", "ЭКОВАС", ECON, [150, 90, 200], "ng gh sn ci bj tg gm gn lr sl gw cv", "Africa", true, false, 0, 0.0,
+        "Экономическое сообщество Западной Африки (Мали, Буркина-Фасо и Нигер вышли в 2025)"),
+    u("eac", "Восточноафриканское сообщество", "ВАС", ECON, [230, 120, 40], "ke tz ug rw bi ss cd so", "Africa", true, false, 0, 0.0,
+        "Таможенный союз и общий рынок Восточной Африки"),
+    u("sacu", "Южноафриканский таможенный союз", "ЮАТС", ECON, [120, 180, 60], "za bw na ls sz", "Africa", true, true, 0, 0.0,
+        "Старейший таможенный союз мира: общие пошлины делятся в пользу малых членов"),
+    u("can", "Андское сообщество", "АС", ECON, [200, 70, 140], "co ec pe bo", "South America", true, false, 0, 0.0,
+        "Таможенный союз андских стран"),
+    u("efta", "Европейская ассоциация свободной торговли", "ЕАСТ", ECON, [120, 170, 230], "ch no is li", "Europe", false, false, 0, 0.0,
+        "Свободная торговля; через Европейское экономическое пространство — доступ к рынку ЕС"),
+    u("caricom", "Карибское сообщество", "КАРИКОМ", ECON, [40, 190, 200], "jm tt bb bs gy sr ht bz lc vc gd dm ag kn", "North America,South America", true, false, 0, 0.0,
+        "Общий рынок карибских стран"),
+    u("nato", "Организация Североатлантического договора", "НАТО", MIL, [40, 90, 200], "al be bg ca hr cz dk ee fi fr de gr hu is it lv lt lu me nl mk no pl pt ro sk si es se tr gb us",
+        "Europe,North America", false, false, 1, 2.0, "Статья 5: нападение на одного — нападение на всех. Цель по обороне: 2% ВВП, к 2035 году — 3,5%"),
+    u("csto", "Организация Договора о коллективной безопасности", "ОДКБ", MIL, [200, 50, 50], "ru by kz kg tj", "Europe,Asia", false, false, 2, 0.0,
+        "Военный союз вокруг России (Армения заморозила участие)"),
+    u("aes", "Альянс государств Сахеля", "АГС", MIL, [200, 150, 50], "ml bf ne", "Africa", false, false, 0, 0.0,
+        "Пакт о взаимной обороне военных правительств Сахеля (2023)"),
+    u("anzus", "Тихоокеанский договор безопасности", "АНЗЮС", MIL, [60, 160, 200], "au nz us", "Oceania", false, false, 1, 0.0,
+        "Союз Австралии, Новой Зеландии и США"),
+    u("usasia", "Договоры США о безопасности в Азии", "Союзники США в Азии", MIL, [90, 120, 230], "us jp kr ph", "Asia", false, false, 1, 0.0,
+        "Договоры о взаимной обороне США с Японией, Южной Кореей и Филиппинами"),
+    u("rukp", "Договор о всеобъемлющем стратегическом партнёрстве России и КНДР", "Россия–КНДР", MIL, [150, 40, 60], "ru kp", "Asia,Europe", false, false, 2, 0.0,
+        "Взаимная военная помощь при нападении (2024)"),
+];
+
+// a union's members now (Game.unions, by the id of its definition)
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UState {
+    pub id: String,
+    pub members: Vec<u16>,
+}
+
+pub fn def(id: &str) -> Option<&'static UDef> {
+    DEFS.iter().find(|d| d.id == id)
+}
+
+impl Sim {
+    // the unions of a new game (and of a game saved before they existed)
+    pub fn unions_init(&mut self) {
+        for d in DEFS {
+            if self.g.unions.iter().any(|x| x.id == d.id) {
+                continue;
+            }
+            let mut members = Vec::new();
+            for code in d.members.split_whitespace() {
+                // the nation that is the country (not an island territory with the same code)
+                let best = (0..self.w.nations.len())
+                    .filter(|&i| self.w.nations[i].iso == code && self.w.nations[i].par.is_none())
+                    .max_by(|&a, &b| self.w.nations[a].gdp.partial_cmp(&self.w.nations[b].gdp).unwrap_or(std::cmp::Ordering::Equal));
+                if let Some(i) = best {
+                    members.push(i as u16);
+                }
+            }
+            self.g.unions.push(UState { id: d.id.to_string(), members });
+        }
+    }
+    pub fn udef(&self, u: usize) -> &'static UDef {
+        def(&self.g.unions[u].id).unwrap_or(&DEFS[0])
+    }
+    // the unions of a kind a nation belongs to
+    pub fn unions_of(&self, o: u16, kind: u8) -> Vec<usize> {
+        (0..self.g.unions.len()).filter(|&u| self.udef(u).kind == kind && self.g.unions[u].members.contains(&o)).collect()
+    }
+    pub fn same_union(&self, a: u16, b: u16, kind: u8) -> bool {
+        self.g.unions.iter().enumerate().any(|(u, x)| self.udef(u).kind == kind && x.members.contains(&a) && x.members.contains(&b))
+    }
+    pub fn union_gdp(&self, u: usize) -> f64 {
+        self.g.unions[u].members.iter().filter(|&&m| !self.terr(m).is_empty()).map(|&m| self.income(m)).sum()
+    }
+    fn world_gdp(&self) -> f64 {
+        self.nations().iter().map(|&x| self.income(x)).sum::<f64>().max(1.0)
+    }
+    // the partners' share of the world economy in the best economic union of `o` (0: none), and whether that
+    // union is a customs union
+    pub fn union_market(&self, o: u16) -> (f64, bool) {
+        let w = self.world_gdp();
+        let mut best = (0.0, false);
+        for u in self.unions_of(o, ECON) {
+            let m = (self.union_gdp(u) - self.income(o)).max(0.0) / w;
+            if m > best.0 {
+                best = (m, self.udef(u).customs);
+            }
+        }
+        best
+    }
+    // productivity level the union's market is worth (fraction: 0.04 = +4 %)
+    pub fn union_level(&self, o: u16) -> f64 {
+        0.10 * self.union_market(o).0.sqrt()
+    }
+    // the share of the damage of tariffs a customs union spares (its trade is mostly inside)
+    pub fn union_tariff_relief(&self, o: u16) -> f64 {
+        let (m, cu) = self.union_market(o);
+        if cu {
+            (m * 3.5).min(0.6)
+        } else {
+            (m * 1.5).min(0.3)
+        }
+    }
+    // the common budget: what the union pays this member (+) or takes from it (−), % of GDP
+    pub fn union_transfer(&self, o: u16) -> f64 {
+        let mut t = 0.0;
+        for u in self.unions_of(o, ECON) {
+            if !self.udef(u).budget {
+                continue;
+            }
+            let ms: Vec<u16> = self.g.unions[u].members.iter().copied().filter(|&m| !self.terr(m).is_empty()).collect();
+            let pop: f64 = ms.iter().map(|&m| self.pop_of(m)).sum::<f64>().max(1.0);
+            let avg = ms.iter().map(|&m| self.income(m)).sum::<f64>() * 1e6 / pop;
+            let pc = self.gdp_pc(o);
+            if avg > 0.0 && ms.len() > 1 {
+                t += (2.2 * (1.0 - pc / avg)).clamp(-0.5, 3.0);
+            }
+        }
+        t
+    }
+    // the partners' output gap, weighted by their GDP (business cycles travel inside a union)
+    pub fn union_gap(&self, o: u16) -> f64 {
+        let (mut s, mut w) = (0.0, 0.0);
+        for u in self.unions_of(o, ECON) {
+            for &m in &self.g.unions[u].members {
+                if m == o || self.terr(m).is_empty() {
+                    continue;
+                }
+                if let Some(b) = self.bud(m) {
+                    let g = self.income(m);
+                    s += b.gap * g;
+                    w += g;
+                }
+            }
+        }
+        if w > 0.0 {
+            s / w
+        } else {
+            0.0
+        }
+    }
+    // the defence target of the military unions of `o` (% of GDP; NATO: 2 % in 2025 to 3.5 % in 2035)
+    pub fn defence_target(&self, o: u16) -> f64 {
+        let year = 2026.0 + self.g.day as f64 / 365.0;
+        self.unions_of(o, MIL)
+            .iter()
+            .map(|&u| {
+                let d = self.udef(u).defence;
+                if d > 0.0 && self.udef(u).id == "nato" {
+                    (2.0 + 0.15 * (year - 2025.0)).min(3.5)
+                } else {
+                    d
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+    // what the military partners can put into a war for `o`
+    pub fn union_cover(&self, o: u16) -> f64 {
+        let mut seen = std::collections::HashSet::new();
+        let mut m = 0.0;
+        for u in self.unions_of(o, MIL) {
+            for &x in &self.g.unions[u].members {
+                if x != o && !self.terr(x).is_empty() && seen.insert(x) {
+                    m += self.war_pot(x);
+                }
+            }
+        }
+        m
+    }
+    // stronger partners behind it: investors and lenders fear a war half as much
+    pub fn union_shield(&self, o: u16) -> bool {
+        self.union_cover(o) > self.war_pot(o)
+    }
+
+    // ---------------- a war on a member ----------------
+    // `a` attacked `v`: a fellow member that attacks is thrown out; the other members of the victim's military
+    // unions declare war on the aggressor (the player is called to arms instead)
+    pub fn call_allies(&mut self, a: u16, v: u16) {
+        let p = self.g.player;
+        let mut join: Vec<(u16, &'static str)> = Vec::new();
+        for u in self.unions_of(v, MIL) {
+            let d = self.udef(u);
+            if self.g.unions[u].members.contains(&a) {
+                self.g.unions[u].members.retain(|&m| m != a);
+                let s = format!("{}: {} исключена из союза за нападение на союзника ({}).", d.short, self.nm(a), self.nm(v));
+                self.add_log(s.clone());
+                self.toast(s);
+                continue;
+            }
+            for &m in &self.g.unions[u].members {
+                if m != v && m != a && !self.terr(m).is_empty() && !self.at_war(m, a) && !join.iter().any(|x| x.0 == m) && !self.is_pup_of(m, a) {
+                    join.push((m, d.short));
+                }
+            }
+        }
+        for (m, short) in join {
+            if m == p {
+                let s = format!("{}: союзник {} атакован ({}). Вы можете вступить в войну на его стороне.", short, self.nm(v), self.nm(a));
+                self.add_log(s.clone());
+                self.toast(s);
+                continue;
+            }
+            if self.at_war(m, a) {
+                continue;
+            }
+            let s = format!("{}: {} вступает в войну против {} на стороне {}.", short, self.nm(m), self.nm(a), self.nm(v));
+            self.add_log(s);
+            self.declare_war_raw(m, a);
+        }
+    }
+
+    // ---------------- every month ----------------
+    pub fn unions_month(&mut self) {
+        if self.g.unions.is_empty() {
+            self.unions_init();
+        }
+        let gone: Vec<u16> = self.g.unions.iter().flat_map(|x| x.members.iter().copied()).filter(|&m| self.terr(m).is_empty()).collect();
+        for x in self.g.unions.iter_mut() {
+            x.members.retain(|m| !gone.contains(m));
+        }
+        // the player is held to the defence target: allies cool when the player spends far less
+        let p = self.g.player;
+        let t = self.defence_target(p);
+        if t > 0.0 {
+            let def = self.bud(p).map(|b| b.spend[0] + b.spend[1]).unwrap_or(0.0);
+            if def < t - 0.3 {
+                let partners: Vec<u16> = self.unions_of(p, MIL).iter().flat_map(|&u| self.g.unions[u].members.clone()).filter(|&m| m != p).collect();
+                for m in partners {
+                    let r = self.g.rel.entry(m).or_insert(0.0);
+                    *r = (*r - 0.15 * (t - def)).max(-100.0);
+                }
+            }
+        }
+    }
+
+    // ---------------- the player joins or leaves ----------------
+    // what stands between the player and membership: [condition, met]
+    pub fn join_conditions(&self, u: usize) -> Vec<(String, bool)> {
+        let p = self.g.player;
+        let d = self.udef(u);
+        let ms: Vec<u16> = self.g.unions[u].members.iter().copied().filter(|&m| !self.terr(m).is_empty()).collect();
+        let mut out = Vec::new();
+        let cont = &self.w.nations[p as usize].c;
+        out.push((format!("Страна в регионе союза ({})", cont_names(d.cont)), d.cont.split(',').any(|c| c == cont)));
+        let state = matches!(self.kind(p), crate::standing::Kind::State | crate::standing::Kind::Partial);
+        out.push(("Признанное государство".into(), state));
+        out.push(("Не воюет ни с одним членом".into(), !ms.iter().any(|&m| self.at_war(p, m))));
+        // the members' view, weighted by their GDP
+        let (mut s, mut w) = (0.0, 0.0);
+        for &m in &ms {
+            let g = self.income(m);
+            s += self.view_of(m, p).0 * g;
+            w += g;
+        }
+        let view = if w > 0.0 { s / w } else { 0.0 };
+        let need = if d.kind == MIL { 15.0 } else { 0.0 };
+        out.push((format!("Члены союза относятся к вам хорошо (сейчас {:+.0}, нужно {:+.0})", view, need), view >= need));
+        // a nation keeps to one side and one customs union
+        if d.kind == MIL {
+            let other = self.unions_of(p, MIL).into_iter().any(|x| self.udef(x).side != d.side);
+            out.push(("Не состоит в военном союзе другого лагеря".into(), !other));
+        } else if d.customs {
+            let other = self.unions_of(p, ECON).into_iter().any(|x| self.udef(x).customs);
+            out.push(("Не состоит в другом таможенном союзе".into(), !other));
+        }
+        let stab = self.g.nat[p as usize].stab;
+        let b = self.bud(p);
+        match d.id {
+            "eu" => {
+                let infl = b.map(|b| b.infl).unwrap_or(0.0);
+                out.push((format!("Стабильность от 50% (сейчас {:.0}%)", stab), stab >= 50.0));
+                out.push((format!("Инфляция не выше 10% (сейчас {:.1}%)", infl).replace('.', ","), infl <= 10.0));
+                out.push(("Нет санкций против вас".into(), b.map_or(true, |b| b.sanc < 0.05)));
+            }
+            "nato" => {
+                let def = b.map(|b| b.spend[0] + b.spend[1]).unwrap_or(0.0);
+                out.push(("Нет идущих войн".into(), self.g.war.is_empty()));
+                out.push((format!("Оборона от 1,5% ВВП (сейчас {:.1}%)", def).replace('.', ","), def >= 1.5));
+            }
+            _ => {}
+        }
+        out
+    }
+    pub fn union_cmd(&mut self, u: usize, join: bool) {
+        if u >= self.g.unions.len() {
+            return;
+        }
+        let p = self.g.player;
+        let d = self.udef(u);
+        let member = self.g.unions[u].members.contains(&p);
+        let partners: Vec<u16> = self.g.unions[u].members.iter().copied().filter(|&m| m != p).collect();
+        if join && !member {
+            if let Some((c, _)) = self.join_conditions(u).into_iter().find(|x| !x.1) {
+                self.toast(format!("Нельзя вступить ({}): {}", d.short, c.to_lowercase()));
+                return;
+            }
+            self.g.unions[u].members.push(p);
+            for m in partners {
+                let r = self.g.rel.entry(m).or_insert(0.0);
+                *r = (*r + 10.0).min(100.0);
+            }
+            let s = format!("Вы вступили в союз: {} ({}).", d.name, d.short);
+            self.add_log(s.clone());
+            self.toast(s);
+        } else if !join && member {
+            self.g.unions[u].members.retain(|&m| m != p);
+            for m in partners {
+                let r = self.g.rel.entry(m).or_insert(0.0);
+                *r = (*r - 15.0).max(-100.0);
+            }
+            self.g.nat[p as usize].stab = (self.g.nat[p as usize].stab - 2.0).max(0.0);
+            let s = format!("Вы вышли из союза: {} ({}). Его члены недовольны.", d.name, d.short);
+            self.add_log(s.clone());
+            self.toast(s);
+        }
+        self.dirty_ui = true;
+    }
+}
+
+pub fn cont_names(c: &str) -> String {
+    c.split(',')
+        .map(|x| match x {
+            "Europe" => "Европа",
+            "Asia" => "Азия",
+            "Africa" => "Африка",
+            "North America" => "Северная Америка",
+            "South America" => "Южная Америка",
+            "Oceania" => "Океания",
+            _ => x,
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}

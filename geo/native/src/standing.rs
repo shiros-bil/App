@@ -101,7 +101,11 @@ impl Sim {
     }
     fn friends(&self, a: u16, b: u16) -> bool {
         let p = self.g.player;
-        (a == p && self.g.allies.contains(&b)) || (b == p && self.g.allies.contains(&a)) || (self.bloc(a) != 0 && self.bloc(a) == self.bloc(b))
+        (a == p && self.g.allies.contains(&b))
+            || (b == p && self.g.allies.contains(&a))
+            || (self.bloc(a) != 0 && self.bloc(a) == self.bloc(b))
+            || self.same_union(a, b, crate::unions::MIL)
+            || self.same_union(a, b, crate::unions::ECON)
     }
     fn at_war_pair(&self, a: u16, b: u16) -> bool {
         let p = self.g.player;
@@ -216,8 +220,9 @@ impl Sim {
         let mut big: Vec<u16> = self.nations();
         big.sort_by(|a, b| self.income(*b).partial_cmp(&self.income(*a)).unwrap_or(std::cmp::Ordering::Equal));
         let mut hostile = 0.0;
+        // partners in an economic union never sanction each other (the single market stays open)
         for &x in big.iter().filter(|&&x| x != o).take(25) {
-            if self.view_of(x, o).0 < -50.0 {
+            if self.view_of(x, o).0 < -50.0 && !self.same_union(x, o, crate::unions::ECON) {
                 hostile += self.income(x);
             }
         }

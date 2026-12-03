@@ -254,6 +254,12 @@ pub struct Budget {
     pub d0: f64,
     #[serde(default)]
     pub h0: f64,
+    // the productivity an economic union's market has added so far (fraction; −1: not set yet)
+    #[serde(default = "unset")]
+    pub ul: f64,
+}
+fn unset() -> f64 {
+    -1.0
 }
 impl Budget {
     // a function's spending (% of GDP) from its lines
@@ -325,6 +331,7 @@ impl Default for Budget {
             eff: 0.0,
             d0: 0.0,
             h0: 0.0,
+            ul: -1.0,
         }
     }
 }
@@ -424,6 +431,7 @@ impl Sim {
     // budget saved by an older version of the game)
     pub fn econ_init_all(&mut self) {
         self.market_init();
+        self.unions_init();
         let n = self.w.nations.len();
         if self.g.econ.len() < n {
             self.g.econ.resize(n, None);
@@ -537,7 +545,9 @@ impl Sim {
             b.h0 = self.human_target(&b);
             b.capital = b.g(INFRA) / 3.5;
         }
-        // productivity calibrated so the production function gives today's non-commodity GDP
+        // productivity calibrated so the production function gives today's non-commodity GDP (what a union's
+        // market adds is already in it)
+        b.ul = self.union_level(o);
         b.gap = 0.0;
         b.nonres = (gdp - self.nation_rva(o)).max(gdp * 0.05);
         self.recalibrate(&mut b, o);
@@ -624,7 +634,14 @@ impl Sim {
             .collect()
     }
     pub fn revenue(&self, b: &Budget, o: u16) -> f64 {
-        self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0
+        self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0 + self.union_funds(o)
+    }
+    // structural funds from a union's common budget (millions a year; unions.rs), and the contribution to it
+    pub fn union_funds(&self, o: u16) -> f64 {
+        self.income(o) * self.union_transfer(o).max(0.0) / 100.0
+    }
+    pub fn union_fee(&self, o: u16) -> f64 {
+        self.income(o) * (-self.union_transfer(o)).max(0.0) / 100.0
     }
     // what the mining tax brings
     pub fn res_rent(&self, o: u16) -> f64 {
@@ -656,12 +673,12 @@ impl Sim {
         }
     }
     pub fn spending(&self, b: &Budget, o: u16) -> f64 {
-        (0..NSPEND).map(|k| self.budget_line_cost(b, o, k)).sum()
+        (0..NSPEND).map(|k| self.budget_line_cost(b, o, k)).sum::<f64>() + self.union_fee(o)
     }
-    // tax burden, % of GDP
+    // tax burden, % of GDP (taxes and fees: not the union's funds)
     pub fn tax_burden(&self, b: &Budget, o: u16) -> f64 {
         let gdp = self.income(o).max(1.0);
-        self.revenue(b, o) / gdp * 100.0
+        (self.revenue(b, o) - self.union_funds(o)) / gdp * 100.0
     }
     // pensions and benefits an ageing population needs, % of GDP (OECD: ~0.45 points per point of 65+)
     pub fn social_need(&self, b: &Budget) -> f64 {
@@ -674,7 +691,8 @@ impl Sim {
         let dg = b.debt / gdp * 100.0;
         // markets look at the primary deficit (before interest): otherwise interest would feed on itself
         let deficit = ((b.exp - b.rev) / gdp * 100.0).max(0.0);
-        let war = if self.at_war_any(o) { 1.5 } else { 0.0 };
+        // at war: lenders fear less for a nation with stronger military allies behind it
+        let war = if self.at_war_any(o) { if self.union_shield(o) { 0.75 } else { 1.5 } } else { 0.0 };
         // after a default the markets charge a lot more for years
         let burnt = if b.default_until > self.g.day { 6.0 } else { 0.0 };
         // the steep premium starts past ~100 % of GDP, or past the debt this state already carries (Japan
@@ -702,6 +720,8 @@ impl Sim {
         let mut t = (self.deficit_pct(b, o) - 2.0).clamp(-8.0, 10.0) * if dg > 100.0 { 0.15 } else { 0.4 };
         t -= (real_rate - 2.0).max(-4.0) * 0.25;
         t += (stab - 60.0) * 0.03;
+        // the partners' boom or slump spills over inside an economic union
+        t += 0.3 * self.union_gap(o);
         // sanctions bite as hard as the share of the world economy that imposes them (a full blockade ~ -5 %)
         t -= 5.0 * b.sanc;
         // dearer imported fuel and metals take spending power away (a terms-of-trade shock)
@@ -720,7 +740,7 @@ impl Sim {
         let popg = (b.birth - b.death) / 1000.0;
         let ageing = -0.02 * (b.age[2] - 0.15).max(0.0) * 10.0;
         let dh = self.human_target(b) / b.human.max(0.1) - 1.0;
-        let (cust, subs) = self.policy_tfp(b);
+        let (cust, subs) = self.policy_tfp(b, o);
         let da = self.tfp_growth(b, o) - cust - subs;
         let gap_move = (self.gap_target(b, o) - b.gap) * 0.85;
         let p = &self.g.market.price;
@@ -750,6 +770,17 @@ impl Sim {
         if b.sanc > 0.02 {
             f.push(("Санкции", -5.0 * b.sanc * 0.85));
         }
+        // a union's market builds up (or, after leaving, fades) over ~5 years; its funds are invested
+        if b.ul >= 0.0 {
+            let du = (self.union_level(o) - b.ul) / 60.0 * 12.0 * 100.0;
+            if du.abs() > 0.005 {
+                f.push(("Экономический союз (рынок)", du));
+            }
+        }
+        let funds = self.union_funds(o);
+        if funds > 0.0 {
+            f.push(("Фонды союза (инвестиции)", ALPHA * funds / b.k.max(1.0) * 100.0));
+        }
         f
     }
     fn human_target(&self, b: &Budget) -> f64 {
@@ -762,10 +793,11 @@ impl Sim {
     }
     // productivity effects of trade and industrial policy: tariffs cut trade (~-0.06 pt a year per point above
     // 4 %), subsidies help a little (and less the more is spent)
-    fn policy_tfp(&self, b: &Budget) -> (f64, f64) {
+    fn policy_tfp(&self, b: &Budget, o: u16) -> (f64, f64) {
         let t = |k: usize| b.tax.get(k).copied().unwrap_or(0.0);
         let s = |k: usize| b.spend.get(k).copied().unwrap_or(0.0);
-        let cust = -(t(T_CUST) - 4.0) * 0.0006;
+        // inside a customs union most trade is with the partners and pays no tariff
+        let cust = -(t(T_CUST) - 4.0) * 0.0006 * (1.0 - self.union_tariff_relief(o));
         let subs = (s(L_IND).sqrt() - 0.63) * 0.002 + (s(L_AGRI).sqrt() - 0.63) * 0.0008;
         (cust, subs)
     }
@@ -781,7 +813,7 @@ impl Sim {
         let tax = -(self.tax_burden(b, o) - 30.0).max(0.0) * 0.0004;
         // the rich leave and stop investing when the top income tax or a wealth tax is high
         let top = -(b.tax[T_HIGH] - 35.0).max(0.0) * 0.0002 - b.tax[T_WEALTH] * 0.0015;
-        let (cust, subs) = self.policy_tfp(b);
+        let (cust, subs) = self.policy_tfp(b, o);
         0.01 + catch + sci + inst + infl + tax + top + cust + subs
     }
     // a month of a nation's economy
@@ -837,11 +869,19 @@ impl Sim {
         let stab = self.g.nat[o as usize].stab;
         // ... and the taxes on profit, dividends and wealth, and the state's own borrowing at home
         let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.15 * (b.tax[T_CORP] - 20.0) - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0)
-            - if self.at_war_any(o) { 3.0 } else { 0.0 })
+            - if self.at_war_any(o) { if self.union_shield(o) { 1.5 } else { 3.0 } } else { 0.0 })
         .clamp(5.0, 45.0);
         b.inv += (inv_t - b.inv) * 0.05;
         // capital, human capital, public capital, productivity
-        b.k += ((b.inv + b.g(INFRA)) / 100.0 * gdp - DEPREC * b.k) / 12.0;
+        b.k += ((b.inv + b.g(INFRA)) / 100.0 * gdp + self.union_funds(o) - DEPREC * b.k) / 12.0;
+        // a union's market: productivity moves a sixtieth of the way to what it is worth each month
+        let ut = self.union_level(o);
+        if b.ul < 0.0 {
+            b.ul = ut;
+        }
+        let nl = b.ul + (ut - b.ul) / 60.0;
+        b.tfp *= (1.0 + nl) / (1.0 + b.ul);
+        b.ul = nl;
         b.human += (self.human_target(&b) - b.human) / 120.0;
         b.capital += (b.g(INFRA) / 3.5 - b.capital) / 60.0;
         b.tfp *= 1.0 + self.tfp_growth(&b, o) / 12.0;
@@ -981,6 +1021,11 @@ impl Sim {
         } else if b.spend[L_DEF] > 4.0 {
             b.spend[L_DEF] -= 0.05;
         }
+        // a military union's defence target (NATO): members creep toward it
+        let dt = self.defence_target(o);
+        if dt > 0.0 && b.spend[L_DEF] + b.spend[L_INTEL] < dt {
+            b.spend[L_DEF] = (b.spend[L_DEF] + 0.02).min(LINES[L_DEF].max);
+        }
     }
     // a month of every nation's economy
     pub fn econ_month_all(&mut self) {
@@ -988,6 +1033,7 @@ impl Sim {
             self.econ_init_all();
         }
         self.market_month();
+        self.unions_month();
         for o in self.nations() {
             self.econ_month(o);
         }

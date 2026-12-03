@@ -225,6 +225,9 @@ pub struct Game {
     // every nation's budget, taxes, debt, production and demography (econ.rs), by nation index
     #[serde(default)]
     pub econ: Vec<Option<crate::econ::Budget>>,
+    // economic and military unions and their members (unions.rs)
+    #[serde(default)]
+    pub unions: Vec<crate::unions::UState>,
     // world commodity markets (econ.rs) and what each region's mines and wells added to its GDP last month
     #[serde(default)]
     pub market: crate::econ::Market,
@@ -1051,6 +1054,8 @@ impl Sim {
                 self.g.nat[me as usize].stab -= 4.0;
                 // the world will judge it, each nation by its own interests (standing.rs)
                 self.note_aggression(me, x);
+                // the victim's military allies come to its aid (unions.rs)
+                self.call_allies(me, x);
                 let s = format!("Вы объявили войну: {}!", self.nm(x));
                 self.add_log(s);
                 self.own_ver += 1;

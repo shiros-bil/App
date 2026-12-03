@@ -20,6 +20,7 @@ pub mod sim;
 pub mod standing;
 pub mod terrain;
 pub mod topo;
+pub mod unions;
 pub mod world;
 pub mod zones;
 

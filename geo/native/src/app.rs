@@ -1024,6 +1024,7 @@ impl App {
           "tabs":[{"id":"overview","name":"Обзор","icon":"globe","body":self.overview_json()},{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
                   {"id":"population","name":"Население","icon":"users","body":population},
                   {"id":"internal","name":"Внутренняя политика","icon":"crown","body":internal},{"id":"diplomacy","name":"Дипломатия","icon":"handshake","body":diplomacy},
+                  {"id":"unions","name":"Союзы","icon":"link","body":self.unions_json()},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
     }
     // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
@@ -1203,6 +1204,102 @@ impl App {
         json!({"rows":rows,"kpi":kpi,"ages":[b.age[0], b.age[1], b.age[2]],"hist":{"pop":histp},"social":[s.social_need(&b), b.g(3)],"note":note,"lists":[{"title":"Крупнейшие регионы","items":top}]})
     }
     // the overview tab: what the country is, its basic figures, its standing and how the great powers see it
+    // the colours of a union map: [short name, full name, "#rrggbb", members]
+    pub fn union_legend(&self, kind: u8) -> String {
+        let s = &self.s;
+        let v: Vec<Value> = (0..s.g.unions.len())
+            .filter(|&u| s.udef(u).kind == kind && !s.g.unions[u].members.is_empty())
+            .map(|u| {
+                let d = s.udef(u);
+                json!([d.short, d.name, format!("#{:02x}{:02x}{:02x}", d.col[0], d.col[1], d.col[2]), s.g.unions[u].members.len()])
+            })
+            .collect();
+        json!(v).to_string()
+    }
+    // the unions tab: every economic and military union, what it gives (or would give) the player, the
+    // conditions to join, and the button to join or leave
+    pub fn unions_json(&self) -> Value {
+        let s = &self.s;
+        let p = s.g.player;
+        let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
+        let world: f64 = s.nations().iter().map(|&x| s.income(x)).sum::<f64>().max(1.0);
+        let b = s.bud(p).cloned().unwrap_or_default();
+        let gdp = s.income(p).max(1.0);
+        let my_def = b.spend[0] + b.spend[1];
+        let item = |u: usize| -> Value {
+            let d = s.udef(u);
+            let x = &s.g.unions[u];
+            let member = x.members.contains(&p);
+            let ms: Vec<u16> = x.members.iter().copied().filter(|&m| !s.terr(m).is_empty()).collect();
+            let ug = s.union_gdp(u);
+            let mut ord = ms.clone();
+            ord.sort_by(|a, c| s.income(*c).partial_cmp(&s.income(*a)).unwrap_or(std::cmp::Ordering::Equal));
+            let flags: Vec<Value> = ord.iter().take(18).map(|&m| json!([self.flag(m), s.nm(m)])).collect();
+            let mut eff: Vec<Value> = Vec::new();
+            if d.kind == crate::unions::ECON {
+                let partners = (ug - if member { gdp } else { 0.0 }).max(0.0) / world;
+                let level = 0.10 * partners.sqrt() * 100.0;
+                if member {
+                    eff.push(json!(["Рынок партнёров", format!("+{} к производительности", pct(level)), format!("набрано {}", pct(b.ul.max(0.0) * 100.0)), 1]));
+                } else {
+                    eff.push(json!(["Рынок партнёров", format!("+{} к производительности", pct(level)), "набирается за ~5 лет после вступления", 1]));
+                }
+                let relief = if d.customs { (partners * 3.5).min(0.6) } else { (partners * 1.5).min(0.3) };
+                eff.push(json!([if d.customs { "Таможенный союз" } else { "Свободная торговля" }, format!("−{} вреда от ваших пошлин", format!("{:.0}%", relief * 100.0)), "торговля с партнёрами без пошлин", 1]));
+                if d.budget {
+                    let t = if member { s.union_transfer(p) } else {
+                        let pop: f64 = ms.iter().map(|&m| s.pop_of(m)).sum::<f64>() + s.pop_of(p);
+                        let avg = (ug + gdp) * 1e6 / pop.max(1.0);
+                        (2.2 * (1.0 - s.gdp_pc(p) / avg.max(1.0))).clamp(-0.5, 3.0)
+                    };
+                    if t >= 0.0 {
+                        eff.push(json!(["Общий бюджет", format!("+{} ВВП фондов", pct(t)), format!("${} в год, идут в инвестиции", fmt(gdp * t / 100.0)), 1]));
+                    } else {
+                        eff.push(json!(["Общий бюджет", format!("взнос {} ВВП", pct(-t)), format!("${} в год", fmt(gdp * -t / 100.0)), -1]));
+                    }
+                }
+                eff.push(json!(["Санкции партнёров", "невозможны", "единый рынок остаётся открытым", 1]));
+                eff.push(json!(["Деловой цикл", "общий с партнёрами", format!("треть их подъёма или спада передаётся вам (сейчас {:+.1}%)", if member { s.union_gap(p) } else { 0.0 }).replace('.', ","), 0]));
+            } else {
+                let cover: f64 = ms.iter().filter(|&&m| m != p).map(|&m| s.war_pot(m)).sum();
+                let own = s.war_pot(p).max(1.0);
+                eff.push(json!(["Коллективная оборона", format!("сила союзников ×{:.1} от вашей", cover / own).replace('.', ","), "при нападении на вас союзники объявят войну агрессору", 1]));
+                eff.push(json!(["Сдерживание", "+половина силы союзников", "соседи реже решаются напасть", 1]));
+                eff.push(json!(["Инвесторы и кредиторы", if cover > own { "риск войны вдвое ниже" } else { "союзники слабее вас" }, "меньше бегства инвестиций и ниже ставка в войну", if cover > own { 1 } else { 0 }]));
+                let target = if member { s.defence_target(p) } else if d.id == "nato" { (2.0 + 0.15 * (s.g.day as f64 / 365.0 + 1.0)).min(3.5) } else { d.defence };
+                if target > 0.0 {
+                    eff.push(json!(["Цель по обороне", format!("{} ВВП", pct(target)), format!("у вас {}; ниже цели союзники охладевают", pct(my_def)), if my_def >= target { 1 } else { -1 }]));
+                }
+                eff.push(json!(["Обязательства", "защищать союзников", "нападение на члена союза — исключение из него", 0]));
+            }
+            let cond: Vec<Value> = if member { Vec::new() } else { s.join_conditions(u).into_iter().map(|(t, ok)| json!([t, ok])).collect() };
+            let can = !member && cond.iter().all(|c| c[1].as_bool().unwrap_or(false));
+            json!({"i":u,"name":d.name,"short":d.short,"col":format!("#{:02x}{:02x}{:02x}", d.col[0], d.col[1], d.col[2]),"about":d.about,"member":member,
+                   "members":ms.len(),"gdp":format!("${}", fmt(ug)),"share":format!("{} мировой экономики", pct(ug / world * 100.0)),"flags":flags,"effects":eff,"cond":cond,"can":can})
+        };
+        let mut econ: Vec<(bool, f64, Value)> = Vec::new();
+        let mut mil: Vec<(bool, f64, Value)> = Vec::new();
+        for u in 0..s.g.unions.len() {
+            let v = (s.g.unions[u].members.contains(&p), s.union_gdp(u), item(u));
+            if s.udef(u).kind == crate::unions::ECON { econ.push(v) } else { mil.push(v) }
+        }
+        // the player's own unions first, then the biggest
+        for l in [&mut econ, &mut mil] {
+            l.sort_by(|a, c| c.0.cmp(&a.0).then(c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
+        }
+        let names = |k: u8| -> String {
+            let v: Vec<&str> = s.unions_of(p, k).iter().map(|&u| s.udef(u).short).collect();
+            if v.is_empty() { "нет".into() } else { v.join(", ") }
+        };
+        let tr = s.union_transfer(p);
+        let kpi = json!([
+            ["Экономические союзы", names(crate::unions::ECON), "", if s.unions_of(p, crate::unions::ECON).is_empty() { 0 } else { 1 }],
+            ["Военные союзы", names(crate::unions::MIL), "", if s.unions_of(p, crate::unions::MIL).is_empty() { 0 } else { 1 }],
+            ["Бюджет союза", if tr > 0.0 { format!("+{} ВВП", pct(tr)) } else if tr < 0.0 { format!("−{} ВВП", pct(-tr)) } else { "—".into() }, if tr > 0.0 { "фонды" } else if tr < 0.0 { "взнос" } else { "" }, if tr > 0.0 { 1 } else if tr < 0.0 { -1 } else { 0 }]
+        ]);
+        json!({"kpi":kpi,"econ":econ.into_iter().map(|x| x.2).collect::<Vec<_>>(),"mil":mil.into_iter().map(|x| x.2).collect::<Vec<_>>(),
+               "note":"Союзы видны на карте: режимы «Экономические союзы» и «Военные союзы» под мини-картой. Выход из союза злит его членов, а выгоды рынка уходят за несколько лет"})
+    }
     pub fn overview_json(&self) -> Value {
         let s = &self.s;
         let p = s.g.player;
@@ -1236,6 +1333,9 @@ impl App {
             tags.push("Под санкциями");
         }
         tags.push(s.bloc_name(p));
+        for u in s.unions_of(p, crate::unions::ECON).into_iter().chain(s.unions_of(p, crate::unions::MIL)) {
+            tags.push(s.udef(u).short);
+        }
         let rows = json!([
             ["Название", s.nm(p)],
             ["Статус", s.kind_name(p)],
@@ -1269,8 +1369,10 @@ impl App {
         let mut rev: Vec<Value> = (0..crate::econ::NTAX).map(|k| json!([crate::econ::TAXES[k].name, trev[k]])).collect();
         rev.push(json!(["Сырьевая рента", s.res_rent(p)]));
         rev.push(json!(["Прочие доходы", gdp * 0.025]));
+        rev.push(json!(["Фонды союза", s.union_funds(p)]));
         let mut exp: Vec<Value> = (0..crate::econ::NSPEND).map(|k| json!([crate::econ::LINES[k].name, s.budget_line_cost(&b, p, k)])).collect();
         exp.push(json!(["Проценты по долгу", s.interest_total(&b, p)]));
+        exp.push(json!(["Взнос в бюджет союза", s.union_fee(p)]));
         let rsum: f64 = rev.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
         let esum: f64 = exp.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
         // monthly history for the charts
@@ -1432,6 +1534,12 @@ impl App {
             }
             "close" => self.close_panel(),
             "mapmode" => self.set_map_mode(a as u8),
+            // unions: "union" u 1 joins, u 0 leaves; "unionlegend" kind: the colours of the union maps
+            "union" => {
+                self.s.union_cmd(a as usize, b != 0);
+                self.own_seen = u64::MAX;
+            }
+            "unionlegend" => return self.union_legend(a as u8),
             "mmgo" => self.center_frac(a as f32 / 10000.0, b as f32 / 10000.0),
             "scr" => return self.scr_point(a as u16, b),
             // box selection (long press and drag): the player's divisions inside the screen rectangle "x0,y0,x1,y1"
