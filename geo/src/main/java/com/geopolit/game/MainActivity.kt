@@ -527,41 +527,49 @@ class MainActivity : Activity() {
         val rest = (cols - arr.length() % cols) % cols
         repeat(rest) { r?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = u.dp(5) }) }
     }
-    // label-value lines inside a card
+    // label-value facts inside a card, as a grid of small cells (the label above, the value bold)
     private fun lines(k: LinearLayout, rows: JSONArray) {
-        for (i in 0 until rows.length()) {
+        val cells = (0 until rows.length()).map { i ->
             val r = rows.getJSONArray(i)
-            k.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(2), u.dp(8), u.dp(2), u.dp(8))
-                addView(u.text(r.optString(0), 13.5f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(u.text(r.optString(1), 14f, C.TXT, true))
-            })
-            if (i < rows.length() - 1) k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1))
+            u.col().apply {
+                background = u.bg(SCARD2, 12f, Color.TRANSPARENT)
+                setPadding(u.dp(11), u.dp(8), u.dp(10), u.dp(8))
+                addView(u.text(r.optString(0), 11.5f, C.MUT).apply { maxLines = 2 })
+                addView(u.text(r.optString(1), 14f, C.TXT, true).apply { maxLines = 2; setPadding(0, u.dp(2), 0, 0) })
+            }
         }
+        tileGrid(k, cells, if (gridCols() >= 3) 3 else 2)
     }
-    // a list of nations or regions: [flag, name, note, (number for a bar)]; bars are drawn when `bars` gives a scale
+    // a list of nations or regions as cards: [flag, name, note, (number)]; the number is drawn as a bar (from the
+    // middle when `diverging`: relations, the course of a war)
     private fun listCard(c: LinearLayout, title: String, items: JSONArray, diverging: Boolean = false) {
         val k = card(c, title)
         if (items.length() == 0) { k.addView(u.text("Нет", 13f, C.MUT)); return }
         var mx = 0.0
         for (i in 0 until items.length()) mx = maxOf(mx, Math.abs(items.getJSONArray(i).optDouble(3, 0.0)))
-        for (i in 0 until items.length()) {
+        val cells = (0 until items.length()).map { i ->
             val e = items.getJSONArray(i)
-            val line = u.col().apply { setPadding(0, u.dp(6), 0, u.dp(6)) }
-            line.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                val fl = e.optString(0)
-                if (fl.isNotEmpty()) { addView(u.flag(fl, 27, 18)); addView(u.space(10, 1)) }
-                addView(u.text(e.optString(1), 13.5f, C.TXT).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(u.text(e.optString(2), 12.5f, C.MUT, true))
-            })
-            if (e.length() > 3 && mx > 0) {
-                val n = e.optDouble(3)
-                val col = if (!diverging) C.ACC else if (n >= 0) C.GOOD else Color.rgb(255, 110, 100)
-                line.addView(BarView(this, if (diverging) n / 100.0 else n / mx, col, diverging), LinearLayout.LayoutParams(-1, u.dp(6)).apply { topMargin = u.dp(6) })
+            u.col().apply {
+                background = u.bg(SCARD2, 12f, Color.TRANSPARENT)
+                setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    val fl = e.optString(0)
+                    if (fl.isNotEmpty()) { addView(u.flag(fl, 30, 20)); addView(u.space(9, 1)) }
+                    addView(u.col().apply {
+                        addView(u.text(e.optString(1), 13.5f, C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                        val note = e.optString(2)
+                        if (note.isNotEmpty()) addView(u.text(note, 11f, C.MUT).apply { maxLines = 2 })
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+                if (e.length() > 3 && mx > 0) {
+                    val n = e.optDouble(3)
+                    val col = if (!diverging) C.ACC else if (n >= 0) C.GOOD else Color.rgb(255, 110, 100)
+                    addView(BarView(this@MainActivity, if (diverging) n / 100.0 else n / mx, col, diverging), LinearLayout.LayoutParams(-1, u.dp(5)).apply { topMargin = u.dp(7) })
+                }
             }
-            k.addView(line)
         }
+        tileGrid(k, cells, if (gridCols() >= 3) 3 else 2)
     }
     // a ring with its legend, from [name, value] pairs
     private fun ringCard(k: LinearLayout, arr: JSONArray, total: String, sub: String) {
@@ -878,98 +886,98 @@ class MainActivity : Activity() {
     private fun debtCards(c: LinearLayout, d: JSONObject) {
         val cr = d.optJSONArray("creditors") ?: JSONArray()
         if (cr.length() > 0) ringCard(card(c, "Кому мы должны"), cr, d.optString("total"), "госдолг")
+        fun btn(text: String, col: Int, txt: Int, desc: String, onClick: () -> Unit) = u.text(text, 12.5f, txt, true).apply {
+            gravity = Gravity.CENTER; setPadding(u.dp(10), u.dp(7), u.dp(10), u.dp(7))
+            background = u.bg(col, 10f, Color.TRANSPARENT); contentDescription = desc; setOnClickListener { onClick() }
+        }
+        fun cell(fill: LinearLayout.() -> Unit) = u.col().apply { background = u.bg(SCARD2, 12f, Color.TRANSPARENT); setPadding(u.dp(11), u.dp(9), u.dp(10), u.dp(10)); fill() }
+        // loans: one card each, with repay and default
         val loans = d.optJSONArray("loans") ?: JSONArray()
         val lk = card(c, "Займы", if (loans.length() == 0) "кроме старого рыночного долга займов нет" else "выплачиваются равными долями каждый месяц")
-        for (i in 0 until loans.length()) {
-            val l = loans.getJSONObject(i)
-            val line = u.col().apply { setPadding(0, u.dp(8), 0, u.dp(8)) }
-            line.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                val fl = l.optString("flag")
-                if (fl.isNotEmpty()) { addView(u.flag(fl, 27, 18)); addView(u.space(10, 1)) }
-                addView(u.col().apply {
-                    addView(u.text(l.optString("kind") + " · " + l.optString("who"), 13.5f, C.TXT, true).apply { maxLines = 2 })
-                    addView(u.text(l.optString("rate") + " годовых · осталось " + l.optString("left") + if (l.optBoolean("broke")) " · условие МВФ нарушено" else "", 11.5f, if (l.optBoolean("broke")) Color.rgb(255, 120, 100) else C.MUT).apply { maxLines = 2 })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(u.text(l.optString("amount"), 14f, C.TXT, true))
-            })
-            val idx = l.optInt("i")
-            line.addView(u.row(
-                chip("Погасить", false, "brepayloan_$idx") { stateCmd("brepayloan", idx.toLong(), 0) },
-                u.text("Дефолт", 13f, Color.rgb(255, 150, 140), true).apply {
-                    gravity = Gravity.CENTER; setPadding(u.dp(14), u.dp(8), u.dp(14), u.dp(8))
-                    background = u.bg(Color.argb(50, 220, 60, 50), 18f, Color.TRANSPARENT); contentDescription = "bdefault_$idx"
-                    setOnClickListener { stateCmd("bdefault", idx.toLong(), 0) }
-                }, gap = 8).apply { setPadding(0, u.dp(8), 0, 0) })
-            lk.addView(line)
-            lk.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1))
-        }
-        // borrowing: how much and for how long
+        if (loans.length() > 0) tileGrid(lk, (0 until loans.length()).map { i ->
+            val l = loans.getJSONObject(i); val idx = l.optInt("i"); val broke = l.optBoolean("broke")
+            cell {
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    val fl = l.optString("flag")
+                    if (fl.isNotEmpty()) { addView(u.flag(fl, 27, 18)); addView(u.space(8, 1)) }
+                    addView(u.text(l.optString("kind"), 12f, C.MUT).apply { maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+                addView(u.text(l.optString("amount"), 18f, C.TXT, true).apply { setPadding(0, u.dp(3), 0, 0) })
+                addView(u.text(l.optString("who"), 11.5f, C.MUT).apply { maxLines = 1 })
+                addView(u.text(l.optString("rate") + " годовых · осталось " + l.optString("left"), 11.5f, if (broke) Color.rgb(255, 120, 100) else C.GOLD).apply { maxLines = 2; setPadding(0, u.dp(2), 0, u.dp(8)) })
+                if (broke) addView(u.text("условие МВФ нарушено", 11f, Color.rgb(255, 120, 100)))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(btn("Погасить", C.ACC, Color.WHITE, "brepayloan_$idx") { stateCmd("brepayloan", idx.toLong(), 0) }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = u.dp(6) })
+                    addView(btn("Дефолт", Color.argb(60, 220, 60, 50), Color.rgb(255, 150, 140), "bdefault_$idx") { stateCmd("bdefault", idx.toLong(), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+            }
+        }, if (gridCols() >= 3) 3 else 2)
+        // borrowing: the amount (a tile opening the editor) and the term (chips), then where
         val bk = card(c, "Взять в долг", if (d.optBoolean("defaulted")) "после дефолта ставки выше на несколько лет" else "сумма и срок для облигаций, МВФ и кредитов стран")
-        val amtT = u.text(String.format(java.util.Locale.US, "%.1f%% ВВП", debtAmt / 10.0).replace('.', ','), 15f, C.TXT, true)
-        bk.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(u.text("Сумма", 13.5f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f)); addView(amtT)
-        })
-        bk.addView(SliderView(this, 0.5, 10.0, debtAmt / 10.0, 0.5, 2.0, { v -> 1.0 - (v - 2.0).coerceAtLeast(0.0) / 8.0 },
-            { v -> amtT.text = String.format(java.util.Locale.US, "%.1f%% ВВП", v).replace('.', ',') },
-            { v -> debtAmt = Math.round(v * 10).toInt(); stateScroll = stateSv?.scrollY ?: 0; fillState() }), LinearLayout.LayoutParams(-1, u.dp(40)))
-        bk.addView(u.text("Срок", 13.5f, C.MUT).apply { setPadding(0, u.dp(6), 0, u.dp(6)) })
-        val terms = listOf(1, 3, 5, 10, 20)
-        chipBar(bk, terms.map { "$it " + if (it == 1) "год" else if (it < 5) "года" else "лет" }, terms.indexOf(debtTerm).coerceAtLeast(0), "bterm") { debtTerm = terms[it]; stateScroll = stateSv?.scrollY ?: 0; fillState() }
-        fun offer(title: String, sub: String, rate: String, desc: String, onClick: () -> Unit) {
-            bk.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(12), u.dp(10), u.dp(10), u.dp(10))
-                background = u.bg(SCARD2, 12f, SLINE)
-                addView(u.col().apply {
-                    addView(u.text(title, 13.5f, C.TXT, true)); addView(u.text(sub, 11.5f, C.MUT).apply { maxLines = 2 })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(u.text(rate, 14f, C.GOLD, true)); addView(u.space(10, 1))
-                addView(chip("Взять", false, desc) { onClick() })
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(8) })
+        val amount = debtAmt / 10.0
+        tileGrid(bk, listOf(
+            editTile("Сумма займа", pctTxt(amount, "% ВВП"), C.TXT, "нажмите, чтобы изменить", "", amount / 10.0, "bamount") {
+                openEditor("Сумма займа", "в процентах ВВП; больше 2–3% за раз заметно поднимает ставку", amount, 0.5, 10.0, 0.5, 2.0, "обычно",
+                    { v -> pctTxt(v, "% ВВП") }, { v -> 1.0 - (v - 2.0).coerceAtLeast(0.0) / 8.0 }, emptyList(), "% ВВП") { v -> debtAmt = Math.round(v * 10).toInt(); stateScroll = stateSv?.scrollY ?: 0; fillState() }
+            },
+            u.col().apply {
+                background = u.bg(SCARD2, 14f, SLINE); setPadding(u.dp(12), u.dp(10), u.dp(10), u.dp(10))
+                addView(u.text("Срок", 12f, C.MUT))
+                val terms = listOf(1, 3, 5, 10, 20)
+                val bar = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(6), 0, 0) }
+                for (t in terms) bar.addView(chip("$t " + if (t == 1) "год" else if (t < 5) "года" else "лет", t == debtTerm, "bterm_${terms.indexOf(t)}") { debtTerm = t; stateScroll = stateSv?.scrollY ?: 0; fillState() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(5) })
+                addView(HorizontalScrollView(this@MainActivity).apply { isHorizontalScrollBarEnabled = false; addView(bar) })
+            }), 2)
+        fun offer(title: String, sub: String, rate: String, desc: String, onClick: () -> Unit) = cell {
+            addView(u.text(title, 13f, C.TXT, true).apply { maxLines = 2 })
+            addView(u.text(rate, 20f, C.GOLD, true).apply { setPadding(0, u.dp(4), 0, u.dp(2)) })
+            addView(u.text(sub, 11f, C.MUT).apply { maxLines = 3; setPadding(0, 0, 0, u.dp(8)) })
+            addView(btn("Взять ${pctTxt(amount, "% ВВП")}", C.ACC, Color.WHITE, desc) { onClick() })
         }
-        offer("Облигации внутреннего займа", "покупают население и банки; меньше частных инвестиций", d.optString("dom"), "bdom") { stateCmd("bdom", debtAmt.toLong(), debtTerm.toLong()) }
-        offer("Еврооблигации", "мировой рынок; закрыт под санкциями и после дефолта", d.optString("euro"), "beuro") { stateCmd("beuro", debtAmt.toLong(), debtTerm.toLong()) }
-        offer("Кредит МВФ", "дёшево, до 10% ВВП; дефицит должен упасть ниже 3% за два года", d.optString("imf"), "bimf") { stateCmd("bimf", debtAmt.toLong(), minOf(debtTerm, 10).toLong()) }
-        // countries
+        tileGrid(bk, listOf(
+            offer("Облигации внутреннего займа", "покупают население и банки; меньше частных инвестиций", d.optString("dom"), "bdom") { stateCmd("bdom", debtAmt.toLong(), debtTerm.toLong()) },
+            offer("Еврооблигации", "мировой рынок; закрыт под санкциями и после дефолта", d.optString("euro"), "beuro") { stateCmd("beuro", debtAmt.toLong(), debtTerm.toLong()) },
+            offer("Кредит МВФ", "дёшево, до 10% ВВП; дефицит должен упасть ниже 3% за два года", d.optString("imf"), "bimf") { stateCmd("bimf", debtAmt.toLong(), minOf(debtTerm, 10).toLong()) }
+        ), 3)
+        // countries: a card each; the chosen one is also the lender for a pledge
         val lenders = d.optJSONArray("lenders") ?: JSONArray()
-        val ck = card(c, "Кредиты стран", "ставка зависит от отношений; отмеченная страна будет кредитором и для займа под залог")
-        for (i in 0 until lenders.length()) {
+        val ck = card(c, "Кредиты стран", "ставка зависит от отношений; выбранная страна будет кредитором и для займа под залог")
+        tileGrid(ck, (0 until lenders.length()).map { i ->
             val l = lenders.getJSONObject(i)
             val o = l.optInt("o"); val ok = l.optBoolean("ok"); val sel = o == debtLender
-            ck.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(u.dp(10), u.dp(8), u.dp(8), u.dp(8))
-                background = if (sel) u.bg(Color.argb(50, 76, 141, 255), 12f, Color.argb(140, 76, 141, 255)) else null
-                addView(u.flag(l.optString("flag"), 27, 18)); addView(u.space(10, 1))
-                addView(u.col().apply {
-                    addView(u.text(l.optString("name"), 13.5f, C.TXT, true))
-                    addView(u.text(if (ok) "в казне " + l.optString("cash") else l.optString("rate"), 11.5f, if (ok) C.MUT else Color.rgb(255, 130, 120)).apply { maxLines = 2 })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
+            u.col().apply {
+                background = if (sel) u.bg(Color.argb(50, 76, 141, 255), 12f, Color.argb(160, 76, 141, 255)) else u.bg(SCARD2, 12f, Color.TRANSPARENT)
+                setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(u.flag(l.optString("flag"), 27, 18)); addView(u.space(8, 1))
+                    addView(u.text(l.optString("name"), 13f, C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
                 if (ok) {
-                    addView(u.text(l.optString("rate"), 14f, C.GOLD, true)); addView(u.space(10, 1))
-                    addView(chip("Взять", false, "bcountry_$o") { stateCmd2("bcountry", o.toLong(), debtTerm.toLong(), debtAmt.toString()) })
-                }
-                if (ok) setOnClickListener { debtLender = o; stateScroll = stateSv?.scrollY ?: 0; fillState() }
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(4) })
-        }
+                    addView(u.text(l.optString("rate"), 17f, C.GOLD, true).apply { setPadding(0, u.dp(4), 0, 0) })
+                    addView(u.text("в казне " + l.optString("cash"), 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(8)) })
+                    addView(btn("Взять", C.ACC, Color.WHITE, "bcountry_$o") { stateCmd2("bcountry", o.toLong(), debtTerm.toLong(), debtAmt.toString()) })
+                    setOnClickListener { debtLender = o; stateScroll = stateSv?.scrollY ?: 0; fillState() }
+                } else addView(u.text(l.optString("rate"), 11.5f, Color.rgb(255, 130, 120)).apply { maxLines = 3; setPadding(0, u.dp(4), 0, 0) })
+            }
+        })
         // pledges
         val pl = d.optJSONArray("pledges") ?: JSONArray()
         if (pl.length() > 0) {
             val pk = card(c, "Кредит под залог сырьевой ренты", "дешевле на 2 п.п.; рента региона идёт кредитору, пока долг не выплачен, а при дефолте — навсегда")
-            if (debtLender < 0) pk.addView(u.text("Сначала отметьте страну-кредитора в списке выше", 12f, C.GOLD).apply { setPadding(0, 0, 0, u.dp(6)) })
-            for (i in 0 until pl.length()) {
-                val r = pl.getJSONObject(i)
-                val busy = r.optBoolean("busy")
-                pk.addView(LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(7), 0, u.dp(7))
-                    addView(u.col().apply {
-                        addView(u.text(r.optString("name"), 13.5f, C.TXT, true))
-                        addView(u.text("рента " + r.optString("rent") + " · можно взять " + r.optString("loan"), 11.5f, C.MUT).apply { maxLines = 2 })
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (debtLender < 0) pk.addView(u.text("Сначала выберите страну-кредитора выше", 12f, C.GOLD).apply { setPadding(0, 0, 0, u.dp(6)) })
+            tileGrid(pk, (0 until pl.length()).map { i ->
+                val r = pl.getJSONObject(i); val busy = r.optBoolean("busy")
+                cell {
+                    addView(u.text(r.optString("name"), 13f, C.TXT, true).apply { maxLines = 2 })
+                    addView(u.text("можно взять " + r.optString("loan"), 15f, C.GOLD, true).apply { setPadding(0, u.dp(3), 0, 0) })
+                    addView(u.text("рента " + r.optString("rent"), 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(8)) })
                     if (busy) addView(u.text("в залоге", 12f, C.MUT, true))
-                    else if (debtLender >= 0) addView(chip("Заложить", false, "bcoll_" + r.optInt("r")) { stateCmd2("bcoll", r.optLong("r"), debtTerm.toLong(), debtLender.toString()) })
-                })
-            }
+                    else if (debtLender >= 0) addView(btn("Заложить", C.ACC, Color.WHITE, "bcoll_" + r.optInt("r")) { stateCmd2("bcoll", r.optLong("r"), debtTerm.toLong(), debtLender.toString()) })
+                }
+            })
         }
     }
     private fun stateCmd2(c: String, a: Long, b: Long, s: String) {
@@ -1046,16 +1054,17 @@ class MainActivity : Activity() {
                 lines(card(c, "Показатели"), body.optJSONArray("rows") ?: JSONArray())
                 val k = card(c, "Мировые цены на сырьё", "к началу игры: война и оккупация в регионах добычи поднимают цены для всех")
                 val m = body.optJSONArray("market") ?: JSONArray()
-                for (i in 0 until m.length()) {
+                tileGrid(k, (0 until m.length()).map { i ->
                     val e = m.getJSONArray(i)
                     val p = e.optDouble(3, 1.0)
-                    k.addView(LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(7), 0, u.dp(2))
-                        addView(u.text(e.optString(1), 13.5f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
-                        addView(u.text(e.optString(2), 13f, if (p > 1.02) Color.rgb(255, 150, 120) else if (p < 0.98) C.GOOD else C.MUT, true))
-                    })
-                    k.addView(BarView(this, (p - 1.0).coerceIn(-1.0, 1.0), if (p >= 1.0) Color.rgb(255, 150, 120) else C.GOOD, true), LinearLayout.LayoutParams(-1, u.dp(6)).apply { bottomMargin = u.dp(6) })
-                }
+                    val col = if (p > 1.02) Color.rgb(255, 150, 120) else if (p < 0.98) C.GOOD else C.MUT
+                    u.col().apply {
+                        background = u.bg(SCARD2, 12f, Color.TRANSPARENT); setPadding(u.dp(11), u.dp(8), u.dp(10), u.dp(9))
+                        addView(u.text(e.optString(1), 11.5f, C.MUT))
+                        addView(u.text(e.optString(2), 15f, col, true).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
+                        addView(BarView(this@MainActivity, (p - 1.0).coerceIn(-1.0, 1.0), if (p >= 1.0) Color.rgb(255, 150, 120) else C.GOOD, true), LinearLayout.LayoutParams(-1, u.dp(5)))
+                    }
+                }, if (gridCols() >= 4) 4 else 2)
             }
             1 -> {
                 val taxes = bud.optJSONArray("taxes") ?: JSONArray()
@@ -1128,16 +1137,20 @@ class MainActivity : Activity() {
                 val k0 = card(c)
                 k0.addView(u.text("Прогноз роста ВВП на год", 13f, C.MUT))
                 k0.addView(u.text(String.format(java.util.Locale.US, "%s%.1f%%", if (sum >= 0) "+" else "−", Math.abs(sum)).replace('.', ','), 28f, if (sum >= 0) C.GOOD else Color.rgb(255, 110, 100), true))
-                val k = card(c, "Из чего складывается", "процентные пункты: вправо — ускоряет рост, влево — тормозит")
-                for (i in 0 until f.length()) {
+                k0.addView(u.text("сумма факторов ниже: вправо — ускоряет рост, влево — тормозит", 11.5f, C.MUT))
+                // the biggest movers first
+                val idx = (0 until f.length()).sortedByDescending { Math.abs(f.getJSONArray(it).optDouble(2)) }
+                val k = card(c, "Из чего складывается", "процентные пункты роста за год")
+                tileGrid(k, idx.map { i ->
                     val r = f.getJSONArray(i); val v = r.optDouble(2)
-                    k.addView(LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(7), 0, u.dp(3))
-                        addView(u.text(r.optString(0), 13f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
-                        addView(u.text(r.optString(1), 13f, if (v >= 0) C.GOOD else Color.rgb(255, 110, 100), true))
-                    })
-                    k.addView(BarView(this, v / mx, if (v >= 0) C.GOOD else Color.rgb(255, 110, 100), true), LinearLayout.LayoutParams(-1, u.dp(8)).apply { bottomMargin = u.dp(4) })
-                }
+                    val col = if (v >= 0.005) C.GOOD else if (v <= -0.005) Color.rgb(255, 110, 100) else C.MUT
+                    u.col().apply {
+                        background = u.bg(SCARD2, 12f, Color.TRANSPARENT); setPadding(u.dp(11), u.dp(8), u.dp(10), u.dp(9))
+                        addView(u.text(r.optString(0), 11.5f, C.MUT).apply { maxLines = 2 })
+                        addView(u.text(r.optString(1), 16f, col, true).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
+                        addView(BarView(this@MainActivity, v / mx, col, true), LinearLayout.LayoutParams(-1, u.dp(5)))
+                    }
+                })
             }
         }
     }
@@ -1277,10 +1290,10 @@ class MainActivity : Activity() {
         val rows = body.optJSONArray("rows") ?: JSONArray()
         val t = JSONArray()
         for (i in 0 until rows.length()) { val r = rows.getJSONArray(i); t.put(JSONArray().put(r.optString(0)).put(r.optString(1)).put("").put(0)) }
-        tiles(c, t)
+        tiles(c, t, if (gridCols() >= 3) 3 else 2)
         note(c, body.optString("note"))
         val lists = body.optJSONArray("lists") ?: JSONArray()
-        for (i in 0 until lists.length()) { val l = lists.getJSONObject(i); listCard(c, l.optString("title"), l.optJSONArray("items") ?: JSONArray()) }
+        for (i in 0 until lists.length()) { val l = lists.getJSONObject(i); listCard(c, l.optString("title"), l.optJSONArray("items") ?: JSONArray(), l.optBoolean("div")) }
     }
 
     // ---------------- minimap ----------------

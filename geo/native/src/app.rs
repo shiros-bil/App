@@ -1008,18 +1008,20 @@ impl App {
         let pups: Vec<Value> = s.nations().into_iter().filter(|&o| o != p && s.is_pup_of(o, p)).map(|o| item(o, "марионетка".into())).collect();
         let mut rel: Vec<(u16, f64)> = s.g.rel.iter().filter(|(&o, _)| o != p && !s.terr(o).is_empty()).map(|(&o, &v)| (o, v)).collect();
         rel.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let good: Vec<Value> = rel.iter().filter(|x| x.1 > 0.0).take(8).map(|&(o, v)| item(o, format!("{} · {:+.0}", s.rel_str(o), v))).collect();
-        let bad: Vec<Value> = rel.iter().rev().filter(|x| x.1 < 0.0).take(8).map(|&(o, v)| item(o, format!("{} · {:+.0}", s.rel_str(o), v))).collect();
+        // the relation as a fourth value: the cards draw it as a bar from the middle
+        let good: Vec<Value> = rel.iter().filter(|x| x.1 > 0.0).take(8).map(|&(o, v)| json!([self.flag(o), s.nm(o), format!("{} · {:+.0}", s.rel_str(o), v), v])).collect();
+        let bad: Vec<Value> = rel.iter().rev().filter(|x| x.1 < 0.0).take(8).map(|&(o, v)| json!([self.flag(o), s.nm(o), format!("{} · {:+.0}", s.rel_str(o), v), v])).collect();
         let diplomacy = json!({"rows":[["Союзников",allies.len().to_string()],["Марионеток",pups.len().to_string()],["В состоянии войны",s.g.war.len().to_string()]],
-            "lists":[{"title":"Союзники","items":allies},{"title":"Марионетки","items":pups},{"title":"Лучшие отношения","items":good},{"title":"Худшие отношения","items":bad}]});
+            "lists":[{"title":"Союзники","items":allies},{"title":"Марионетки","items":pups},{"title":"Лучшие отношения","items":good,"div":true},{"title":"Худшие отношения","items":bad,"div":true}]});
         // war: the wars, who started them, how they go
         let wars: Vec<Value> = s.g.war.iter().map(|&o| {
             let note = format!("{} · перевес {}%", if s.g.war_me.contains(&o) { "мы напали" } else { "напали на нас" }, (s.war_share(o) * 100.0).round());
-            item(o, note)
+            // our share of the war as a bar from the middle: right — winning
+            json!([self.flag(o), s.nm(o), note, (s.war_share(o) - 0.5) * 200.0])
         }).collect();
         let fronts = s.g.fronts.iter().filter(|f| f.o == p).count();
         let war = json!({"rows":[["Войн",s.g.war.len().to_string()],["Армия",fmt_n(n.army)],["Дивизий",s.div_count(p).to_string()],["Фронтов",fronts.to_string()]],
-            "lists":[{"title":"Войны","items":wars}]});
+            "lists":[{"title":"Войны","items":wars,"div":true}]});
         json!({"name":s.nm(p),"flag":self.flag(p),"date":s.date_str(),
           "tabs":[{"id":"overview","name":"Обзор","icon":"globe","body":self.overview_json()},{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
                   {"id":"population","name":"Население","icon":"users","body":population},
