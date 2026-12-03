@@ -263,6 +263,180 @@ impl Sim {
             let s = format!("{}: {} вступает в войну против {} на стороне {}.", short, self.nm(m), self.nm(a), self.nm(v));
             self.add_log(s);
             self.declare_war_raw(m, a);
+            self.note_join(m, a, v);
+        }
+        // the player is asked to help (a button in the war tab for two months)
+        if self.unions_of(v, MIL).iter().any(|&u| self.g.unions[u].members.contains(&p)) && a != p && v != p && !self.at_war(p, a) {
+            self.g.calls.retain(|c| !(c[0] == v as i64 && c[1] == a as i64));
+            self.g.calls.push([v as i64, a as i64, self.g.day]);
+        }
+    }
+
+    // ---------------- coalition wars ----------------
+    // m entered the war against a on the side of v: the player's enemies are grouped under the leader of their
+    // side, the computer coalitions remember whom each member helps
+    pub fn note_join(&mut self, m: u16, a: u16, v: u16) {
+        let p = self.g.player;
+        if a == p {
+            let l = self.war_leader(v);
+            self.g.wl.insert(m, l);
+        } else if m != p {
+            let l = self.g.cw.iter().find(|c| c[0] == v && c[1] == a).map(|c| c[2]).unwrap_or(v);
+            self.g.cw.retain(|c| !(c[0] == m && c[1] == a));
+            self.g.cw.push([m, a, l]);
+        }
+    }
+    // the leader of the side the player fights x on (x itself when it fights alone or its leader is out)
+    pub fn war_leader(&self, x: u16) -> u16 {
+        match self.g.wl.get(&x) {
+            Some(&l) if l != x && self.g.war.contains(&l) && !self.terr(l).is_empty() => l,
+            _ => x,
+        }
+    }
+    // the player's wars as coalitions: each leader with its members (the leader first)
+    pub fn coalitions(&self) -> Vec<(u16, Vec<u16>)> {
+        let mut out: Vec<(u16, Vec<u16>)> = Vec::new();
+        for &x in &self.g.war {
+            let l = self.war_leader(x);
+            match out.iter_mut().find(|c| c.0 == l) {
+                Some(c) => {
+                    if !c.1.contains(&x) {
+                        c.1.push(x)
+                    }
+                }
+                None => out.push((l, vec![x])),
+            }
+        }
+        for c in out.iter_mut() {
+            c.1.sort_by_key(|&m| if m == c.0 { 0 } else { 1 });
+            if !c.1.contains(&c.0) {
+                c.1.insert(0, c.0);
+            }
+        }
+        out
+    }
+    pub fn coalition_of(&self, leader: u16) -> Vec<u16> {
+        self.coalitions().into_iter().find(|c| c.0 == leader || c.1.contains(&leader)).map(|c| c.1).unwrap_or_else(|| vec![leader])
+    }
+    // the player's share of a coalition war, weighted by what each member can put into it
+    pub fn coalition_share(&self, members: &[u16]) -> f64 {
+        let (mut s, mut w) = (0.0, 0.0);
+        for &m in members {
+            let k = self.war_pot(m).max(1.0);
+            s += self.war_share(m) * k;
+            w += k;
+        }
+        if w > 0.0 { s / w } else { 0.5 }
+    }
+    // a name for a coalition: the military union most of its members share, else its leader and allies
+    pub fn coalition_name(&self, members: &[u16]) -> String {
+        if members.len() <= 1 {
+            return self.nm(members.first().copied().unwrap_or(0)).to_string();
+        }
+        let mut best: Option<(usize, &'static str)> = None;
+        for (u, x) in self.g.unions.iter().enumerate() {
+            if self.udef(u).kind != MIL {
+                continue;
+            }
+            let n = members.iter().filter(|m| x.members.contains(m)).count();
+            if n >= 2 && best.map_or(true, |b| n > b.0) {
+                best = Some((n, self.udef(u).short));
+            }
+        }
+        match best {
+            Some((_, s)) => format!("{} ({} стран)", s, members.len()),
+            None => format!("{} и союзники ({} стран)", self.nm(members[0]), members.len()),
+        }
+    }
+    // the player's war with x ends without terms (a member of a coalition the player made peace with)
+    pub fn end_player_war(&mut self, x: u16) {
+        let p = self.g.player;
+        if !self.g.war.contains(&x) {
+            return;
+        }
+        self.g.war.retain(|&w| w != x);
+        self.g.war_me.retain(|&w| w != x);
+        self.g.war_t.remove(&x);
+        self.g.capit.retain(|&w| w != x);
+        self.g.wl.remove(&x);
+        self.g.truce.push([p as i64, x as i64, self.g.day + 720]);
+        self.g.rel.insert(x, -20.0);
+        self.war_cleanup(p, x);
+    }
+    // a peace between a and b: the nations that fought only to help one of them go home too
+    pub fn coalition_peace(&mut self, a: u16, b: u16) {
+        let p = self.g.player;
+        // a side swallowed whole or made the winner's puppet: its allies fight on, led now by the strongest of them
+        for (x, e) in [(a, b), (b, a)] {
+            if !self.terr(x).is_empty() && !self.is_pup_of(x, e) {
+                continue;
+            }
+            let helpers: Vec<u16> = self.g.cw.iter().filter(|c| c[2] == x && c[1] == e).map(|c| c[0]).collect();
+            if let Some(&nl) = helpers.iter().max_by(|&&m, &&n| self.war_pot(m).partial_cmp(&self.war_pot(n)).unwrap_or(std::cmp::Ordering::Equal)) {
+                self.g.cw.retain(|c| !(c[0] == nl && c[1] == e));
+                for c in self.g.cw.iter_mut() {
+                    if c[2] == x && c[1] == e {
+                        c[2] = nl;
+                    }
+                }
+                let s = format!("Война продолжается: союзники {} во главе с {} воюют против {}.", self.nm(x), self.nm(nl), self.nm(e));
+                self.add_log(s);
+            }
+        }
+        let ends: Vec<[u16; 3]> = self.g.cw.iter().copied().filter(|c| (c[2] == a && c[1] == b) || (c[2] == b && c[1] == a) || (c[0] == a && c[1] == b) || (c[0] == b && c[1] == a)).collect();
+        self.g.cw.retain(|c| !ends.contains(c));
+        for c in ends {
+            let (m, e) = (c[0], c[1]);
+            if m != a && m != b {
+                self.end_ai_wars_where(|w| (w[0] == m && w[1] == e) || (w[0] == e && w[1] == m));
+                let s = format!("{} выходит из войны с {} вслед за союзником.", self.nm(m), self.nm(e));
+                self.add_log(s);
+            }
+        }
+        // the player and a coalition: peace with its leader is peace with all of it
+        if a == p || b == p {
+            let x = if a == p { b } else { a };
+            let members: Vec<u16> = self.g.war.iter().copied().filter(|&m| m != x && self.g.wl.get(&m) == Some(&x)).collect();
+            for m in members {
+                self.end_player_war(m);
+            }
+            self.g.wl.remove(&x);
+        }
+    }
+    // computer allies with a common war may march over each other's land (military access): every member of
+    // the same military union that is at war with someone its partner also fights
+    pub fn access_update(&mut self) {
+        let n = self.w.nations.len();
+        let mut acc: Vec<Vec<u16>> = vec![Vec::new(); n];
+        let p = self.g.player;
+        let enemies = |s: &Self, o: u16| -> Vec<u16> {
+            if o == p {
+                s.g.war.clone()
+            } else {
+                s.g.ai_war.iter().filter_map(|w| if w[0] == o { Some(w[1]) } else if w[1] == o { Some(w[0]) } else { None }).collect()
+            }
+        };
+        for (u, x) in self.g.unions.iter().enumerate() {
+            if self.udef(u).kind != MIL {
+                continue;
+            }
+            let at: Vec<(u16, Vec<u16>)> = x.members.iter().map(|&m| (m, enemies(self, m))).filter(|e| !e.1.is_empty()).collect();
+            for (a, ea) in &at {
+                for (b, eb) in &at {
+                    if a != b && ea.iter().any(|e| eb.contains(e)) && !acc[*a as usize].contains(b) {
+                        acc[*a as usize].push(*b);
+                    }
+                }
+            }
+        }
+        // access that ended (the common war is over): the troops on the partner's land go home
+        let old = std::mem::replace(&mut self.access, acc);
+        for (o, v) in old.iter().enumerate() {
+            for &x in v {
+                if !self.access.get(o).map_or(false, |n| n.contains(&x)) && !self.terr(o as u16).is_empty() {
+                    self.divs_home(o as u16, x);
+                }
+            }
         }
     }
 

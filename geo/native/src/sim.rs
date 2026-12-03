@@ -228,6 +228,15 @@ pub struct Game {
     // economic and military unions and their members (unions.rs)
     #[serde(default)]
     pub unions: Vec<crate::unions::UState>,
+    // coalition wars (unions.rs): the player's enemies by the leader of their side; computer nations that joined
+    // a war to help another: [member, enemy, leader]; allies attacked that ask the player for help: [ally,
+    // aggressor, day]
+    #[serde(default)]
+    pub wl: HashMap<u16, u16>,
+    #[serde(default)]
+    pub cw: Vec<[u16; 3]>,
+    #[serde(default)]
+    pub calls: Vec<[i64; 3]>,
     // world commodity markets (econ.rs) and what each region's mines and wells added to its GDP last month
     #[serde(default)]
     pub market: crate::econ::Market,
@@ -319,6 +328,8 @@ pub struct Sim {
     pub route_safe: bool,
     // while routing or moving a withdrawing division: the nation whose land it may cross
     pub pass_nat: Option<u16>,
+    // military access: the partners whose land each nation may march over in a common war (unions.rs)
+    pub access: Vec<Vec<u16>>,
     // marches to front posts waiting for their route (worked off a few ms at a time, so laying out a big front
     // never freezes the game): division id -> post, in order
     pub rq: std::collections::VecDeque<u32>,
@@ -398,6 +409,7 @@ impl Sim {
             route_own: false,
             route_safe: false,
             pass_nat: None,
+            access: Vec::new(),
             rq: Default::default(),
             rq_t: Default::default(),
             rq_bad: Default::default(),
@@ -725,6 +737,10 @@ impl Sim {
         if o == me || self.at_war(me, o) || self.pass_nat == Some(o) {
             return true;
         }
+        // a military ally in a common war: its land is open to our troops (and to attacks from it)
+        if self.access.get(me as usize).map_or(false, |v| v.contains(&o)) {
+            return true;
+        }
         if me == self.g.player {
             self.g.allies.contains(&o) || self.is_pup_of(o, me)
         } else {
@@ -895,6 +911,10 @@ impl Sim {
         if self.g.econ.is_empty() || self.g.budget.is_some() {
             self.econ_init_all();
         }
+        // military access follows the wars of the day; the calls for help fade after two months
+        self.access_update();
+        let day = self.g.day;
+        self.g.calls.retain(|c| day - c[2] < 60);
         let ns = self.nations();
         for &o in &ns {
             let di = self.daily_inc(o);
@@ -1056,7 +1076,8 @@ impl Sim {
                 self.g.nat[me as usize].stab -= 4.0;
                 // the world will judge it, each nation by its own interests (standing.rs)
                 self.note_aggression(me, x);
-                // the victim's military allies come to its aid (unions.rs)
+                // a war of its own (it may grow into a coalition), and the victim's military allies come to its aid
+                self.g.wl.insert(x, x);
                 self.call_allies(me, x);
                 let s = format!("Вы объявили войну: {}!", self.nm(x));
                 self.add_log(s);

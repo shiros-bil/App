@@ -90,7 +90,34 @@ fn main() {
             eprintln!("JOIN member: {} · level {:.3} · transfer {:.2}% · toasts {:?}", s.g.unions[u].members.contains(&s.g.player), s.union_level(s.g.player), s.union_transfer(s.g.player), s.toasts);
         }
     }
+    // AISIM_CONF=day: on that day the player opens the conference with its first coalition, ends turns until the
+    // bargaining is over and signs; everything is printed
+    let conf_day: i64 = std::env::var("AISIM_CONF").ok().and_then(|v| v.parse().ok()).unwrap_or(-1);
     for hr in 0..days * 24 {
+        if conf_day >= 0 && hr == conf_day * 24 {
+            for (l, m) in s.coalitions() {
+                eprintln!("CONF coalition {} : {:?} share {:.2}", s.nm(l), m.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>(), s.coalition_share(&m));
+            }
+            eprintln!("CONF access of player: {:?}", s.access.get(s.g.player as usize).map(|v| v.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>()));
+            if let Some((l, _)) = s.coalitions().first().cloned() {
+                s.open_peace(l);
+                s.pc_all(true);
+                for _ in 0..12 {
+                    let j: serde_json::Value = serde_json::from_str(&s.pc_state_json()).unwrap();
+                    let c = &j["conf"];
+                    eprintln!("CONF round {} cost {:.1}/{} foe {:.1}/{} done {} foe {} log {}", c["round"], c["cost"].as_f64().unwrap_or(0.0), c["pts"][0], c["foe_spent"].as_f64().unwrap_or(0.0), c["pts"][1], c["done"], c["foe"], c["log"].as_array().and_then(|a| a.last()).cloned().unwrap_or_default());
+                    if c["done"].as_bool().unwrap_or(false) {
+                        break;
+                    }
+                    if c["over"].as_bool().unwrap_or(false) {
+                        s.pc_all(false);
+                    }
+                    s.pc_turn();
+                }
+                s.pc_sign();
+                eprintln!("CONF after: wars {:?} toasts {:?}", s.g.war.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>(), s.toasts.iter().rev().take(3).collect::<Vec<_>>());
+            }
+        }
         if !econ.is_empty() && hr > 0 && hr % (365 * 24) == 0 {
             econ_table(&s, &econ);
         }

@@ -2149,6 +2149,7 @@ impl Sim {
             if !self.g.war.contains(&o) {
                 self.g.war.push(o);
             }
+            self.g.wl.entry(o).or_insert(o);
             self.g.war_t.insert(o, self.g.day);
             self.g.rel.insert(o, -100.0);
             self.g.allies.retain(|&a| a != o);
@@ -2514,6 +2515,8 @@ impl Sim {
             self.g.rel.insert(x, -30.0);
         }
         self.g.truce.push([w as i64, l as i64, self.g.day + TRUCE_DAYS]);
+        // the coalitions on both sides go home with them
+        self.coalition_peace(w, l);
         // land that changed hands may carry a third nation's occupation it is not at war with any more
         self.drop_stale_occupation();
         self.ao = w;
@@ -2930,7 +2933,7 @@ impl Sim {
     }
     // part of a province passes to w along the front line: the occupied cells, smoothed into a natural
     // curve (no ragged teeth or straight cuts), holes filled
-    fn annex_part(&mut self, w: u16, r: u32, cells: &[u32]) {
+    pub(crate) fn annex_part(&mut self, w: u16, r: u32, cells: &[u32]) {
         if cells.is_empty() {
             return;
         }

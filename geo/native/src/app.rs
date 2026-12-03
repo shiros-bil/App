@@ -901,7 +901,7 @@ impl App {
         let p = s.g.player;
         let n = &s.g.nat[p as usize];
         json!({"name":s.nm(p),"flag":self.flag(p),"money":format!("${}",fmt(n.money)),"inc":format!(" +{}/мес",fmt(s.daily_inc(p)*30.0)),
-          "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed,"war":s.g.war.len(),
+          "army":fmt_n(n.army),"pop":fmt_n(s.pop_of(p)),"date":s.date_str(),"clock":self.clock_str(),"speed":s.speed,"war":s.coalitions().len(),
           "vp":self.view_frac()})
     }
     // the part of the world on screen, as fractions of the map: [x0, y0, x1, y1] (x0 may be negative or x1
@@ -929,28 +929,44 @@ impl App {
         let me = s.g.player;
         let adj = |n: u16| crate::peace::ADJ.iter().find(|a| a.0 == self.w.nations[n as usize].iso).map(|a| a.1);
         let mut v: Vec<Value> = Vec::new();
-        for &x in &s.g.war {
-            let occ_foe = 1.0 - s.held_share(x);
-            let occ_me = s.lost_share(x);
-            // a capitulated enemy has nothing left to fight with: the balance is entirely ours
-            let mine = s.war_share(x);
-            let agg_me = s.g.war_me.contains(&x);
-            let (ra, ba) = if agg_me { (me, x) } else { (x, me) };
+        // one conflict per coalition: the enemy leader with every nation fighting on its side, and the player
+        // with the military allies that fight the same enemy
+        for (x, foes) in s.coalitions() {
+            let mine = s.coalition_share(&foes);
+            let agg_me = foes.iter().any(|f| s.g.war_me.contains(f));
             let red_share = if agg_me { mine } else { 1.0 - mine };
             let cap = |occ: f64| ((occ / (1.0 - crate::sim::CAPIT_SHARE)) * 100.0).clamp(0.0, 100.0);
-            let member = |n: u16| {
-                let occ = if n == me { occ_me } else if s.g.capit.contains(&n) { 1.0 } else { occ_foe };
-                json!({"name":s.nm(n),"flag":self.flag(n),"part":"100%",
+            let tot_pot = |l: &[u16]| l.iter().map(|&m| s.war_pot(m).max(1.0)).sum::<f64>().max(1.0);
+            let member = |n: u16, part: f64| {
+                let occ = if n == me { s.lost_share(x) } else if s.g.capit.contains(&n) { 1.0 } else { 1.0 - s.held_share(n) };
+                json!({"name":s.nm(n),"flag":self.flag(n),"part":format!("{:.0}%", part * 100.0),
                   "divs": s.g.divs.iter().filter(|d| d.o == n).count().to_string(),
                   "army":fmt_n(s.g.nat[n as usize].army),"cap":cap(occ),"capit": n != me && s.g.capit.contains(&n)})
             };
-            let title = match (adj(ra), adj(ba)) {
-                (Some(a), Some(b)) => format!("{}о-{}ий конфликт", a, b.to_lowercase()),
-                _ => format!("{} — {}", s.nm(ra), s.nm(ba)),
+            let mut ours: Vec<u16> = vec![me];
+            for o in s.nations() {
+                if o != me && !foes.contains(&o) && s.same_union(o, me, crate::unions::MIL) && foes.iter().any(|&f| s.at_war(o, f)) {
+                    ours.push(o);
+                }
+            }
+            let (tf, to) = (tot_pot(&foes), tot_pot(&ours));
+            let foe_m: Vec<Value> = foes.iter().map(|&n| member(n, s.war_pot(n).max(1.0) / tf)).collect();
+            let our_m: Vec<Value> = ours.iter().map(|&n| member(n, s.war_pot(n).max(1.0) / to)).collect();
+            let army = |l: &[u16]| fmt_n(l.iter().map(|&n| s.g.nat[n as usize].army).sum::<f64>());
+            let foe_side = json!({"leader":if foes.len() > 1 { s.coalition_name(&foes) } else { s.nm(x).to_string() },"flag":self.flag(x),"army":army(&foes),"members":foe_m});
+            let our_side = json!({"leader":if ours.len() > 1 { format!("{} и союзники", s.nm(me)) } else { s.nm(me).to_string() },"flag":self.flag(me),"army":army(&ours),"members":our_m});
+            let (ra, ba) = if agg_me { (me, x) } else { (x, me) };
+            let title = if foes.len() > 1 {
+                format!("Война с коалицией: {}", s.coalition_name(&foes))
+            } else {
+                match (adj(ra), adj(ba)) {
+                    (Some(a), Some(b)) => format!("{}о-{}ий конфликт", a, b.to_lowercase()),
+                    _ => format!("{} — {}", s.nm(ra), s.nm(ba)),
+                }
             };
-            let since = s.g.war_t.get(&x).map(|&d| format!("с {} · {} дн.", s.day_str(d), s.g.day - d)).unwrap_or_default();
-            let side = |n: u16| json!({"leader":s.nm(n),"flag":self.flag(n),"army":fmt_n(s.g.nat[n as usize].army),"members":[member(n)]});
-            v.push(json!({"x":x,"title":title,"since":since,"red":side(ra),"blue":side(ba),"red_share":red_share,"me_red":agg_me}));
+            let since = foes.iter().filter_map(|f| s.g.war_t.get(f)).min().map(|&d| format!("с {} · {} дн.", s.day_str(d), s.g.day - d)).unwrap_or_default();
+            let (red, blue) = if agg_me { (our_side, foe_side) } else { (foe_side, our_side) };
+            v.push(json!({"x":x,"title":title,"since":since,"red":red,"blue":blue,"red_share":red_share,"me_red":agg_me,"members":foes.len()}));
         }
         json!({"wars":v}).to_string()
     }
@@ -1014,13 +1030,23 @@ impl App {
         let diplomacy = json!({"rows":[["Союзников",allies.len().to_string()],["Марионеток",pups.len().to_string()],["В состоянии войны",s.g.war.len().to_string()]],
             "lists":[{"title":"Союзники","items":allies},{"title":"Марионетки","items":pups},{"title":"Лучшие отношения","items":good,"div":true},{"title":"Худшие отношения","items":bad,"div":true}]});
         // war: the wars, who started them, how they go
-        let wars: Vec<Value> = s.g.war.iter().map(|&o| {
-            let note = format!("{} · перевес {}%", if s.g.war_me.contains(&o) { "мы напали" } else { "напали на нас" }, (s.war_share(o) * 100.0).round());
+        // one entry per coalition (a war with NATO is one war of many nations)
+        let coal = s.coalitions();
+        let wars: Vec<Value> = coal.iter().map(|(o, foes)| {
+            let sh = s.coalition_share(foes);
+            let who = if foes.len() > 1 { format!("{} стран: {}", foes.len(), foes.iter().take(4).map(|&f| s.nm(f).to_string()).collect::<Vec<_>>().join(", ")) } else { String::new() };
+            let note = format!("{} · перевес {}%{}", if foes.iter().any(|f| s.g.war_me.contains(f)) { "мы напали" } else { "напали на нас" }, (sh * 100.0).round(),
+                if who.is_empty() { String::new() } else { format!(" · {}", who) });
             // our share of the war as a bar from the middle: right — winning
-            json!([self.flag(o), s.nm(o), note, (s.war_share(o) - 0.5) * 200.0])
+            json!([self.flag(*o), if foes.len() > 1 { s.coalition_name(foes) } else { s.nm(*o).to_string() }, note, (sh - 0.5) * 200.0])
+        }).collect();
+        // allies under attack ask for help: [ally, aggressor, flags, names]
+        let calls: Vec<Value> = s.g.calls.iter().filter(|c| !s.at_war(p, c[1] as u16) && s.at_war(c[0] as u16, c[1] as u16)).map(|c| {
+            let (v, a) = (c[0] as u16, c[1] as u16);
+            json!({"ally":v,"aggr":a,"allyFlag":self.flag(v),"aggrFlag":self.flag(a),"text":format!("{} атакован: {}", s.nm(v), s.nm(a)),"since":s.day_str(c[2])})
         }).collect();
         let fronts = s.g.fronts.iter().filter(|f| f.o == p).count();
-        let war = json!({"rows":[["Войн",s.g.war.len().to_string()],["Армия",fmt_n(n.army)],["Дивизий",s.div_count(p).to_string()],["Фронтов",fronts.to_string()]],
+        let war = json!({"calls":calls,"rows":[["Войн",coal.len().to_string()],["Стран против нас",s.g.war.len().to_string()],["Армия",fmt_n(n.army)],["Дивизий",s.div_count(p).to_string()],["Фронтов",fronts.to_string()]],
             "lists":[{"title":"Войны","items":wars,"div":true}]});
         json!({"name":s.nm(p),"flag":self.flag(p),"date":s.date_str(),
           "tabs":[{"id":"overview","name":"Обзор","icon":"globe","body":self.overview_json()},{"id":"economy","name":"Экономика","icon":"coins","body":economy},{"id":"research","name":"Исследования","icon":"flask_conical","body":research},
@@ -1598,6 +1624,18 @@ impl App {
             }
             "close" => self.close_panel(),
             "mapmode" => self.set_map_mode(a as u8),
+            // a call for help answered: the player declares war on the aggressor `a` beside the ally `b`
+            "joinwar" => {
+                let (x, ally) = (a as u16, b as u16);
+                if !self.s.at_war(self.s.g.player, x) {
+                    self.s.act("war", x as i64);
+                    let s = format!("Вы вступили в войну на стороне союзника: {} против {}.", self.s.nm(ally), self.s.nm(x));
+                    self.s.add_log(s.clone());
+                    self.s.toast(s);
+                }
+                self.s.g.calls.retain(|c| !(c[0] == ally as i64 && c[1] == x as i64));
+                self.own_seen = u64::MAX;
+            }
             // unions: "union" u 1 joins, u 0 leaves; "unionlegend" kind: the colours of the union maps
             "union" => {
                 self.s.union_cmd(a as usize, b != 0);
@@ -1693,6 +1731,12 @@ impl App {
                 }
             }
             "pcpup" => self.s.pc_puppet(a != 0),
+            // the turn-based conference: end the turn, propose white peace
+            "pcturn" => self.s.pc_turn(),
+            "pcwhite" => {
+                self.s.pc_white();
+                self.own_seen = 0;
+            }
             "pcrep" => self.s.pc_rep(a, b),
             "incinfo" => return self.inc_json(),
             "state" => return self.state_json(),
@@ -3069,7 +3113,8 @@ impl App {
             c[0..3].copy_from_slice(&[1.0, 0.882, 0.29]);
             for k in 1..16 {
                 let it = pc.items.get(k - 1);
-                let rgb = if inc && k == 1 { [255u8, 145, 30] } else if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
+                // the last colour: land the enemy takes at a turn-based conference
+                let rgb = if inc && k == 1 { [255u8, 145, 30] } else if k == 15 { [235u8, 60, 55] } else if it.map(|i| i.k == "buf").unwrap_or(false) { [200u8, 205, 216] } else { PCOL[(k - 1) % PCOL.len()] };
                 for q in 0..3 {
                     c[k * 3 + q] = rgb[q] as f32 / 255.0;
                 }

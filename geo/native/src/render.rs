@@ -248,7 +248,7 @@ void main(){{vec3 c=vC.rgb;bool zoned=false;\n\
         if(fc.x>=0)sv=psAt(fc);else{{vec2 pp=vM*vec2({sx:.4},{sy:.4})-.5;ivec2 c0=ivec2(floor(pp));vec2 fr=fract(pp);uint pv[4];float pw[4];\n\
           for(int q=0;q<4;q++){{ivec2 cq=clamp(c0+ivec2(q%2,q/2),ivec2(0),ivec2({gw},{gh}));pv[q]=(texelFetch(uZid,cq,0).r&32767u)==bz?psAt(cq):0u;pw[q]=(q%2==1?fr.x:1.-fr.x)*(q/2==1?fr.y:1.-fr.y);}}\n\
           float bw2=-1.;for(int q=0;q<4;q++){{if(pv[q]==0u)continue;float sw=0.;for(int r=0;r<4;r++)if(pv[r]==pv[q])sw+=pw[r];if(sw>bw2){{bw2=sw;sv=pv[q];}}}}}}\n\
-        if(sv>=2u){{vec3 sc=uPcC[min(int(sv)-2,15)];c=mix(c,sc,sv==2u?.78:.86);}}}}}}}}\n\
+        if(sv>=2u){{vec3 sc=uPcC[min(int(sv)-2,15)];c=mix(c,sc,sv==2u?.78:.86);zoned=true;}}}}}}}}\n\
   if(uMode==0&&vC.a>.6&&vC.a<.9&&mod((vM.x+vM.y-uCen.x-uCen.y)*uK+uPh,18.)<7.)c=c*.62;\n\
   if(uGray.a>0.&&vC.a<.5&&!zoned)c=uGray.rgb;\n\
   if(uPrOn==1){{uint rv=texelFetch(uPr,ivec2(vR%4096,vR/4096),0).r;if(rv>=2u)c=mix(c,uPcC[min(int(rv)-2,15)],.78);}}\n\

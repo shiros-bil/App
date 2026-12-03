@@ -1291,6 +1291,24 @@ class MainActivity : Activity() {
         val t = JSONArray()
         for (i in 0 until rows.length()) { val r = rows.getJSONArray(i); t.put(JSONArray().put(r.optString(0)).put(r.optString(1)).put("").put(0)) }
         tiles(c, t, if (gridCols() >= 3) 3 else 2)
+        // allies under attack ask for help (military unions)
+        body.optJSONArray("calls")?.takeIf { it.length() > 0 }?.let { calls ->
+            val k = card(c, "Союзники просят помощи", "по договору о военном союзе: вступите в войну или останьтесь в стороне")
+            tileGrid(k, (0 until calls.length()).map { i ->
+                val cl = calls.getJSONObject(i)
+                u.col().apply {
+                    background = u.bg(Color.argb(40, 226, 72, 64), 12f, Color.argb(90, 226, 72, 64)); setPadding(u.dp(11), u.dp(9), u.dp(10), u.dp(10))
+                    addView(u.row(u.flag(cl.optString("allyFlag"), 27, 18), u.icon("swords", C.MUT, 14), u.flag(cl.optString("aggrFlag"), 27, 18), gap = 6))
+                    addView(u.text(cl.optString("text"), 13f, C.TXT, true).apply { setPadding(0, u.dp(6), 0, 0); maxLines = 2 })
+                    addView(u.text("с " + cl.optString("since"), 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(8)) })
+                    addView(u.text("Вступить в войну", 12.5f, Color.WHITE, true).apply {
+                        gravity = Gravity.CENTER; setPadding(u.dp(10), u.dp(7), u.dp(10), u.dp(7))
+                        background = u.bg(Color.rgb(190, 60, 55), 10f, Color.TRANSPARENT); contentDescription = "joinwar_$i"
+                        setOnClickListener { stateCmd("joinwar", cl.optLong("aggr"), cl.optLong("ally")) }
+                    })
+                }
+            })
+        }
         note(c, body.optString("note"))
         val lists = body.optJSONArray("lists") ?: JSONArray()
         for (i in 0 until lists.length()) { val l = lists.getJSONObject(i); listCard(c, l.optString("title"), l.optJSONArray("items") ?: JSONArray(), l.optBoolean("div")) }
@@ -2530,6 +2548,9 @@ class MainActivity : Activity() {
     private var pcSpinner: Spinner? = null
     private var pcRegs = JSONArray()
     private var pcInfo: TextView? = null
+    // the bargaining block of a turn-based conference and the sign button (greyed until the bargaining ends)
+    private var pcConf: LinearLayout? = null
+    private var pcSignBtn: View? = null
     private var pcItems: LinearLayout? = null
     private var pcPupBtn: LinearLayout? = null
     private var pcPupT: TextView? = null
@@ -2589,6 +2610,7 @@ class MainActivity : Activity() {
         lastPc = s
         if (inc != null) return
         pcInfo?.text = pc.optString("info")
+        pc.optJSONObject("conf")?.let { pcConfShow(it) }
         for ((k, v) in pcTools) v.background = if (k == tool) u.bg(Color.argb(70, 76, 141, 255), 10f, Color.argb(170, 76, 141, 255)) else u.bg(Color.argb(18, 255, 255, 255), 10f, Color.TRANSPARENT)
         val regs = pc.optJSONArray("regs") ?: JSONArray()
         if (regs.toString() != pcRegs.toString()) {
@@ -2626,6 +2648,69 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, if (i > 0) u.dp(4) else 0, 0, 0) }
             })
         }
+    }
+    // the bargaining: both sides' points and what they spent, whose turn, the enemy's demands, the moves, the
+    // buttons to end the turn and to propose white peace
+    private fun pcConfShow(cf: JSONObject) {
+        val k = pcConf ?: return
+        k.removeAllViews()
+        k.background = u.bg(Color.argb(20, 255, 255, 255), 12f, Color.argb(40, 242, 193, 78))
+        k.setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10))
+        val done = cf.optBoolean("done")
+        val pts = cf.optJSONArray("pts") ?: JSONArray()
+        val (pm, pe) = Pair(pts.optDouble(0), pts.optDouble(1))
+        val cost = cf.optDouble("cost"); val fs = cf.optDouble("foe_spent"); val over = cf.optBoolean("over")
+        k.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(u.text("ТОРГ", 10f, C.GOLD, true).apply { letterSpacing = 0.08f }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(u.text(if (done) "окончен" else "раунд ${cf.optInt("round")} · ваш ход", 11.5f, if (done) C.GOOD else C.TXT, true))
+        })
+        fun side(title: String, spent: Double, total: Double, col: Int, bad: Boolean) = u.col().apply {
+            background = u.bg(Color.argb(60, 0, 0, 0), 10f, if (bad) Color.argb(160, 255, 110, 100) else Color.TRANSPARENT)
+            setPadding(u.dp(9), u.dp(7), u.dp(9), u.dp(8))
+            addView(u.text(title, 11f, C.MUT))
+            addView(u.text(String.format(java.util.Locale.US, "%.0f / %.0f", spent, total), 15f, if (bad) Color.rgb(255, 110, 100) else col, true))
+            addView(BarView(this@MainActivity, if (total > 0) spent / total else 0.0, col), LinearLayout.LayoutParams(-1, u.dp(5)).apply { topMargin = u.dp(4) })
+        }
+        k.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(7), 0, u.dp(4))
+            addView(side("Ваши очки", cost, pm, C.GOOD, over), LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = u.dp(4) })
+            addView(side("Противник", fs, pe, Color.rgb(255, 120, 100), false), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u.dp(4) })
+        })
+        k.addView(u.text(if (over) "Требования дороже ваших очков — уберите часть" else "Территории стоят очков по доле людей и экономики, марионетка 30, шаг репараций 3", 10.5f, if (over) Color.rgb(255, 130, 120) else C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(4)) })
+        val mem = cf.optJSONArray("members") ?: JSONArray()
+        if (mem.length() > 1) {
+            val fl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until mem.length()) fl.addView(u.flag(mem.getJSONArray(i).optString(0), 22, 15), LinearLayout.LayoutParams(u.dp(22), u.dp(15)).apply { rightMargin = u.dp(3) })
+            k.addView(u.text("Коалиция противника: ${mem.length()} стран", 11f, C.MUT))
+            k.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fl); setPadding(0, u.dp(3), 0, u.dp(4)) })
+        }
+        val foe = cf.optJSONArray("foe") ?: JSONArray()
+        val frep = cf.optString("foe_rep")
+        if (foe.length() > 0 || frep.isNotEmpty()) {
+            k.addView(u.text("Противник забирает:", 11.5f, Color.rgb(255, 130, 120), true).apply { setPadding(0, u.dp(4), 0, u.dp(2)) })
+            for (i in 0 until foe.length()) k.addView(u.text("• " + foe.optString(i), 11.5f, C.TXT))
+            if (frep.isNotEmpty()) k.addView(u.text("• репарации $frep", 11.5f, C.TXT))
+        }
+        val log = cf.optJSONArray("log") ?: JSONArray()
+        if (log.length() > 0) {
+            k.addView(u.text("Ходы:", 11f, C.MUT, true).apply { setPadding(0, u.dp(6), 0, u.dp(2)) })
+            for (i in maxOf(0, log.length() - 5) until log.length()) k.addView(u.text(log.optString(i), 10.5f, Color.argb(210, 238, 243, 255)))
+        }
+        if (!done) {
+            k.addView(u.text("Завершить ход", 13.5f, Color.WHITE, true).apply {
+                gravity = Gravity.CENTER; setPadding(0, u.dp(10), 0, u.dp(10))
+                background = u.bg(C.ACC, 10f, Color.TRANSPARENT); contentDescription = "pcturn"
+                setOnClickListener { Native.cmd("pcturn", 0, 0, ""); lastPc = ""; refreshUi() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(8) })
+        }
+        val wok = cf.optBoolean("white_ok")
+        k.addView(u.text(if (wok) "Предложить белый мир" else "Белый мир: противник откажет (у него больше ${cf.optInt("white_need")} очков)", 12f, if (wok) C.TXT else C.MUT, true).apply {
+            gravity = Gravity.CENTER; setPadding(u.dp(6), u.dp(8), u.dp(6), u.dp(8))
+            background = u.bg(Color.argb(22, 255, 255, 255), 10f, Color.TRANSPARENT); contentDescription = "pcwhite"
+            setOnClickListener { Native.cmd("pcwhite", 0, 0, ""); lastPc = ""; refreshUi(); save() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(6) })
+        pcSignBtn?.alpha = if (done) 1f else 0.4f
     }
     private fun buildPc(pc: JSONObject) {
         panel.visibility = View.GONE; seaCard.visibility = View.GONE; ftb.visibility = View.GONE; hud.visibility = View.GONE; tbox.visibility = View.GONE; warBtn.visibility = View.GONE; mmBox.visibility = View.GONE
@@ -2667,6 +2752,8 @@ class MainActivity : Activity() {
             tabBtns.add(b)
             tabBar.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        pcConf = u.col()
+        side.addView(pcConf, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
         side.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, u.dp(10)) })
         side.addView(tabLand, LinearLayout.LayoutParams(-1, -2))
         side.addView(tabTerms, LinearLayout.LayoutParams(-1, -2))
@@ -2788,11 +2875,13 @@ class MainActivity : Activity() {
         pcItems = u.col()
         section("условия договора").addView(pcItems)
         selTab(pcTab)
-        side.addView(u.row(u.icon("pen-line", C.TXT, 18), u.text("Подписать мир", 14.5f, C.TXT, true), gap = 8).apply {
+        pcSignBtn = u.row(u.icon("pen-line", C.TXT, 18), u.text("Подписать мир", 14.5f, C.TXT, true), gap = 8).apply {
             gravity = Gravity.CENTER
             background = u.bg(Color.rgb(36, 128, 74), 12f, Color.argb(90, 140, 255, 180))
+            contentDescription = "pcsign"
             setOnClickListener { Native.cmd("pcsign", 0, 0, ""); lastPc = ""; refreshUi(); save() }
-        }, LinearLayout.LayoutParams(-1, u.dp(46)).apply { setMargins(0, u.dp(2), 0, u.dp(6)) })
+        }
+        side.addView(pcSignBtn, LinearLayout.LayoutParams(-1, u.dp(46)).apply { setMargins(0, u.dp(2), 0, u.dp(6)) })
         side.addView(u.text("Отмена", 13f, C.MUT, true).apply {
             gravity = Gravity.CENTER; setPadding(0, u.dp(8), 0, u.dp(8))
             setOnClickListener { Native.cmd("pcclose", 0, 0, ""); lastPc = ""; refreshUi() }
