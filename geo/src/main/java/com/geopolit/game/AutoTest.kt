@@ -137,17 +137,26 @@ class AutoTest(private val a: MainActivity, private val map: MapView) {
             click("mapmode_5"); sleep(1500); shot("03c_map_disputed")
             click("mapmode_6"); sleep(1500); shot("03d_map_resources")
             tapNat(cn, 0, "resources panel"); shot("03e_res_panel"); closePanel()
+            click("mapmode_7"); sleep(1500); shot("03e2_map_econ_unions")
+            click("mapmode_8"); sleep(1500); shot("03e3_map_mil_unions")
             click("mapmode_0"); click("mapmode_more"); sleep(800)
             // the state screen (the big flag): economy, then diplomacy
             click("myflag"); sleep(1500); shot("03f_state_overview")
             click("statetab_economy"); sleep(1000); shot("03f1_econ_overview")
             click("econsub_1"); sleep(1000); shot("03f2_econ_taxes")
+            // a tax tile opens the editor
+            click("btax_5"); sleep(800); shot("03f2b_tax_editor"); click("editor_plus"); click("editor_apply"); sleep(1000)
             click("econsub_2"); sleep(1000); shot("03f3_econ_spending")
             click("econsub_3"); sleep(1000); shot("03f4_econ_social")
+            click("bsoc_0"); sleep(800); shot("03f4a_pension_editor"); click("editor_cur"); click("editor_apply"); sleep(800)
             click("econsub_4"); sleep(1000); shot("03f4b_econ_budget")
             click("econsub_5"); sleep(1000); shot("03f5_econ_forecast")
             click("econsub_0"); click("statetab_population"); sleep(1000); shot("03f6_population")
             click("statetab_diplomacy"); sleep(1000); shot("03g_state_diplomacy")
+            // unions: the economic ones, one opened, the military ones
+            click("statetab_unions"); sleep(1000); shot("03h_unions")
+            click("union_0_open"); sleep(1000); shot("03h2_union_open")
+            click("unionkind_1"); sleep(1000); shot("03h3_unions_mil")
             ui { a.onBackPressed() }; sleep(800)
             // divisions from the own region panel
             tapNat(cn, 0, "own region"); shot("04_panel")

@@ -1088,7 +1088,7 @@ impl App {
                 let note = if k == 0 && c > gdp * b.spend[0] / 100.0 + 0.5 { " (мин. на армию)" } else { "" };
                 // a line paid per person shows the amount per head too
                 let pp = crate::econ::PP_LINES.iter().position(|x| x.0 == k).map(|i| format!(" · ${} {}", fmt_n(b.pp[i]), crate::econ::PP_LINES[i].2)).unwrap_or_default();
-                json!({"k":k,"name":crate::econ::LINES[k].name,"v":format!("{} ВВП", pct(b.spend[k])),"amt":format!("−${}{}{}", fmt(c), note, pp)})
+                json!({"k":k,"name":crate::econ::LINES[k].name,"v":format!("{} ВВП", pct(b.spend[k])),"amt":format!("−${}{}", fmt(c), note),"ppx":pp})
             })
             .collect();
         let factors: Vec<Value> = s.growth_factors(&b, p).iter().map(|(l, v)| json!([l, format!("{} п.п.", sgn(*v)), v])).collect();
@@ -1119,6 +1119,12 @@ impl App {
         let spend: Vec<Value> = spend.into_iter().enumerate().map(|(k, mut v)| {
             v["num"] = json!(b.spend[k]); v["max"] = json!(crate::econ::LINES[k].max); v["val"] = json!(s.budget_line_cost(&b, p, k));
             v["hint"] = json!(crate::econ::LINES[k].hint); v["norm"] = json!(norm[k]); v["step"] = json!(0.1);
+            v["grp"] = json!(match k { 0..=3 => "Безопасность и управление", 4 | 5 | 13 | 14 => "Образование и наука", 6..=9 => "Здоровье и соцзащита",
+                10..=12 => "Инфраструктура", _ => "Экономика и прочее" });
+            // a line paid per person: the amount per head for its card
+            if let Some(i) = crate::econ::PP_LINES.iter().position(|x| x.0 == k) {
+                v["pp"] = json!(format!("${} {}", fmt_n(b.pp[i].round()), crate::econ::PP_LINES[i].2));
+            }
             v
         }).collect();
         // social policy per person: [id, name, what it does, value, min, max, step, usual, unit, the line under it]
@@ -1149,14 +1155,19 @@ impl App {
                 2 => format!("{} школьников · ${} в год · {} ВВП", fmt_n(n), fmt(cost), pct(cost / gdp * 100.0)),
                 _ => format!("${} в год · {} ВВП", fmt(cost), pct(cost / gdp * 100.0)),
             };
-            social.push(json!({"k":i,"name":names[i],"hint":hints[i],"num":b.pp[i].round(),"max":mx.round(),"norm":usual(i).round(),"step":if mx > 2000.0 { 10.0 } else { 1.0 },"unit":format!("$ {}", unit),"sub":sub}));
+            // compact facts for the cards: [label, value], the amount over the average wage (0: not shown)
+            let who = ["пенсионеров", "получателей", "школьников", "жителей"][i];
+            let stats = json!([[who, fmt_n(n)], ["в год", format!("${}", fmt(cost))], ["доля ВВП", pct(cost / gdp * 100.0)]]);
+            let ratio = if i < 2 { b.pp[i] / aw } else { 0.0 };
+            social.push(json!({"k":i,"name":names[i],"hint":hints[i],"num":b.pp[i].round(),"max":mx.round(),"norm":usual(i).round(),"step":if mx > 2000.0 { 10.0 } else { 1.0 },"unit":format!("$ {}", unit),"short":unit,"sub":sub,"stats":stats,"ratio":ratio}));
         }
         let ra = b.ra;
         social.push(json!({"k":4,"name":"Пенсионный возраст","hint":"выше — меньше пенсионеров и больше работников, но каждый год повышения бьёт по стабильности",
-            "num":ra,"max":75.0,"min":50.0,"norm":65.0,"step":1.0,"unit":"лет","sub":format!("{} пенсионеров · {:.1}% населения", fmt_n(s.pensioners(&b, p)), s.pensioners(&b, p) / s.pop_of(p).max(1.0) * 100.0).replace('.', ",")}));
+            "num":ra,"max":75.0,"min":50.0,"norm":65.0,"step":1.0,"unit":"лет","short":"лет","stats":[["пенсионеров", fmt_n(s.pensioners(&b, p))], ["работающих", fmt_n(s.workforce(&b, p) * (1.0 - b.unemp / 100.0))]],"sub":format!("{} пенсионеров · {:.1}% населения", fmt_n(s.pensioners(&b, p)), s.pensioners(&b, p) / s.pop_of(p).max(1.0) * 100.0).replace('.', ",")}));
         let kz = s.kaitz(&b, p);
         social.push(json!({"k":5,"name":"Минимальная зарплата (МРОТ)","hint":"выше — беднее меньше людей и спокойнее, но выше 50–60% от медианной зарплаты бизнес не нанимает неквалифицированных",
-            "num":b.mw.round(),"max":(aw * 1.2).round(),"norm":(aw * 0.8 * 0.45).round(),"step":5.0,"unit":"$ в месяц",
+            "num":b.mw.round(),"max":(aw * 1.2).round(),"norm":(aw * 0.8 * 0.45).round(),"step":5.0,"unit":"$ в месяц","short":"в месяц","ratio":kz,
+            "stats":[["к медианной зарплате", format!("{:.0}%", kz * 100.0)], ["средняя зарплата", format!("${}", fmt_n(aw.round()))]],
             "sub":format!("{:.0}% медианной зарплаты · средняя зарплата ${} в месяц", kz * 100.0, fmt_n(aw.round()))}));
         let soc_rows = json!([
             ["Средняя зарплата", format!("${} в месяц", fmt_n(aw.round()))],

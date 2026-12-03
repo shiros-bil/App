@@ -144,6 +144,8 @@ class SliderView(
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f * d }
     private val mark = Paint().apply { color = Color.argb(170, 238, 243, 255); strokeWidth = 2f * d }
 
+    // moved from outside (a typed number): the thumb jumps there, nothing is reported
+    fun set(v: Double) { value = v.coerceIn(min, max); invalidate() }
     private fun xOf(v: Double): Float {
         val pad = 12 * d
         return (pad + (width - 2 * pad) * ((v - min) / (max - min)).coerceIn(0.0, 1.0)).toFloat()

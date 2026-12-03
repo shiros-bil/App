@@ -627,96 +627,247 @@ class MainActivity : Activity() {
         contentDescription = desc
         setOnClickListener { onClick() }
     }
-    // a budget line: name and what it does, the value and the yearly amount, a slider coloured by how good the
-    // value is (taxes: red when high; spending: red when far below the usual level), − and + for fine steps
-    private fun sliderLine(k: LinearLayout, t: JSONObject, isTax: Boolean) {
+    // ---------------- compact editors ----------------
+    // budget items grouped by their "grp", in the order they come
+    private fun grouped(a: JSONArray): List<Pair<String, List<JSONObject>>> {
+        val m = LinkedHashMap<String, MutableList<JSONObject>>()
+        for (i in 0 until a.length()) { val t = a.getJSONObject(i); m.getOrPut(t.optString("grp", "")) { mutableListOf() }.add(t) }
+        return m.map { Pair(it.key, it.value) }
+    }
+    private fun gridCols() = if (root.width > u.dp(1100)) 4 else if (root.width > u.dp(760)) 3 else 2
+    // views in rows of equal width
+    private fun tileGrid(k: LinearLayout, views: List<View>, cols: Int = gridCols()) {
+        var r: LinearLayout? = null
+        for ((i, v) in views.withIndex()) {
+            if (i % cols == 0) { r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; k.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(8) }) }
+            r!!.addView(v, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(if (i % cols == 0) 0 else u.dp(4), 0, if (i % cols == cols - 1) 0 else u.dp(4), 0) })
+        }
+        val rest = (cols - views.size % cols) % cols
+        repeat(rest) { r?.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = u.dp(4) }) }
+    }
+    // a tile: what it is, the value in its colour, a line under it, an optional level bar, a pencil: tap to edit
+    private fun editTile(title: String, value: String, col: Int, sub: String, sub2: String, bar: Double?, desc: String, onClick: () -> Unit): View = u.col().apply {
+        background = u.bg(SCARD2, 14f, SLINE)
+        setPadding(u.dp(12), u.dp(10), u.dp(10), u.dp(10))
+        contentDescription = desc
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP
+            addView(u.text(title, 12f, C.MUT).apply { maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(u.icon("pen_line", Color.argb(150, 147, 163, 196), 13))
+        })
+        addView(u.text(value, 19f, col, true).apply { maxLines = 1; setPadding(0, u.dp(4), 0, u.dp(1)) })
+        if (sub.isNotEmpty()) addView(u.text(sub, 11f, C.MUT).apply { maxLines = 1 })
+        if (sub2.isNotEmpty()) addView(u.text(sub2, 11f, Color.rgb(140, 185, 255)).apply { maxLines = 1 })
+        if (bar != null) addView(BarView(this@MainActivity, bar.coerceIn(0.0, 1.0), col), LinearLayout.LayoutParams(-1, u.dp(4)).apply { topMargin = u.dp(7) })
+        setOnClickListener { onClick() }
+    }
+    private fun pctTxt(v: Double, unit: String) = String.format(java.util.Locale.US, "%.1f", v).replace('.', ',').removeSuffix(",0") + unit
+    // a tax or a spending line as a tile; the tap opens the editor
+    private fun budgetTile(t: JSONObject, isTax: Boolean): View {
         val kk = t.optInt("k")
-        val max = t.optDouble("max", 1.0); val norm = t.optDouble("norm", 0.0); val step = t.optDouble("step", 0.1)
+        val max = t.optDouble("max", 1.0); val norm = t.optDouble("norm", 0.0); val num = t.optDouble("num")
         val good: (Double) -> Double = if (isTax) { v -> if (v <= norm) 1.0 else 1.0 - (v - norm) / maxOf(max - norm, 0.01) * 1.4 }
             else { v -> if (norm <= 0.0) 0.8 else minOf(1.0, v / norm) }
-        val unit = if (isTax) " %" else "% ВВП"
-        fun show(v: Double) = String.format(java.util.Locale.US, if (step < 0.5) "%.1f" else "%.1f", v).replace('.', ',') + unit
-        val col = u.col().apply { setPadding(0, u.dp(10), 0, u.dp(6)) }
-        val valT = u.text(show(t.optDouble("num")), 15f, goodColor(good(t.optDouble("num"))), true)
-        val setCmd0 = if (isTax) "btaxset" else "bspendset"
-        valT.setOnClickListener { askNumber(t.optString("name"), t.optDouble("num"), unit.trim(), 0.0, max) { v -> stateCmd(setCmd0, kk.toLong(), Math.round(v * 10)) } }
-        valT.setPadding(u.dp(8), u.dp(4), 0, u.dp(4))
-        col.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(u.col().apply {
-                addView(u.text(t.optString("name"), 14f, C.TXT, true))
-                addView(u.text(t.optString("hint") + " · " + t.optString("amt") + " в год", 11.5f, C.MUT).apply { maxLines = 2 })
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(valT)
-        })
-        val setCmd = if (isTax) "btaxset" else "bspendset"
-        val stepCmd = if (isTax) "btax" else "bspend"
-        col.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(stepBtn("−", "${stepCmd}_${kk}_minus") { stateCmd(stepCmd, kk.toLong(), -1) }, LinearLayout.LayoutParams(u.dp(34), u.dp(32)))
-            addView(SliderView(this@MainActivity, 0.0, max, t.optDouble("num"), step, norm, good,
-                { v -> valT.text = show(v); valT.setTextColor(goodColor(good(v))) },
-                { v -> stateCmd(setCmd, kk.toLong(), Math.round(v * 10)) }), LinearLayout.LayoutParams(0, u.dp(40), 1f))
-            addView(stepBtn("+", "${stepCmd}_${kk}_plus") { stateCmd(stepCmd, kk.toLong(), 1) }, LinearLayout.LayoutParams(u.dp(34), u.dp(32)))
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
-        k.addView(col)
-        k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1))
-    }
-    // a social policy line: an amount per person (or the retirement age), a slider from min to max with the
-    // usual level marked, − / + steps, a tap on the number to type it
-    private fun socialLine(k: LinearLayout, t: JSONObject) {
-        val kk = t.optInt("k")
-        val min = t.optDouble("min", 0.0); val max = maxOf(t.optDouble("max", 1.0), min + 1.0)
-        val norm = t.optDouble("norm", 0.0); val step = t.optDouble("step", 1.0)
-        val unit = t.optString("unit")
-        val isAge = kk == 4
-        // below the usual level: redder (the retirement age: lower is kinder to people but dearer)
-        val good: (Double) -> Double = if (isAge) { v -> 1.0 - Math.abs(v - norm) / 12.0 } else { v -> if (norm <= 0.0) 0.8 else minOf(1.0, v / norm) }
-        fun show(v: Double) = if (isAge) String.format(java.util.Locale.US, "%.0f лет", v) else "$" + String.format(java.util.Locale.US, "%,.0f", v).replace(',', ' ')
-        val col = u.col().apply { setPadding(0, u.dp(10), 0, u.dp(6)) }
-        val valT = u.text(show(t.optDouble("num")), 16f, goodColor(good(t.optDouble("num"))), true).apply { setPadding(u.dp(8), u.dp(4), 0, u.dp(4)) }
-        valT.setOnClickListener { askNumber(t.optString("name"), t.optDouble("num"), unit, min, max * 3) { v -> stateCmd("bsoc", kk.toLong(), Math.round(v * 10)) } }
-        col.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(u.col().apply {
-                addView(u.text(t.optString("name"), 14f, C.TXT, true))
-                addView(u.text(unit + " · " + t.optString("hint"), 11.5f, C.MUT).apply { maxLines = 3 })
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(valT)
-        })
-        col.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            val cur = t.optDouble("num")
-            addView(stepBtn("−", "bsoc_${kk}_minus") { stateCmd("bsoc", kk.toLong(), Math.round(maxOf(min, cur - step) * 10)) }, LinearLayout.LayoutParams(u.dp(34), u.dp(32)))
-            addView(SliderView(this@MainActivity, min, max, cur, step, norm, good,
-                { v -> valT.text = show(v); valT.setTextColor(goodColor(good(v))) },
-                { v -> stateCmd("bsoc", kk.toLong(), Math.round(v * 10)) }), LinearLayout.LayoutParams(0, u.dp(40), 1f))
-            addView(stepBtn("+", "bsoc_${kk}_plus") { stateCmd("bsoc", kk.toLong(), Math.round(minOf(max * 3, cur + step) * 10)) }, LinearLayout.LayoutParams(u.dp(34), u.dp(32)))
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(4) })
-        val sub = t.optString("sub")
-        if (sub.isNotEmpty()) col.addView(u.text(sub, 11.5f, C.MUT).apply { setPadding(u.dp(2), u.dp(4), 0, 0) })
-        k.addView(col)
-        k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1))
-    }
-    // a dialog to type an exact value
-    private fun askNumber(title: String, cur: Double, unit: String, min: Double, max: Double, onOk: (Double) -> Unit) {
-        val et = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setText(if (cur == Math.floor(cur)) String.format(java.util.Locale.US, "%.0f", cur) else String.format(java.util.Locale.US, "%.1f", cur))
-            setSelectAllOnFocus(true)
+        val unit = if (isTax) "%" else "% ВВП"
+        val bar = if (isTax) num / max else if (norm > 0) num / (norm * 1.6) else num / max
+        return editTile(t.optString("name"), pctTxt(num, if (isTax) " %" else "% ВВП"), goodColor(good(num)), t.optString("amt") + " в год", t.optString("pp"), bar,
+            "${if (isTax) "btax" else "bspend"}_$kk") {
+            openEditor(t.optString("name"), t.optString("hint"), num, 0.0, max, t.optDouble("step", 0.1), norm,
+                if (isTax) "обычная ставка" else "обычный уровень", { v -> pctTxt(v, if (isTax) " %" else "% ВВП") }, good,
+                listOf(Pair(if (isTax) "Приносит сейчас" else "Стоит сейчас", t.optString("amt") + " в год")) + (if (t.optString("pp").isNotEmpty()) listOf(Pair("На человека", t.optString("pp"))) else emptyList()),
+                unit) { v -> stateCmd(if (isTax) "btaxset" else "bspendset", kk.toLong(), Math.round(v * 10)) }
         }
-        val box = FrameLayout(this).apply { setPadding(u.dp(20), u.dp(6), u.dp(20), 0); addView(et) }
-        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(title)
-            .setMessage(if (unit.isNotEmpty()) "Значение ($unit), от ${String.format(java.util.Locale.US, "%.0f", min)} до ${String.format(java.util.Locale.US, "%.0f", max)}" else "")
-            .setView(box)
-            .setPositiveButton("Готово") { _, _ ->
-                et.text.toString().replace(',', '.').replace(" ", "").toDoubleOrNull()?.let { onOk(it.coerceIn(min, max)) }
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
-        et.requestFocus()
     }
+    // the editor: a panel over the screen with the value, a slider, − and +, a field to type the number,
+    // the usual level as a chip, what the item brings or costs; nothing changes until "Применить"
+    private var sheet: View? = null
+    private fun closeEditor() { sheet?.let { root.removeView(it) }; sheet = null; currentFocus?.let { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(it.windowToken, 0) } }
+    private fun openEditor(title: String, hint: String, cur: Double, min: Double, max: Double, step: Double, norm: Double, normLabel: String,
+                           fmt: (Double) -> String, good: (Double) -> Double, info: List<Pair<String, String>>, unit: String, onApply: (Double) -> Unit) {
+        closeEditor()
+        var v = cur
+        val big = u.text(fmt(v), 30f, goodColor(good(v)), true)
+        val field = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setTextColor(C.TXT); setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16f)
+            background = u.bg(SCARD, 10f, SLINE); setPadding(u.dp(12), u.dp(8), u.dp(12), u.dp(8))
+            contentDescription = "editor_field"
+        }
+        fun txt(x: Double) = if (step >= 1.0) String.format(java.util.Locale.US, "%.0f", x) else String.format(java.util.Locale.US, "%.1f", x)
+        var slider: SliderView? = null
+        var typing = false
+        fun show(x: Double, fromField: Boolean = false) {
+            v = x; big.text = fmt(x); big.setTextColor(goodColor(good(x)))
+            if (!fromField) { typing = true; field.setText(txt(x)); typing = false }
+            slider?.set(x)
+        }
+        field.setText(txt(v))
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) {
+                if (typing) return
+                e?.toString()?.replace(',', '.')?.replace(" ", "")?.toDoubleOrNull()?.let { show(it.coerceIn(min, maxOf(max, cur)), true) }
+            }
+        })
+        val sl = SliderView(this, min, maxOf(max, cur), v, step, norm, good, { x -> show(x) }, { x -> show(x) })
+        slider = sl
+        val panel = u.col().apply {
+            background = u.bg(SCARD, 20f, SLINE)
+            setPadding(u.dp(20), u.dp(16), u.dp(20), u.dp(16))
+            isClickable = true
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(u.text(title, 17f, C.TXT, true).apply { maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(FrameLayout(this@MainActivity).apply {
+                    addView(u.icon("x", C.TXT, 16), FrameLayout.LayoutParams(u.dp(16), u.dp(16), Gravity.CENTER))
+                    background = u.bg(Color.argb(30, 255, 255, 255), 16f, Color.TRANSPARENT)
+                    setOnClickListener { closeEditor() }
+                }, LinearLayout.LayoutParams(u.dp(32), u.dp(32)))
+            })
+            if (hint.isNotEmpty()) addView(u.text(hint, 12f, C.MUT).apply { setPadding(0, u.dp(4), 0, 0) })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(10), 0, u.dp(4))
+                addView(big, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(field, LinearLayout.LayoutParams(u.dp(120), -2))
+                if (unit.isNotEmpty()) addView(u.text("  $unit", 12f, C.MUT))
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(stepBtn("−", "editor_minus") { show((v - step).coerceAtLeast(min)) }, LinearLayout.LayoutParams(u.dp(40), u.dp(36)))
+                addView(sl, LinearLayout.LayoutParams(0, u.dp(44), 1f))
+                addView(stepBtn("+", "editor_plus") { show((v + step).coerceAtMost(maxOf(max, cur))) }, LinearLayout.LayoutParams(u.dp(40), u.dp(36)))
+            })
+            // quick values: the usual level, what it was
+            val quick = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(8), 0, u.dp(4)) }
+            if (norm > 0) quick.addView(chip("${normLabel.replaceFirstChar { it.uppercase() }}: ${fmt(norm)}", false, "editor_norm") { show(norm) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(6) })
+            quick.addView(chip("Было: ${fmt(cur)}", false, "editor_cur") { show(cur) }, LinearLayout.LayoutParams(-2, -2))
+            addView(HorizontalScrollView(this@MainActivity).apply { isHorizontalScrollBarEnabled = false; addView(quick) })
+            for ((a, b) in info) addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(6), 0, 0)
+                addView(u.text(a, 12.5f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text(b, 12.5f, C.TXT, true))
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(14), 0, 0)
+                addView(u.text("Отмена", 14f, C.TXT, true).apply {
+                    gravity = Gravity.CENTER; setPadding(0, u.dp(11), 0, u.dp(11)); background = u.bg(SCARD2, 12f, SLINE)
+                    setOnClickListener { closeEditor() }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = u.dp(8) })
+                addView(u.text("Применить", 14f, Color.WHITE, true).apply {
+                    gravity = Gravity.CENTER; setPadding(0, u.dp(11), 0, u.dp(11)); background = u.bg(C.ACC, 12f, Color.TRANSPARENT)
+                    contentDescription = "editor_apply"
+                    setOnClickListener { val x = v; closeEditor(); if (Math.abs(x - cur) > 1e-9) onApply(x) }
+                }, LinearLayout.LayoutParams(0, -2, 1.4f))
+            })
+        }
+        val dim = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            isClickable = true
+            setOnClickListener { closeEditor() }
+            addView(ScrollView(this@MainActivity).apply { isVerticalScrollBarEnabled = false; isFillViewport = false; addView(panel) },
+                FrameLayout.LayoutParams(minOf(u.dp(520), (root.width * 0.94f).toInt()), -2, Gravity.CENTER))
+        }
+        sheet = dim
+        root.addView(dim, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    // ---------------- social policy ----------------
+    // the pension as the main card (amount per pensioner, against the average wage, the retirement age with
+    // its own − / +), the other amounts per person as tiles, people and wages as tiles
+    private fun socialTab(c: LinearLayout, body: JSONObject) {
+        val so = body.optJSONArray("social") ?: JSONArray()
+        val items = (0 until so.length()).map { so.getJSONObject(it) }
+        fun money(v: Double) = "$" + String.format(java.util.Locale.US, "%,.0f", v).replace(',', ' ')
+        fun goodOf(t: JSONObject): (Double) -> Double { val n = t.optDouble("norm", 0.0); return { v -> if (n <= 0.0) 0.8 else minOf(1.0, v / n) } }
+        fun edit(t: JSONObject) {
+            val isAge = t.optInt("k") == 4
+            val norm = t.optDouble("norm", 0.0)
+            val fmt: (Double) -> String = if (isAge) { v -> pctTxt(v, " лет") } else { v -> money(v) }
+            val good: (Double) -> Double = if (isAge) { v -> 1.0 - Math.abs(v - norm) / 12.0 } else goodOf(t)
+            val st = t.optJSONArray("stats") ?: JSONArray()
+            val info = (0 until st.length()).map { val e = st.getJSONArray(it); Pair(e.optString(0).replaceFirstChar { ch -> ch.uppercase() }, e.optString(1)) }
+            openEditor(t.optString("name"), t.optString("hint"), t.optDouble("num"), t.optDouble("min", 0.0), t.optDouble("max", 1.0) * (if (isAge) 1.0 else 2.0),
+                t.optDouble("step", 1.0), norm, "обычно", fmt, good, info, if (isAge) "лет" else "$") { v -> stateCmd("bsoc", t.optInt("k").toLong(), Math.round(v * 10)) }
+        }
+        val pen = items.firstOrNull { it.optInt("k") == 0 }
+        val age = items.firstOrNull { it.optInt("k") == 4 }
+        if (pen != null) {
+            val k = card(c)
+            val num = pen.optDouble("num"); val ratio = pen.optDouble("ratio")
+            k.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(FrameLayout(this@MainActivity).apply {
+                    background = u.bg(Color.argb(40, 242, 193, 78), 14f, Color.TRANSPARENT)
+                    addView(u.icon("users", C.GOLD, 22), FrameLayout.LayoutParams(u.dp(22), u.dp(22), Gravity.CENTER))
+                }, LinearLayout.LayoutParams(u.dp(44), u.dp(44)))
+                addView(u.space(12, 1))
+                addView(u.col().apply {
+                    addView(u.text("Пенсия", 13f, C.MUT))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM
+                        addView(u.text(money(num), 30f, goodColor(goodOf(pen)(num)), true))
+                        addView(u.text("  в месяц на пенсионера", 13f, C.MUT).apply { setPadding(0, 0, 0, u.dp(5)) })
+                    })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text("Изменить", 13f, Color.WHITE, true).apply {
+                    setPadding(u.dp(14), u.dp(9), u.dp(14), u.dp(9)); background = u.bg(C.ACC, 12f, Color.TRANSPARENT)
+                    contentDescription = "bsoc_0"; setOnClickListener { edit(pen) }
+                })
+            })
+            // the pension against the average wage (the OECD average replacement rate is ~50 %)
+            k.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(12), 0, u.dp(4))
+                addView(u.text("К средней зарплате", 12.5f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text(String.format(java.util.Locale.US, "%.0f%%", ratio * 100), 12.5f, C.TXT, true))
+            })
+            k.addView(BarView(this, ratio.coerceIn(0.0, 1.0), goodColor(minOf(1.0, ratio / 0.5))), LinearLayout.LayoutParams(-1, u.dp(8)))
+            k.addView(u.text("в среднем по ОЭСР пенсия — около половины зарплаты", 10.5f, C.MUT).apply { setPadding(0, u.dp(3), 0, u.dp(8)) })
+            val st = pen.optJSONArray("stats") ?: JSONArray()
+            val facts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until st.length()) {
+                val e = st.getJSONArray(i)
+                facts.addView(u.col().apply {
+                    background = u.bg(SCARD2, 12f, Color.TRANSPARENT); setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8))
+                    addView(u.text(e.optString(1), 15f, C.TXT, true))
+                    addView(u.text(e.optString(0), 11f, C.MUT))
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(if (i == 0) 0 else u.dp(4), 0, if (i == st.length() - 1) 0 else u.dp(4), 0) })
+            }
+            k.addView(facts)
+            // the retirement age: a stepper right here (each year up angers people)
+            if (age != null) {
+                val ra = age.optDouble("num")
+                k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1).apply { setMargins(0, u.dp(12), 0, u.dp(10)) })
+                k.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(u.col().apply {
+                        addView(u.text("Пенсионный возраст", 14f, C.TXT, true))
+                        addView(u.text("каждый год повышения — протесты, зато меньше пенсионеров и больше работников", 11f, C.MUT).apply { maxLines = 2 })
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(stepBtn("−", "bsoc_4_minus") { stateCmd("bsoc", 4L, Math.round((ra - 1) * 10)) }, LinearLayout.LayoutParams(u.dp(38), u.dp(36)))
+                    addView(u.text(pctTxt(ra, " лет"), 18f, C.TXT, true).apply { gravity = Gravity.CENTER; minWidth = u.dp(86); setOnClickListener { edit(age) } })
+                    addView(stepBtn("+", "bsoc_4_plus") { stateCmd("bsoc", 4L, Math.round((ra + 1) * 10)) }, LinearLayout.LayoutParams(u.dp(38), u.dp(36)))
+                })
+            }
+        }
+        // the rest as tiles
+        val k2 = card(c, "Выплаты и стандарты на человека", "бюджет сам считает, сколько это стоит при нынешнем числе людей")
+        val tiles = items.filter { it.optInt("k") !in listOf(0, 4) }.map { t ->
+            val num = t.optDouble("num"); val r = t.optDouble("ratio", 0.0)
+            val st = t.optJSONArray("stats")
+            val sub = if (st != null && st.length() > 1) "${st.getJSONArray(1).optString(1)} ${st.getJSONArray(1).optString(0)}" else ""
+            editTile(t.optString("name"), money(num), goodColor(goodOf(t)(num)), t.optString("short"),
+                if (r > 0) String.format(java.util.Locale.US, "%.0f%% %s", r * 100, if (t.optInt("k") == 5) "медианной зарплаты" else "средней зарплаты") else sub,
+                if (t.optDouble("norm") > 0) num / (t.optDouble("norm") * 1.6) else null, "bsoc_${t.optInt("k")}") { edit(t) }
+        }
+        tileGrid(k2, tiles)
+        // people and wages
+        val rows = body.optJSONArray("socrows") ?: JSONArray()
+        val t = JSONArray()
+        for (i in 0 until rows.length()) { val r = rows.getJSONArray(i); t.put(JSONArray().put(r.optString(0)).put(r.optString(1)).put("").put(0)) }
+        tiles(c, t, gridCols())
+    }
+
     // borrowing choices kept between redraws: amount (tenths of a % of GDP), term (years), the chosen lender
     private var debtAmt = 20
     private var debtTerm = 5
@@ -912,13 +1063,10 @@ class MainActivity : Activity() {
                 for (i in 0 until taxes.length()) { val t = taxes.getJSONObject(i); ring.put(JSONArray().put(t.optString("name")).put(t.optDouble("val"))) }
                 val k0 = card(c, "Откуда налоги", "налоговая нагрузка " + pctf(bud.optDouble("burden")) + " ВВП")
                 ringCard(k0, ring, money(bud.optDouble("revv")), "доходы")
-                val k = card(c, "Ставки налогов", "выше ставки — больше доходов, но медленнее рост и ниже стабильность; слишком высокие уводят базу в тень. Нажмите на число, чтобы вписать ставку")
-                k.addView(u.text("Метка на ползунке — обычная ставка. Цвет: зелёный — мягко, красный — душит экономику и злит людей", 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(4)) })
-                var grp = ""
-                for (i in 0 until taxes.length()) {
-                    val t = taxes.getJSONObject(i)
-                    if (t.optString("grp") != grp) { grp = t.optString("grp"); k.addView(u.text(grp, 13f, C.GOLD, true).apply { setPadding(0, u.dp(14), 0, u.dp(2)) }) }
-                    sliderLine(k, t, true)
+                note(c, "Нажмите на налог, чтобы изменить ставку. Цвет: зелёный — мягко, красный — душит экономику и злит людей")
+                for ((grp, items) in grouped(taxes)) {
+                    val k = card(c, grp)
+                    tileGrid(k, items.map { t -> budgetTile(t, true) })
                 }
             }
             2 -> {
@@ -931,16 +1079,15 @@ class MainActivity : Activity() {
                 val ring = JSONArray()
                 for (i in 0 until sp.length()) { val t = sp.getJSONObject(i); ring.put(JSONArray().put(t.optString("name")).put(t.optDouble("val"))) }
                 ringCard(card(c, "Куда уходят деньги"), ring, money(bud.optDouble("expv")), "расходы")
-                val k = card(c, "Расходы по отраслям, % ВВП", "образование и наука растят экономику годами, соцзащита и медицина держат стабильность, оборона содержит армию")
-                k.addView(u.text("Метка на ползунке — обычный уровень для страны вашего богатства. Красный — отрасль недофинансирована", 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(4)) })
-                for (i in 0 until sp.length()) sliderLine(k, sp.getJSONObject(i), false)
+                note(c, "Нажмите на статью, чтобы изменить её долю в ВВП. Полоска — уровень против обычного для страны вашего богатства: красная — недофинансировано. Пенсии, пособия, школы и медицину удобнее задавать на человека во вкладке «Соцполитика»")
+                val order = listOf("Безопасность и управление", "Образование и наука", "Здоровье и соцзащита", "Инфраструктура", "Экономика и прочее")
+                for ((grp, items) in grouped(sp).sortedBy { order.indexOf(it.first) }) {
+                    val k = card(c, grp)
+                    tileGrid(k, items.map { t -> budgetTile(t, false) })
+                }
             }
             3 -> {
-                val k = card(c, "Социальная политика на человека", "пенсия, пособия, школы и медицина задаются суммой на одного человека; бюджет считает сам, сколько это стоит при нынешнем числе пенсионеров, безработных и детей")
-                k.addView(u.text("Нажмите на число справа, чтобы вписать точное значение. Метка на ползунке — обычный уровень для страны вашего богатства", 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(4)) })
-                val so = body.optJSONArray("social") ?: JSONArray()
-                for (i in 0 until so.length()) socialLine(k, so.getJSONObject(i))
-                lines(card(c, "Люди и зарплаты"), body.optJSONArray("socrows") ?: JSONArray())
+                socialTab(c, body)
             }
             4 -> {
                 val bal = bud.optDouble("balv"); val neg = bal < 0
@@ -1037,75 +1184,94 @@ class MainActivity : Activity() {
     // unions: economic or military (chips), the player's own first; each card: what the union is, its weight,
     // what it gives the player, the conditions to join, members' flags and the join / leave button
     private var unionKind = 0
+    // unions opened to their details (by index)
+    private val unionOpen = HashSet<Int>()
     private fun unionsTab(c: LinearLayout, body: JSONObject) {
         tiles(c, body.optJSONArray("kpi") ?: JSONArray())
         chipBar(c, listOf("Экономические союзы", "Военные союзы"), unionKind, "unionkind") { unionKind = it; stateScroll = 0; fillState() }
-        note(c, body.optString("note"))
         val arr = body.optJSONArray(if (unionKind == 0) "econ" else "mil") ?: JSONArray()
-        for (i in 0 until arr.length()) {
-            val un = arr.getJSONObject(i)
-            val col = try { Color.parseColor(un.optString("col")) } catch (_: Throwable) { C.ACC }
-            val member = un.optBoolean("member")
-            val k = card(c)
-            k.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                addView(View(this@MainActivity).apply { background = u.bg(col, 4f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(14), u.dp(14)))
-                addView(u.space(10, 1))
-                addView(u.col().apply {
-                    addView(u.text(un.optString("short"), 16f, C.TXT, true))
-                    addView(u.text(un.optString("name"), 11.5f, C.MUT).apply { maxLines = 2 })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                if (member) addView(u.text("Вы член", 12f, C.GOOD, true).apply {
-                    setPadding(u.dp(10), u.dp(4), u.dp(10), u.dp(4)); background = u.bg(Color.argb(40, 63, 208, 122), 12f, Color.TRANSPARENT)
-                })
-            })
-            k.addView(u.text(un.optString("about"), 12.5f, C.TXT).apply { setPadding(0, u.dp(8), 0, u.dp(4)) })
-            k.addView(u.text("${un.optInt("members")} членов · ВВП ${un.optString("gdp")} · ${un.optString("share")}", 12f, C.MUT).apply { setPadding(0, 0, 0, u.dp(6)) })
-            // members' flags
-            val fl = un.optJSONArray("flags") ?: JSONArray()
-            val fr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (j in 0 until fl.length()) {
-                val f = fl.getJSONArray(j)
-                fr.addView(u.flag(f.optString(0), 24, 16).apply { contentDescription = f.optString(1) }, LinearLayout.LayoutParams(u.dp(24), u.dp(16)).apply { rightMargin = u.dp(4) })
-            }
-            k.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fr) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(8) })
-            // what it gives
-            k.addView(u.text(if (member) "Что даёт вам" else "Что даст вступление", 13f, C.TXT, true).apply { setPadding(0, u.dp(4), 0, u.dp(2)) })
-            val ef = un.optJSONArray("effects") ?: JSONArray()
-            for (j in 0 until ef.length()) {
-                val e = ef.getJSONArray(j)
-                k.addView(u.col().apply {
-                    setPadding(u.dp(2), u.dp(6), u.dp(2), u.dp(6))
-                    addView(LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                        addView(u.text(e.optString(0), 13f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
-                        addView(u.text(e.optString(1), 13.5f, toneColor(e.optInt(3)), true))
-                    })
-                    val sub = e.optString(2)
-                    if (sub.isNotEmpty()) addView(u.text(sub, 11f, C.MUT))
-                })
-            }
-            // conditions to join
-            val cond = un.optJSONArray("cond") ?: JSONArray()
-            if (cond.length() > 0) {
-                k.addView(u.text("Условия вступления", 13f, C.TXT, true).apply { setPadding(0, u.dp(8), 0, u.dp(2)) })
-                for (j in 0 until cond.length()) {
-                    val q = cond.getJSONArray(j)
-                    val ok = q.optBoolean(1)
-                    k.addView(u.row(u.text(if (ok) "✓" else "✗", 13f, if (ok) C.GOOD else Color.rgb(255, 110, 100), true), u.text(q.optString(0), 12.5f, if (ok) C.TXT else C.MUT), gap = 8).apply { setPadding(0, u.dp(3), 0, u.dp(3)) })
-                }
-            }
-            val idx = un.optInt("i").toLong()
-            val can = un.optBoolean("can")
-            val btn = u.text(if (member) "Выйти из союза" else "Вступить", 14f, if (member || can) Color.WHITE else C.MUT, true).apply {
-                gravity = Gravity.CENTER
-                setPadding(u.dp(16), u.dp(10), u.dp(16), u.dp(10))
-                background = when { member -> u.bg(Color.rgb(170, 60, 60), 12f, Color.TRANSPARENT); can -> u.bg(C.ACC, 12f, Color.TRANSPARENT); else -> u.bg(SCARD2, 12f, SLINE) }
-                contentDescription = "union_${idx}_${if (member) "leave" else "join"}"
-                setOnClickListener { stateCmd("union", idx, if (member) 0 else 1) }
-            }
-            k.addView(btn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
+        for (i in 0 until arr.length()) unionCard(c, arr.getJSONObject(i))
+        note(c, body.optString("note"))
+    }
+    // a union: a colour stripe, the name, status and weight, the members' flags; a tap opens what it gives,
+    // the conditions and the button
+    private fun unionCard(c: LinearLayout, un: JSONObject) {
+        val idx = un.optInt("i")
+        val col = try { Color.parseColor(un.optString("col")) } catch (_: Throwable) { C.ACC }
+        val member = un.optBoolean("member"); val can = un.optBoolean("can")
+        val open = idx in unionOpen
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = u.bg(SCARD, 16f, if (member) Color.argb(120, 63, 208, 122) else SLINE)
         }
+        outer.addView(View(this).apply { background = u.bg(col, 3f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(5), -1).apply { setMargins(u.dp(6), u.dp(10), 0, u.dp(10)) })
+        val k = u.col().apply { setPadding(u.dp(12), u.dp(12), u.dp(14), u.dp(12)) }
+        outer.addView(k, LinearLayout.LayoutParams(0, -2, 1f))
+        c.addView(outer, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(10) })
+        // header
+        val (pill, pillCol) = when { member -> Pair("Вы член", C.GOOD); can -> Pair("Можно вступить", C.ACC); else -> Pair("Нет условий", C.MUT) }
+        k.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "union_${idx}_open"
+            addView(u.col().apply {
+                addView(u.text(un.optString("short"), 17f, C.TXT, true))
+                addView(u.text(un.optString("name"), 11.5f, C.MUT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(u.text(pill, 11.5f, pillCol, true).apply {
+                setPadding(u.dp(10), u.dp(4), u.dp(10), u.dp(4))
+                background = u.bg(Color.argb(36, Color.red(pillCol), Color.green(pillCol), Color.blue(pillCol)), 12f, Color.TRANSPARENT)
+            })
+            addView(u.space(8, 1))
+            addView(u.icon("chevrons_right", C.MUT, 16).apply { rotation = if (open) -90f else 90f })
+            setOnClickListener { if (open) unionOpen.remove(idx) else unionOpen.add(idx); stateScroll = stateSv?.scrollY ?: 0; fillState() }
+        })
+        // weight in three small facts
+        val facts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(10), 0, u.dp(8)) }
+        for ((i, f) in listOf(Pair("${un.optInt("members")}", "членов"), Pair(un.optString("gdp"), "ВВП"), Pair(un.optString("share").substringBefore(" "), "мировой экономики")).withIndex()) {
+            facts.addView(u.col().apply {
+                background = u.bg(SCARD2, 10f, Color.TRANSPARENT); setPadding(u.dp(10), u.dp(6), u.dp(10), u.dp(6))
+                addView(u.text(f.first, 14f, C.TXT, true).apply { maxLines = 1 })
+                addView(u.text(f.second, 10.5f, C.MUT))
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(if (i == 0) 0 else u.dp(3), 0, if (i == 2) 0 else u.dp(3), 0) })
+        }
+        k.addView(facts)
+        val fl = un.optJSONArray("flags") ?: JSONArray()
+        val fr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (j in 0 until fl.length()) {
+            val f = fl.getJSONArray(j)
+            fr.addView(u.flag(f.optString(0), 24, 16).apply { contentDescription = f.optString(1) }, LinearLayout.LayoutParams(u.dp(24), u.dp(16)).apply { rightMargin = u.dp(4) })
+        }
+        k.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fr) })
+        if (!open) return
+        // details
+        k.addView(u.text(un.optString("about"), 12.5f, C.TXT).apply { setPadding(0, u.dp(12), 0, u.dp(8)) })
+        k.addView(u.text(if (member) "Что даёт вам" else "Что даст вступление", 13f, C.GOLD, true).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
+        val ef = un.optJSONArray("effects") ?: JSONArray()
+        tileGrid(k, (0 until ef.length()).map { j ->
+            val e = ef.getJSONArray(j)
+            u.col().apply {
+                background = u.bg(SCARD2, 12f, Color.TRANSPARENT); setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8))
+                addView(u.text(e.optString(0), 11.5f, C.MUT))
+                addView(u.text(e.optString(1), 13.5f, toneColor(e.optInt(3)), true).apply { setPadding(0, u.dp(2), 0, u.dp(2)) })
+                addView(u.text(e.optString(2), 10.5f, C.MUT).apply { maxLines = 3 })
+            }
+        }, if (gridCols() >= 3) 3 else 2)
+        val cond = un.optJSONArray("cond") ?: JSONArray()
+        if (cond.length() > 0) {
+            k.addView(u.text("Условия вступления", 13f, C.GOLD, true).apply { setPadding(0, u.dp(6), 0, u.dp(4)) })
+            for (j in 0 until cond.length()) {
+                val q = cond.getJSONArray(j)
+                val ok = q.optBoolean(1)
+                k.addView(u.row(u.text(if (ok) "✓" else "✗", 13f, if (ok) C.GOOD else Color.rgb(255, 110, 100), true), u.text(q.optString(0), 12.5f, if (ok) C.TXT else C.MUT), gap = 8).apply { setPadding(0, u.dp(3), 0, u.dp(3)) })
+            }
+        }
+        k.addView(u.text(if (member) "Выйти из союза" else "Вступить", 14f, if (member || can) Color.WHITE else C.MUT, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(u.dp(16), u.dp(10), u.dp(16), u.dp(10))
+            background = when { member -> u.bg(Color.rgb(170, 60, 60), 12f, Color.TRANSPARENT); can -> u.bg(C.ACC, 12f, Color.TRANSPARENT); else -> u.bg(SCARD2, 12f, SLINE) }
+            contentDescription = "union_${idx}_${if (member) "leave" else "join"}"
+            setOnClickListener { stateCmd("union", idx.toLong(), if (member) 0 else 1) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
     }
     private fun plainTab(c: LinearLayout, body: JSONObject) {
         val rows = body.optJSONArray("rows") ?: JSONArray()
