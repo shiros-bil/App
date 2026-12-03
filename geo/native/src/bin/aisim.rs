@@ -465,8 +465,8 @@ fn econ_table(s: &Sim, l: &[u16]) {
                 eprintln!("FACT  {} gap {:.2} inv {:.1} human {:.3} | {}", s.w.nations[o as usize].iso, b.gap, b.inv, b.human, f.join(" "));
             }
             if std::env::var("AISIM_SOC").is_ok() {
-                eprintln!("SOC   {:<14} wage {:>6.0} pension {:>6.0} ({:.0}%) benefit {:>5.0} school {:>6.0} health {:>6.0} retire {:.0} minwage {:>5.0} ({:.0}%) pens.line {:.1}% GDP",
-                    s.w.nations[o as usize].e.chars().take(14).collect::<String>(), s.avg_wage(b, o), b.pp[0], s.pension_ratio(b, o) * 100.0, b.pp[1], b.pp[2], b.pp[3], b.ra, b.mw, s.kaitz(b, o) * 100.0, b.spend[7]);
+                eprintln!("SOC   {:<14} teff {:.2} wage {:>6.0} pension {:>6.0} ({:.0}%) benefit {:>5.0} school {:>6.0} health {:>6.0} retire {:.0} minwage {:>5.0} ({:.0}%) pens.line {:.1}% GDP",
+                    s.w.nations[o as usize].e.chars().take(14).collect::<String>(), b.teff, s.avg_wage(b, o), b.pp[0], s.pension_ratio(b, o) * 100.0, b.pp[1], b.pp[2], b.pp[3], b.ra, b.mw, s.kaitz(b, o) * 100.0, b.spend[7]);
             }
             eprintln!("ECON  {:<14} {:>9.0} {:>8.0} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.2}", s.w.nations[o as usize].e.chars().take(14).collect::<String>(), g / 1000.0, s.gdp_pc(o), b.growth, b.infl, b.unemp, b.debt / g * 100.0, s.revenue(b, o) / g * 100.0, (s.spending(b, o) + it) / g * 100.0, (s.revenue(b, o) - s.spending(b, o) - it) / g * 100.0, b.rate);
         }

@@ -79,3 +79,16 @@ when the world loads (world.rs), keeping the shares inside the country.
   Yemen, RSF with Sudan, SDF with Syria, Somaliland, Puntland and al-Shabaab with Somalia…); DNR/LNR,
   Abkhazia, South Ossetia, Transnistria, Artsakh, Northern Cyprus take the factors of Ukraine, Georgia,
   Moldova, Azerbaijan and Turkey, and their inflation, jobs and demography.
+
+## Social policy and tax rates (social2025.py)
+
+`social2025.py <wb_dir> <github_dir> <imf_dir>` (after y2025.py) adds to nations.json and writes `social2025.csv`:
+retirement age and average pension (70 large economies, national pension funds / OECD Pensions at a Glance,
+entered from memory), statutory minimum wage (COMPASS dataset in local currency, converted with the World Bank
+exchange rate, checked against GDP per head), government health spending (WHO via World Bank SH.XPD.GHED.GD.ZS)
+and public education (UNESCO via SE.XPD.TOTL.GD.ZS), profit tax (Tax Foundation 2023 and the 2024-2026 changes),
+top income tax (Tax Foundation index for the OECD, Tax Justice Network 2023 for the rest), VAT (customs-data,
+verified 2026; Russia 22 % and Kazakhstan 16 % from 2026), import tariff (World Bank; US ~16 % after 2025),
+dividends, digital services, inheritance and wealth taxes (OECD). The game starts every budget with these
+lines and rates and fits only how much of the statutory tax is collected (`teff`), so the state starts with
+its real revenue and balance. Without a figure the game estimates (econ.rs).

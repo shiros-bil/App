@@ -302,6 +302,10 @@ pub struct Budget {
     pub mw: f64,
     #[serde(default)]
     pub pr0: f64,
+    // how much of the statutory taxes is collected against the model's bases (exemptions, reduced rates,
+    // evasion; 0: not set, taken as 1)
+    #[serde(default)]
+    pub teff: f64,
     #[serde(default)]
     pub kz0: f64,
 }
@@ -389,6 +393,7 @@ impl Default for Budget {
             ra: 0.0,
             mw: 0.0,
             pr0: 0.0,
+            teff: 0.0,
             kz0: 0.0,
         }
     }
@@ -534,7 +539,7 @@ impl Sim {
         let (old, young, inv, birth, death) = self.start_figs(o);
         // the retirement age decides who works: set before productivity is calibrated
         if b.ra <= 0.0 {
-            b.ra = RET_AGE.iter().find(|x| x.0 == nd.iso).map(|x| x.1).unwrap_or((58.0 + 7.0 * w).round());
+            b.ra = nd.ra.or(RET_AGE.iter().find(|x| x.0 == nd.iso).map(|x| x.1)).unwrap_or((58.0 + 7.0 * w).round());
         }
         // production side
         b.k = gdp * (2.5 + 1.0 * w);
@@ -568,27 +573,82 @@ impl Sim {
                 b.spend[L_DEF] = (m * 0.92 * 10.0).round() / 10.0;
                 b.spend[L_INTEL] = (m * 0.08 * 10.0).round() / 10.0;
             }
+            // the lines known from the data: government health spending (WHO), public education (UNESCO: three
+            // quarters schools, a quarter universities), pensions (the average pension times the pensioners)
+            let mut fixed = vec![L_DEF, L_INTEL];
+            if let Some(h) = nd.hpc.filter(|_| pc > 0.0) {
+                b.spend[L_HEALTH] = (h / pc * 100.0).clamp(0.1, LINES[L_HEALTH].max);
+                fixed.push(L_HEALTH);
+            }
+            if let Some(e) = nd.edu {
+                b.spend[L_SCHOOL] = (e * 0.75).clamp(0.1, LINES[L_SCHOOL].max);
+                b.spend[5] = (e * 0.25).clamp(0.0, LINES[5].max);
+                fixed.push(L_SCHOOL);
+                fixed.push(5);
+            }
+            if let Some(pn) = nd.pen {
+                b.spend[L_PENS] = (pn * 12.0 * self.pensioners(&b, o) / 1e6 / gdp * 100.0).clamp(0.1, LINES[L_PENS].max);
+                fixed.push(L_PENS);
+            }
+            // the real tax rates: income tax bands, profit tax by the size of the firm (small firms usually pay
+            // a reduced or simplified rate, ~60 % of the standard), VAT, tariffs, dividends, special taxes
+            let real_tax = nd.cit.is_some() || nd.vat.is_some() || nd.bands.is_some();
+            if let Some(bd) = nd.bands.as_ref().filter(|v| v.len() == 3) {
+                for k in 0..3 {
+                    b.tax[k] = bd[k].clamp(0.0, TAXES[k].max);
+                }
+            }
+            if let Some(c) = nd.cit {
+                b.tax[T_CORP] = c.clamp(0.0, TAXES[T_CORP].max);
+                b.tax[T_MIDB] = c.clamp(0.0, TAXES[T_MIDB].max);
+                b.tax[T_SMALL] = ((c * 0.6) * 2.0).round() / 2.0;
+            }
+            if let Some(v) = nd.vat {
+                b.tax[T_VAT] = v.clamp(0.0, TAXES[T_VAT].max);
+            }
+            if let Some(v) = nd.tariff {
+                b.tax[T_CUST] = v.clamp(0.0, TAXES[T_CUST].max);
+            }
+            if let Some(v) = nd.div {
+                b.tax[T_DIV] = v.clamp(0.0, TAXES[T_DIV].max);
+            }
+            if let Some(v) = nd.dst {
+                b.tax[T_DIGI] = v.clamp(0.0, TAXES[T_DIGI].max);
+            }
+            if let Some(v) = nd.inh {
+                b.tax[T_INHER] = v.clamp(0.0, TAXES[T_INHER].max);
+            }
+            if let Some(v) = nd.wlt {
+                b.tax[T_WEALTH] = v.clamp(0.0, TAXES[T_WEALTH].max);
+            }
+            b.teff = 1.0;
             b.spread = 0.0;
             b.rate = self.interest_rate(&b, o);
-            // the real size of the state: every civil line scaled so spending and interest make the real
+            // the real size of the state: the other civil lines scaled so spending and interest make the real
             // expenditure; then the market rate tied to what this state really pays on its debt
             for _ in 0..3 {
                 if let Some(e) = nd.exp {
-                    let def = b.spend[L_DEF] + b.spend[L_INTEL];
-                    let civil: f64 = b.spend.iter().sum::<f64>() - def;
-                    let want = e - def - self.interest_total(&b, o) / gdp * 100.0;
+                    let fx: f64 = fixed.iter().map(|&k| b.spend[k]).sum();
+                    let civil: f64 = b.spend.iter().sum::<f64>() - fx;
+                    let want = e - fx - self.interest_total(&b, o) / gdp * 100.0;
                     if civil > 0.0 && want > 1.0 {
                         let f = want / civil;
                         for (i, l) in LINES.iter().enumerate() {
-                            if i != L_DEF && i != L_INTEL {
+                            if !fixed.contains(&i) {
                                 b.spend[i] = ((b.spend[i] * f).clamp(0.0, l.max) * 10.0).round() / 10.0;
                             }
                         }
                     }
                 }
-                // taxes set so the state starts with its real overall balance (a deficit of ~2 % of GDP
-                // where it is unknown, as most real ones have)
-                self.fit_taxes(&mut b, o, nd.bal.map(|x| -x).unwrap_or(2.0).clamp(-10.0, 15.0));
+                // the state starts with its real overall balance (a deficit of ~2 % of GDP where it is unknown,
+                // as most real ones have): with the real rates the collection (exemptions, evasion, the shadow
+                // economy) is what is fitted; without them the rates are
+                let deficit = nd.bal.map(|x| -x).unwrap_or(2.0).clamp(-10.0, 15.0);
+                if real_tax {
+                    self.fit_collection(&mut b, o, deficit);
+                } else {
+                    self.fit_taxes(&mut b, o, deficit);
+                }
                 b.rev = self.revenue(&b, o);
                 b.exp = self.spending(&b, o);
                 // the market rate tied to what this state really pays: the spread is the country's own (its
@@ -701,7 +761,7 @@ impl Sim {
         let fresh = b.mw <= 0.0;
         if b.mw <= 0.0 {
             let aw = self.avg_wage(b, o);
-            b.mw = MIN_WAGE.iter().find(|x| x.0 == iso && x.1 > 0.0).map(|x| x.1).unwrap_or((aw * 0.8 * 0.45 / 10.0).round() * 10.0);
+            b.mw = self.w.nations[o as usize].mw.or(MIN_WAGE.iter().find(|x| x.0 == iso && x.1 > 0.0).map(|x| x.1)).unwrap_or((aw * 0.8 * 0.45 / 10.0).round() * 10.0);
         }
         self.spend_to_pp(b, o);
         b.pr0 = self.pension_ratio(b, o);
@@ -741,6 +801,18 @@ impl Sim {
             b.tax[k] = (b.tax[k] * 2.0).round() / 2.0;
         }
     }
+    // the share of the statutory taxes actually collected, fitted so the state starts with `deficit` % of GDP
+    // (the real rates stay as they are)
+    fn fit_collection(&self, b: &mut Budget, o: u16, deficit: f64) {
+        let gdp = self.income(o).max(1.0);
+        let need = self.spending(b, o) + self.interest_total(b, o) - gdp * deficit / 100.0;
+        b.teff = 1.0;
+        let taxes: f64 = self.tax_revenue(b, o).iter().sum();
+        let other = self.revenue(b, o) - taxes;
+        if taxes > 0.0 {
+            b.teff = ((need - other) / taxes).clamp(0.2, 3.0);
+        }
+    }
     // interest a year: the old market debt at the market rate, every loan at its own
     pub fn interest_total(&self, b: &Budget, o: u16) -> f64 {
         let r = if b.eff > 0.0 { b.eff } else { self.interest_rate(b, o) };
@@ -775,7 +847,7 @@ impl Sim {
             .map(|k| {
                 let r = b.tax.get(k).copied().unwrap_or(0.0) / 100.0;
                 let base = if k == T_NDPI { mining } else { gdp * TAXES[k].base };
-                base * r * (1.0 - TAXES[k].laffer * r * r).max(0.1) * c
+                base * r * (1.0 - TAXES[k].laffer * r * r).max(0.1) * c * if b.teff > 0.0 { b.teff } else { 1.0 }
             })
             .collect()
     }

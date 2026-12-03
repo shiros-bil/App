@@ -329,6 +329,24 @@ pub struct NationDef {
     pub inv: Option<f64>,
     pub gini: Option<f64>,
     pub res: Option<f64>,
+    // social policy and tax rates (tools/econ/social2025.py): retirement age (years), average pension and
+    // minimum wage ($ a month), government health spending per resident ($ a year), public education (% of
+    // GDP); profit tax, top income tax, the three income tax bands, VAT, import tariff, dividends, digital
+    // services, inheritance and wealth taxes (%)
+    pub ra: Option<f64>,
+    pub pen: Option<f64>,
+    pub mw: Option<f64>,
+    pub hpc: Option<f64>,
+    pub edu: Option<f64>,
+    pub cit: Option<f64>,
+    pub pit: Option<f64>,
+    pub bands: Option<Vec<f64>>,
+    pub vat: Option<f64>,
+    pub tariff: Option<f64>,
+    pub div: Option<f64>,
+    pub dst: Option<f64>,
+    pub inh: Option<f64>,
+    pub wlt: Option<f64>,
     // the 2020 population and GDP the map's regions were built on (they are scaled to `pop` and `gdp`)
     #[serde(default)]
     pub pop20: f64,
