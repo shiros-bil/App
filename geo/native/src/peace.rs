@@ -52,38 +52,62 @@ pub struct Peace {
 }
 
 // one nation at the table besides the player: a member of the enemy coalition (side 1) or a military ally
-// of the player in the same war (side 2), with its own points and demands
+// of the player in the same war (side 2), with its own points; only nations that really fought get a seat
 pub struct Party {
     pub o: u16,
     pub side: u8,
     pub pts: f64,
     pub spent: f64,
-    // land it holds and may claim, land claimed (region, cells): the player's (side 1) or the enemy's (side 2)
+    // land it holds and may still claim (region, cells): the player's (side 1) or the enemy's (side 2)
     pub cand: Vec<(u32, Vec<u32>)>,
-    pub land: Vec<(u32, Vec<u32>)>,
-    // reparations steps (each 1/20 of what the loser can pay), a demilitarised zone on the loser's side, a
-    // union the player must leave
-    pub rep: i64,
-    pub buf: bool,
-    pub union_out: Option<usize>,
+    // it asked for a demilitarised zone / that the player leave an alliance (once each)
+    pub asked_buf: bool,
+    pub asked_union: bool,
+}
+
+// one demand at the table: who makes it (side 0 the player, 1 the enemy, 2 the player's allies), what (0 land,
+// 1 demilitarised zone, 2 leaving an alliance, 3 reparations, 4 puppet), its cost, and its fate: 0 on the table
+// (the other side may still turn it down), 1 agreed, 2 turned down
+pub struct Claim {
+    pub id: u32,
+    pub by: u16,
+    pub side: u8,
+    pub kind: u8,
+    pub r: u32,
+    pub cells: Vec<u32>,
+    pub steps: i64,
+    pub union: usize,
+    pub cost: f64,
+    pub st: u8,
 }
 
 pub struct Conf {
-    // the player's own points and the enemy side's total; what the player's demands cost after its last turn
+    // the player's own points and the enemy side's total
     pub pts: [f64; 2],
-    pub mine_prev: f64,
     pub parties: Vec<Party>,
+    pub claims: Vec<Claim>,
+    pub next_id: u32,
+    // points the player spent turning demands down
+    pub veto: f64,
+    // demands turned down on both sides: past TENSION_MAX the talks break down
+    pub tension: u32,
     pub round: i64,
     pub turn: u8,
     pub done: bool,
     pub log: Vec<String>,
 }
-// what a demand costs: the whole of a country ~120 points; a puppet, a step of reparations
-pub const PTS_ALL: f64 = 120.0;
+// what a demand costs: the whole of a country 100 points (a capitulated enemy leaves the winner 150); a puppet,
+// a step of reparations, a demilitarised zone, leaving an alliance
+pub const PTS_ALL: f64 = 100.0;
+pub const PTS_CAPIT: f64 = 150.0;
 pub const PTS_PUPPET: f64 = 30.0;
 pub const PTS_REP: f64 = 3.0;
 pub const PTS_BUF: f64 = 8.0;
 pub const PTS_UNION: f64 = 20.0;
+// turning a demand down costs half of it; this many refusals and the talks break down (30 days before new ones)
+pub const VETO_SHARE: f64 = 0.5;
+pub const TENSION_MAX: u32 = 5;
+pub const TALKS_COOLDOWN: i64 = 30;
 // a claim of the player's allies is drawn with this value (the second last colour), the enemy's with 250
 pub const PS_ALLY: u8 = 249;
 // white peace is accepted while the enemy has at most this many points
@@ -165,6 +189,13 @@ impl Sim {
         let me = self.g.player;
         // the whole coalition the player fights on x's side
         let x = if self.g.war.contains(&x) { self.war_leader(x) } else { x };
+        // talks that broke down are not resumed at once
+        if let Some(&d) = self.pc_cool.get(&x) {
+            if self.g.day < d {
+                self.toast(format!("Переговоры зашли в тупик: новые возможны через {} дн.", d - self.g.day));
+                return;
+            }
+        }
         let members: Vec<u16> = if self.g.war.contains(&x) { self.coalition_of(x) } else { vec![x] };
         let mut av = Vec::new();
         let (mut x0, mut y0, mut x1, mut y1) = (GW, GH, 0, 0);
@@ -222,38 +253,49 @@ impl Sim {
         }
         // points from how the war went (a capitulated enemy has none), split inside each side by what each
         // nation put into the war
-        let share = if members.iter().all(|m| self.g.capit.contains(m)) { 1.0 } else { self.coalition_share(&members) };
-        let (ptot, etot) = ((share * 100.0).round(), ((1.0 - share) * 100.0).round());
-        // the player's allies in this war: military partners and puppets fighting a member of the coalition
+        let capit = members.iter().all(|m| self.g.capit.contains(m));
+        let share = if capit { 1.0 } else { self.coalition_share(&members) };
+        let (ptot, etot) = if capit { (PTS_CAPIT, 0.0) } else { ((share * 100.0).round(), ((1.0 - share) * 100.0).round()) };
+        // the player's allies in this war: military partners and puppets fighting a member of the coalition;
+        // a seat only for those who really fought (held land, lost land, or stood with troops on the other side)
         let allies: Vec<u16> = self.nations().into_iter().filter(|&o| o != me && !members.contains(&o)
-            && (self.same_union(o, me, crate::unions::MIL) || self.is_pup_of(o, me)) && members.iter().any(|&m| self.at_war(o, m))).collect();
+            && (self.same_union(o, me, crate::unions::MIL) || self.is_pup_of(o, me)) && members.iter().any(|&m| self.at_war(o, m))
+            && self.fought(o, &members)).collect();
+        let mut ours = allies.clone();
+        ours.push(me);
+        let seated: Vec<u16> = members.iter().copied().filter(|&m| m == x || self.fought(m, &ours)).collect();
         // weight inside a side: the root of what a nation put into the war, three times over for the two
         // principals (the player and the enemy leader): the main belligerents get the most say
         let wgt = |s: &Self, m: u16| s.war_pot(m).max(1.0).sqrt() * if m == me || m == x { 3.0 } else { 1.0 };
-        let ep: f64 = members.iter().map(|&m| wgt(self, m)).sum::<f64>().max(1.0);
+        let ep: f64 = seated.iter().map(|&m| wgt(self, m)).sum::<f64>().max(1.0);
         let ap: f64 = wgt(self, me) + allies.iter().map(|&a| wgt(self, a)).sum::<f64>();
         let mut parties: Vec<Party> = Vec::new();
-        for &m in &members {
+        for &m in &seated {
             let c: Vec<(u32, Vec<u32>)> = cand.iter().filter(|c| c.0 == m).map(|c| (c.1, c.2.clone())).collect();
-            parties.push(Party { o: m, side: 1, pts: (etot * wgt(self, m) / ep).round(), spent: 0.0, cand: c, land: Vec::new(), rep: 0, buf: false, union_out: None });
+            parties.push(Party { o: m, side: 1, pts: (etot * wgt(self, m) / ep).round(), spent: 0.0, cand: c, asked_buf: false, asked_union: false });
         }
         for &a in &allies {
             let mut per: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
             for i in self.zone_cells(|zz| zz.k == 'o' && zz.o == a && members.contains(&self.g.owner[zz.r as usize])) {
                 per.entry(self.g.zones[self.ctl[i] as usize - 1].r).or_default().push(i as u32);
             }
-            parties.push(Party { o: a, side: 2, pts: (ptot * wgt(self, a) / ap).round(), spent: 0.0, cand: per.into_iter().collect(), land: Vec::new(), rep: 0, buf: false, union_out: None });
+            parties.push(Party { o: a, side: 2, pts: (ptot * wgt(self, a) / ap).round(), spent: 0.0, cand: per.into_iter().collect(), asked_buf: false, asked_union: false });
         }
         // a nation without a single point has no seat
         parties.retain(|p| p.pts >= 1.0);
         parties.sort_by(|a, b| a.side.cmp(&b.side).then(b.pts.partial_cmp(&a.pts).unwrap_or(std::cmp::Ordering::Equal)));
         let pts = [(ptot * wgt(self, me) / ap).round(), etot];
         let first = if etot > ptot { 1 } else { 0 };
-        let mut log = vec![format!("Очки: ваша сторона {:.0} (у вас {:.0}), сторона противника {:.0}. Первым ходит {}.", ptot, pts[0], etot, if first == 0 { "игрок" } else { "противник" })];
-        if parties.len() > 1 {
-            log.push(format!("За столом: {}", parties.iter().map(|p| format!("{} {:.0}", self.nm(p.o), p.pts)).collect::<Vec<_>>().join(", ")));
+        let mut log = vec![if capit {
+            format!("Противник капитулировал: у вас {:.0} очк., он требовать ничего не может.", pts[0])
+        } else {
+            format!("Очки: ваша сторона {:.0} (у вас {:.0}), сторона противника {:.0}. Первым ходит {}.", ptot, pts[0], etot, if first == 0 { "игрок" } else { "противник" })
+        }];
+        let absent: Vec<String> = members.iter().filter(|m| !seated.contains(m)).map(|&m| self.nm(m).to_string()).collect();
+        if !absent.is_empty() {
+            log.push(format!("Без места за столом (не воевали всерьёз): {}", absent.join(", ")));
         }
-        let conf = Conf { pts, mine_prev: 0.0, parties, round: 1, turn: first, done: false, log };
+        let conf = Conf { pts, parties, claims: Vec::new(), next_id: 1, veto: 0.0, tension: 0, round: 1, turn: first, done: false, log };
         self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None, inc: None, pr_up: false, members, conf: Some(conf) });
         // the enemy has more points: it moves first
         if first == 1 {
@@ -261,23 +303,71 @@ impl Sim {
         }
         self.dirty_ui = true;
     }
-    // what the player's demands cost now (land by the share of the coalition's people and output, puppet,
-    // reparations)
+    // whether `o` really fought against `opp`: it holds their land, they hold its land, or its troops stand on
+    // their land or next to it
+    pub fn fought(&self, o: u16, opp: &[u16]) -> bool {
+        if self.g.zones.iter().any(|z| z.k == 'o' && z.c > 0 && ((z.o == o && opp.contains(&self.g.owner[z.r as usize])) || (opp.contains(&z.o) && self.g.owner[z.r as usize] == o))) {
+            return true;
+        }
+        self.g.divs.iter().filter(|d| d.o == o).any(|d| {
+            let k = self.cell_at(d.x, d.y);
+            let r = self.w.reg[k];
+            if r == 0 {
+                return false;
+            }
+            let r = r as usize - 1;
+            opp.contains(&self.g.owner[r]) || self.w.nb[r].iter().any(|&n| opp.contains(&self.g.owner[n as usize]))
+        })
+    }
+    // the player's painting not yet put on the table: the cells still free to edit, by region
+    fn pc_new_land(&self) -> BTreeMap<u32, Vec<u32>> {
+        let mut m: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        if let Some(pc) = self.pc.as_ref() {
+            for &i in &pc.av {
+                let v = pc.ps[i as usize];
+                if pc.avs[i as usize] && v >= 1 && v < PS_ALLY {
+                    m.entry(self.w.reg[i as usize] as u32 - 1).or_default().push(i);
+                }
+            }
+        }
+        m
+    }
+    // what the player's demands cost now: those on the table (not turned down), the new painting, puppet and
+    // reparations not yet put forward, and the points spent turning the enemy's demands down
     pub fn pc_my_cost(&self) -> f64 {
         let pc = match self.pc.as_ref() {
             Some(p) => p,
             None => return 0.0,
         };
-        let (g, p) = self.land_totals(&pc.members);
-        let sel = self.pc_stats(&|v| v >= 1 && v < 250);
+        let me = self.g.player;
         let mut v = 0.0;
-        for (&r, &k) in &sel.3 {
-            let f = k as f64 / self.w.rc[r as usize].max(1) as f64;
-            v += 0.5 * self.g.gdp[r as usize] * f / g.max(1.0) + 0.5 * self.g.pop[r as usize] * f / p.max(1.0);
+        if let Some(cf) = pc.conf.as_ref() {
+            v += cf.claims.iter().filter(|c| c.side == 0 && c.st != 2).map(|c| c.cost).sum::<f64>() + cf.veto;
         }
-        v * PTS_ALL + if pc.puppet { PTS_PUPPET } else { 0.0 } + pc.rep_step as f64 * PTS_REP
+        for (r, cells) in self.pc_new_land() {
+            v += self.land_cost(r, cells.len(), &pc.members);
+        }
+        let (pup, steps) = self.pc_unclaimed_terms();
+        if pup {
+            v += PTS_PUPPET;
+        }
+        let _ = me;
+        v + steps as f64 * PTS_REP
     }
-    // what a piece of land costs: its share of the people and output of the nation(s) it is taken from
+    // the puppet and the reparations steps the player set but has not yet put on the table
+    fn pc_unclaimed_terms(&self) -> (bool, i64) {
+        let pc = match self.pc.as_ref() {
+            Some(p) => p,
+            None => return (false, 0),
+        };
+        let cf = match pc.conf.as_ref() {
+            Some(c) => c,
+            None => return (pc.puppet, pc.rep_step),
+        };
+        let has_pup = cf.claims.iter().any(|c| c.side == 0 && c.kind == 4 && c.st != 2);
+        let steps: i64 = cf.claims.iter().filter(|c| c.side == 0 && c.kind == 3 && c.st != 2).map(|c| c.steps).sum();
+        (pc.puppet && !has_pup, (pc.rep_step - steps).max(0))
+    }
     // the output and people of all the land the nations own, occupied or not (an occupied region's income goes
     // to the occupier, but it is still the loser's to give away)
     fn land_totals(&self, from: &[u16]) -> (f64, f64) {
@@ -290,16 +380,54 @@ impl Sim {
         }
         (g.max(1.0), p.max(1.0))
     }
+    // what a piece of land costs: its share of the people and output of the nation(s) it is taken from
     fn land_cost(&self, r: u32, cells: usize, from: &[u16]) -> f64 {
         let f = cells as f64 / self.w.rc[r as usize].max(1) as f64;
         let (g, p) = self.land_totals(from);
         (0.5 * self.g.gdp[r as usize] * f / g + 0.5 * self.g.pop[r as usize] * f / p) * PTS_ALL
     }
+    fn add_claim(&mut self, by: u16, side: u8, kind: u8, r: u32, cells: Vec<u32>, steps: i64, union: usize, cost: f64) {
+        if let Some(cf) = self.pc.as_mut().and_then(|p| p.conf.as_mut()) {
+            let id = cf.next_id;
+            cf.next_id += 1;
+            cf.claims.push(Claim { id, by, side, kind, r, cells, steps, union, cost, st: 0 });
+        }
+    }
+    // a demand in words: what it is and what it means
+    pub fn claim_text(&self, c: &Claim) -> (String, String) {
+        let rname = |r: u32| if self.rn[r as usize].is_empty() { "регион".to_string() } else { self.rn[r as usize].clone() };
+        let me = self.g.player;
+        let x = self.pc.as_ref().map(|p| p.x).unwrap_or(me);
+        match c.kind {
+            0 => {
+                let whole = c.cells.len() as u32 >= self.w.rc[c.r as usize];
+                let from = self.g.owner[c.r as usize];
+                let pop = self.g.pop[c.r as usize] * c.cells.len() as f64 / self.w.rc[c.r as usize].max(1) as f64;
+                (format!("{}{}", rname(c.r), if whole { "" } else { " (часть)" }), format!("земля {} · {} чел.", self.nm(from), fmt_n(pop)))
+            }
+            1 => ("Демилитаризованная зона".into(), "у вашей новой границы: войска туда не входят".into()),
+            2 => (format!("Выход из {}", self.udef(c.union).short), "вы покидаете военный союз".into()),
+            3 => {
+                let payer = if c.side == 1 { me } else { x };
+                (format!("Репарации {}/мес", money_ru(self.rep_step_of(payer, c.by) * c.steps as f64)), format!("{} платит год", self.nm(payer)))
+            }
+            _ => (format!("{} — марионетка", self.nm(x)), "союзник без своей воли, платит дань".into()),
+        }
+    }
     // the others' moves after the player's: every party in turn (the enemy first, the player's allies after),
-    // each spending about half of what it has left; `enemy_only` at the opening. Returns whether anyone demanded
+    // each spending about half of what it has left, the enemy maybe turning one of the player's new demands
+    // down; `enemy_only` at the opening. Returns whether anyone did anything
     pub fn pc_ai_turn(&mut self, enemy_only: bool) -> bool {
         let n = self.pc.as_ref().and_then(|p| p.conf.as_ref()).map(|c| c.parties.len()).unwrap_or(0);
         let mut any = false;
+        // the enemy looks at the player's new demands: the dearest one, if it is big, may be turned down by the
+        // party it hurts most (once a round)
+        if !enemy_only {
+            if let Some(m) = self.pc_ai_veto() {
+                any = true;
+                self.pc.as_mut().unwrap().conf.as_mut().unwrap().log.push(m);
+            }
+        }
         for k in 0..n {
             let (side, left) = {
                 let p = &self.pc.as_ref().unwrap().conf.as_ref().unwrap().parties[k];
@@ -321,17 +449,143 @@ impl Sim {
             let o = self.pc.as_ref().unwrap().conf.as_ref().unwrap().parties[k].o;
             if !msgs.is_empty() {
                 any = true;
-                let line = format!("{}: {}", self.nm(o), msgs.join("; "));
+                let line = format!("{} требует: {}", self.nm(o), msgs.join("; "));
                 self.pc.as_mut().unwrap().conf.as_mut().unwrap().log.push(line);
             }
         }
+        // the player's demands that stood the enemy's turn are agreed
         let cf = self.pc.as_mut().unwrap().conf.as_mut().unwrap();
+        for c in cf.claims.iter_mut() {
+            if c.side == 0 && c.st == 0 {
+                c.st = 1;
+            }
+        }
         if !any {
             cf.log.push("Остальные участники больше ничего не требуют".to_string());
         }
         cf.turn = 0;
         self.dirty_ui = true;
         any
+    }
+    // the enemy turns down the player's dearest new demand when it is big (10+ points) and the party it hurts
+    // (the land's owner, else the leader) can pay half of it
+    fn pc_ai_veto(&mut self) -> Option<String> {
+        let x = self.pc.as_ref()?.x;
+        let cf = self.pc.as_ref()?.conf.as_ref()?;
+        let (ci, cost) = cf.claims.iter().enumerate().filter(|(_, c)| c.side == 0 && c.st == 0 && c.cost >= 10.0)
+            .max_by(|a, b| a.1.cost.partial_cmp(&b.1.cost).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, c)| (i, c.cost))?;
+        let c = &cf.claims[ci];
+        let hurt = if c.kind == 0 { self.g.owner[c.r as usize] } else { x };
+        let pk = cf.parties.iter().position(|p| p.o == hurt && p.side == 1).or_else(|| cf.parties.iter().position(|p| p.o == x && p.side == 1))?;
+        let p = &cf.parties[pk];
+        if p.pts - p.spent < cost * VETO_SHARE {
+            return None;
+        }
+        // a bolder demand is the likelier to be turned down: more than a third of the player's points
+        if cost < cf.pts[0] / 3.0 && cost < 25.0 {
+            return None;
+        }
+        let who = p.o;
+        let (t, _) = self.claim_text(&cf.claims[ci]);
+        self.pc_drop_claim(ci, 2);
+        let cf = self.pc.as_mut()?.conf.as_mut()?;
+        cf.parties[pk].spent += cost * VETO_SHARE;
+        cf.tension += 1;
+        Some(format!("{} отклоняет ваше требование: {} (−{:.0} очк. у него)", self.nm(who), t, cost * VETO_SHARE))
+    }
+    // a demand leaves the table: turned down (st 2) or withdrawn (removed). Its land is drawn plain again; a
+    // turned-down piece of the player's painting stays locked
+    fn pc_drop_claim(&mut self, ci: usize, st: u8) {
+        let pc = match self.pc.as_mut() {
+            Some(p) => p,
+            None => return,
+        };
+        let (side, kind, cells, steps) = {
+            let c = &pc.conf.as_ref().unwrap().claims[ci];
+            (c.side, c.kind, c.cells.clone(), c.steps)
+        };
+        if kind == 0 {
+            for &i in &cells {
+                if side == 0 && st != 2 {
+                    // withdrawn: the painting is the player's to edit again
+                    pc.avs[i as usize] = true;
+                } else {
+                    Sim::pc_set(pc, i as usize, 0);
+                }
+            }
+        }
+        if side == 0 && st == 2 {
+            if kind == 4 {
+                pc.puppet = false;
+            }
+            if kind == 3 {
+                pc.rep_step = (pc.rep_step - steps).max(0);
+            }
+        }
+        let cf = pc.conf.as_mut().unwrap();
+        if st == 2 {
+            cf.claims[ci].st = 2;
+        } else {
+            cf.claims.remove(ci);
+        }
+    }
+    // the player turns an enemy demand down (it pays half of it); the claimant gets its points back
+    pub fn pc_reject(&mut self, id: u32) {
+        let (ci, cost, by) = match self.pc.as_ref().and_then(|p| p.conf.as_ref()).and_then(|cf| cf.claims.iter().position(|c| c.id == id && c.side == 1 && c.st == 0).map(|i| (i, cf.claims[i].cost, cf.claims[i].by))) {
+            Some(v) => v,
+            None => return,
+        };
+        let pts = self.pc.as_ref().unwrap().conf.as_ref().unwrap().pts[0];
+        let need = cost * VETO_SHARE;
+        if self.pc_my_cost() + need > pts + 0.5 {
+            self.toast(format!("Отказ стоит {:.0} очк. — у вас не хватает", need));
+            return;
+        }
+        let (t, _) = self.claim_text(&self.pc.as_ref().unwrap().conf.as_ref().unwrap().claims[ci]);
+        self.pc_drop_claim(ci, 2);
+        let nm = self.nm(by).to_string();
+        let cf = self.pc.as_mut().unwrap().conf.as_mut().unwrap();
+        cf.veto += need;
+        if let Some(p) = cf.parties.iter_mut().find(|p| p.o == by) {
+            p.spent = (p.spent - cost).max(0.0);
+        }
+        cf.tension += 1;
+        cf.log.push(format!("Вы отклоняете требование {}: {} (−{:.0} очк.)", nm, t, need));
+        cf.done = false;
+        self.pc_check_deadlock();
+        self.dirty_ui = true;
+    }
+    // the player takes back one of its own demands still on the table
+    pub fn pc_withdraw(&mut self, id: u32) {
+        let ci = match self.pc.as_ref().and_then(|p| p.conf.as_ref()).and_then(|cf| cf.claims.iter().position(|c| c.id == id && c.side == 0 && c.st == 0)) {
+            Some(v) => v,
+            None => return,
+        };
+        let kind = self.pc.as_ref().unwrap().conf.as_ref().unwrap().claims[ci].kind;
+        self.pc_drop_claim(ci, 0);
+        if let Some(pc) = self.pc.as_mut() {
+            if kind == 4 {
+                pc.puppet = false;
+            }
+        }
+        self.dirty_ui = true;
+    }
+    // too many refusals: the talks break down, the war goes on
+    fn pc_check_deadlock(&mut self) -> bool {
+        let (t, x) = match self.pc.as_ref() {
+            Some(p) => (p.conf.as_ref().map(|c| c.tension).unwrap_or(0), p.x),
+            None => return false,
+        };
+        if t < TENSION_MAX {
+            return false;
+        }
+        self.pc_cool.insert(x, self.g.day + TALKS_COOLDOWN);
+        self.pc = None;
+        let s = format!("Переговоры зашли в тупик (противник: {}): слишком много отказов. Война продолжается, новые переговоры — через {} дн.", self.nm(x), TALKS_COOLDOWN);
+        self.add_log(s.clone());
+        self.toast(s);
+        self.dirty_ui = true;
+        true
     }
     // one demand of a party: the dearest piece of land it holds and can pay for; the enemy then a
     // demilitarised zone and that the player leave a hostile alliance; else a step of reparations. None: it passes
@@ -341,9 +595,13 @@ impl Sim {
             Some(p) => (p.members.clone(), p.x),
             None => return None,
         };
-        let (o, side, left, cand, rep, buf, has_land, uo) = {
+        let (o, side, left, cand, asked_buf, asked_union) = {
             let p = &self.pc.as_ref()?.conf.as_ref()?.parties[k];
-            (p.o, p.side, p.pts - p.spent, p.cand.clone(), p.rep, p.buf, !p.land.is_empty(), p.union_out.is_some())
+            (p.o, p.side, p.pts - p.spent, p.cand.clone(), p.asked_buf, p.asked_union)
+        };
+        let (has_land, rep) = {
+            let cf = self.pc.as_ref()?.conf.as_ref()?;
+            (cf.claims.iter().any(|c| c.by == o && c.kind == 0 && c.st != 2), cf.claims.iter().filter(|c| c.by == o && c.kind == 3 && c.st != 2).map(|c| c.steps).sum::<i64>())
         };
         let from: Vec<u16> = if side == 1 { vec![me] } else { members.clone() };
         let mut best: Option<(usize, f64)> = None;
@@ -353,31 +611,29 @@ impl Sim {
                 best = Some((i, c));
             }
         }
-        let rname = |s: &Self, r: u32| if s.rn[r as usize].is_empty() { "регион".to_string() } else { s.rn[r as usize].clone() };
         if let Some((i, c)) = best {
             let (r, cells) = cand[i].clone();
-            let whole = cells.len() as u32 >= self.w.rc[r as usize];
-            let msg = format!("{}{} ({:.0} очк.)", rname(self, r), if whole { "" } else { " (часть)" }, c);
             let pc = self.pc.as_mut().unwrap();
             for &j in &cells {
                 Sim::pc_set(pc, j as usize, if side == 1 { 250 } else { PS_ALLY });
             }
             let p = &mut pc.conf.as_mut().unwrap().parties[k];
             p.cand.remove(i);
-            p.land.push((r, cells));
             p.spent += c;
-            return Some((msg, c));
+            self.add_claim(o, side, 0, r, cells, 0, 0, c);
+            let t = self.claim_text(self.pc.as_ref().unwrap().conf.as_ref().unwrap().claims.last().unwrap()).0;
+            return Some((t, c));
         }
-        if side == 1 && has_land && !buf && left >= PTS_BUF {
+        if side == 1 && has_land && !asked_buf && left >= PTS_BUF {
             let p = &mut self.pc.as_mut().unwrap().conf.as_mut().unwrap().parties[k];
-            p.buf = true;
+            p.asked_buf = true;
             p.spent += PTS_BUF;
-            return Some((format!("демилитаризованная зона на вашей стороне границы ({:.0} очк.)", PTS_BUF), PTS_BUF));
+            self.add_claim(o, side, 1, 0, Vec::new(), 0, 0, PTS_BUF);
+            return Some(("демилитаризованная зона".into(), PTS_BUF));
         }
-        // a hostile military union of the player (one no member of the enemy coalition belongs to)
-        let asked = self.pc.as_ref()?.conf.as_ref()?.parties.iter().any(|p| p.union_out.is_some());
-        if side == 1 && !uo && !asked && left >= PTS_UNION {
-            // only a nation of a rival bloc asks it (a neutral one does not care which alliance we are in)
+        // a hostile military union of the player: only a nation of a rival bloc asks it
+        let asked = self.pc.as_ref()?.conf.as_ref()?.parties.iter().any(|p| p.asked_union);
+        if side == 1 && !asked_union && !asked && left >= PTS_UNION {
             let sides: Vec<u8> = self.unions_of(o, crate::unions::MIL).iter().map(|&v| self.udef(v).side).collect();
             let u = self.unions_of(me, crate::unions::MIL).into_iter().find(|&u| {
                 let sd = self.udef(u).side;
@@ -386,28 +642,36 @@ impl Sim {
             if let Some(u) = u {
                 let short = self.udef(u).short;
                 let p = &mut self.pc.as_mut().unwrap().conf.as_mut().unwrap().parties[k];
-                p.union_out = Some(u);
+                p.asked_union = true;
                 p.spent += PTS_UNION;
-                return Some((format!("выход из {} ({:.0} очк.)", short, PTS_UNION), PTS_UNION));
+                self.add_claim(o, side, 2, 0, Vec::new(), 0, u, PTS_UNION);
+                return Some((format!("выход из {}", short), PTS_UNION));
             }
         }
         let payer = if side == 1 { me } else { x };
         if left >= PTS_REP && rep < 10 && self.gross_daily(payer) > 0.0 {
-            let step = self.rep_step_of(payer, o);
+            // one more step joins its earlier reparations demand still on the table, or starts a new one
             let p = &mut self.pc.as_mut().unwrap().conf.as_mut().unwrap().parties[k];
-            p.rep += 1;
             p.spent += PTS_REP;
-            return Some((format!("репарации {}/мес ({:.0} очк.)", money_ru(step * p.rep as f64), PTS_REP), PTS_REP));
+            let cf = self.pc.as_mut().unwrap().conf.as_mut().unwrap();
+            if let Some(c) = cf.claims.iter_mut().find(|c| c.by == o && c.kind == 3 && c.st == 0) {
+                c.steps += 1;
+                c.cost += PTS_REP;
+            } else {
+                self.add_claim(o, side, 3, 0, Vec::new(), 1, 0, PTS_REP);
+            }
+            return Some((format!("репарации {}/мес", money_ru(self.rep_step_of(payer, o) * (rep + 1) as f64)), PTS_REP));
         }
-        let _ = o;
         None
     }
-    // the player ends its turn: its demands must fit its points; then everyone else moves; a round in which
-    // nobody demands anything ends the bargaining
+    // the player ends its turn: the enemy's demands it did not turn down are agreed; its new demands go on the
+    // table (and must fit its points); then everyone else moves; a round in which nobody does anything ends the
+    // bargaining
     pub fn pc_turn(&mut self) {
+        let me = self.g.player;
         let cost = self.pc_my_cost();
-        let (pts, prev, done) = match self.pc.as_ref().and_then(|p| p.conf.as_ref()) {
-            Some(c) => (c.pts[0], c.mine_prev, c.done),
+        let (pts, done) = match self.pc.as_ref().and_then(|p| p.conf.as_ref()) {
+            Some(c) => (c.pts[0], c.done),
             None => return,
         };
         if done {
@@ -417,18 +681,53 @@ impl Sim {
             self.toast(format!("Требования стоят {:.0} очк., а у вас {:.0}: уберите часть", cost, pts));
             return;
         }
-        let acted = cost > prev + 0.5;
+        // the enemy's and the allies' demands of the last turn stand
+        for c in self.pc.as_mut().unwrap().conf.as_mut().unwrap().claims.iter_mut() {
+            if c.side != 0 && c.st == 0 {
+                c.st = 1;
+            }
+        }
+        // the new demands: a claim per region painted, the puppet, the reparations steps
+        let members = self.pc.as_ref().unwrap().members.clone();
+        let mut new: Vec<String> = Vec::new();
+        for (r, cells) in self.pc_new_land() {
+            let c = self.land_cost(r, cells.len(), &members);
+            let pc = self.pc.as_mut().unwrap();
+            for &i in &cells {
+                pc.avs[i as usize] = false;
+            }
+            self.add_claim(me, 0, 0, r, cells, 0, 0, c);
+            new.push(self.claim_text(self.pc.as_ref().unwrap().conf.as_ref().unwrap().claims.last().unwrap()).0);
+        }
+        let (pup, steps) = self.pc_unclaimed_terms();
+        if pup {
+            self.add_claim(me, 0, 4, 0, Vec::new(), 0, 0, PTS_PUPPET);
+            new.push("марионетка".into());
+        }
+        if steps > 0 {
+            self.add_claim(me, 0, 3, 0, Vec::new(), steps, 0, steps as f64 * PTS_REP);
+            new.push(format!("репарации ({} шаг.)", steps));
+        }
+        let acted = !new.is_empty();
         {
             let cf = self.pc.as_mut().unwrap().conf.as_mut().unwrap();
-            cf.log.push(if acted { format!("Вы выдвинули требования: всего {:.0} из {:.0} очк.", cost, pts) } else { "Вы больше ничего не требуете".to_string() });
-            cf.mine_prev = cost;
+            cf.log.push(if acted { format!("Вы требуете: {}", new.join("; ")) } else { "Вы больше ничего не требуете".to_string() });
             cf.turn = 1;
         }
+        let t0 = self.pc.as_ref().unwrap().conf.as_ref().unwrap().tension;
         let others = self.pc_ai_turn(false);
+        if self.pc_check_deadlock() {
+            return;
+        }
         let cf = self.pc.as_mut().unwrap().conf.as_mut().unwrap();
         cf.round += 1;
-        if !acted && !others {
+        if !acted && !others && cf.tension == t0 {
             cf.done = true;
+            for c in cf.claims.iter_mut() {
+                if c.st == 0 {
+                    c.st = 1;
+                }
+            }
             cf.log.push("Торг окончен: договор можно подписать".into());
         }
         self.dirty_ui = true;
@@ -454,17 +753,11 @@ impl Sim {
             pc.puppet = false;
             pc.rep_step = 0;
             if let Some(cf) = pc.conf.as_mut() {
-                let cells: Vec<u32> = cf.parties.iter().flat_map(|p| p.land.iter().flat_map(|l| l.1.clone())).collect();
-                for p in cf.parties.iter_mut() {
-                    p.land.clear();
-                    p.rep = 0;
-                    p.buf = false;
-                    p.union_out = None;
-                }
+                let cells: Vec<u32> = cf.claims.iter().flat_map(|c| c.cells.clone()).collect();
+                cf.claims.clear();
                 for i in cells {
                     pc.ps[i as usize] = 0;
                 }
-                cf.mine_prev = 0.0;
                 cf.done = true;
             }
         }
@@ -735,24 +1028,20 @@ impl Sim {
         // the bargaining: points, what each side's demands cost, the moves so far
         let conf = pc.conf.as_ref().map(|cf| {
             let cost = self.pc_my_cost();
-            let rname = |r: u32| if self.rn[r as usize].is_empty() { "регион".to_string() } else { self.rn[r as usize].clone() };
             let parties: Vec<serde_json::Value> = cf.parties.iter().map(|p| {
-                let mut claims: Vec<String> = p.land.iter().map(|(r, c)| format!("{}{}", rname(*r), if (c.len() as u32) < self.w.rc[*r as usize] { " (часть)" } else { "" })).collect();
-                if p.buf {
-                    claims.push("демилитаризованная зона".into());
-                }
-                if let Some(u) = p.union_out {
-                    claims.push(format!("вы выходите из {}", self.udef(u).short));
-                }
-                if p.rep > 0 {
-                    let payer = if p.side == 1 { me } else { pc.x };
-                    claims.push(format!("репарации {}/мес на 1 год", money_ru(self.rep_step_of(payer, p.o) * p.rep as f64)));
-                }
-                serde_json::json!({"flag": self.w.nations[p.o as usize].f, "name": self.nm(p.o), "side": p.side, "pts": p.pts, "spent": p.spent, "claims": claims})
+                serde_json::json!({"flag": self.w.nations[p.o as usize].f, "name": self.nm(p.o), "side": p.side, "pts": p.pts, "spent": p.spent})
+            }).collect();
+            // the demands: newest first; what the player may do with each
+            let claims: Vec<serde_json::Value> = cf.claims.iter().rev().map(|c| {
+                let (t, sub) = self.claim_text(c);
+                serde_json::json!({"id": c.id, "flag": self.w.nations[c.by as usize].f, "by": self.nm(c.by), "side": c.side, "kind": c.kind,
+                    "title": t, "sub": sub, "cost": c.cost, "st": c.st,
+                    "reject": c.side == 1 && c.st == 0 && !cf.done, "rcost": c.cost * VETO_SHARE, "withdraw": c.side == 0 && c.st == 0 && cf.turn == 0})
             }).collect();
             let n = cf.log.len();
             serde_json::json!({"pts": cf.pts, "cost": cost, "round": cf.round, "turn": cf.turn, "done": cf.done,
-                "over": cost > cf.pts[0] + 0.5, "log": cf.log[n.saturating_sub(10)..].to_vec(), "parties": parties,
+                "over": cost > cf.pts[0] + 0.5, "log": cf.log[n.saturating_sub(8)..].to_vec(), "parties": parties, "claims": claims,
+                "tension": cf.tension, "tension_max": TENSION_MAX,
                 "white_ok": cf.pts[1] <= WHITE_PTS, "white_need": WHITE_PTS,
                 "members": pc.members.iter().map(|&m| serde_json::json!([self.w.nations[m as usize].f, self.nm(m)])).collect::<Vec<_>>()})
         });
@@ -888,10 +1177,11 @@ impl Sim {
             return;
         }
         // a turn-based conference: only once the bargaining is over
-        let cost = self.pc_my_cost();
+        let (pup, steps) = self.pc_unclaimed_terms();
+        let changed = pup || steps > 0 || !self.pc_new_land().is_empty();
         if let Some(cf) = self.pc.as_mut().and_then(|p| p.conf.as_mut()) {
-            // demands changed after the bargaining ended: it opens again
-            if cf.done && (cost - cf.mine_prev).abs() > 0.5 {
+            // new demands after the bargaining ended: it opens again
+            if cf.done && changed {
                 cf.done = false;
                 cf.log.push("Вы изменили требования: торг продолжается".into());
             }
@@ -930,41 +1220,41 @@ impl Sim {
         let mut ally_got: Vec<String> = Vec::new();
         let mut bufs_for: Vec<u16> = Vec::new();
         if let Some(cf) = pc.conf.take() {
-            for p in cf.parties {
-                let ao0 = self.ao;
-                for (r, cells) in &p.land {
-                    if cells.len() as u32 >= self.w.rc[*r as usize] {
-                        self.g.owner[*r as usize] = p.o;
-                        self.occ_clear_region(*r);
-                    } else {
-                        self.ao = p.o;
-                        self.annex_part(p.o, *r, cells);
+            for c in cf.claims.iter().filter(|c| c.side != 0 && c.st != 2) {
+                match c.kind {
+                    0 => {
+                        let ao0 = self.ao;
+                        if c.cells.len() as u32 >= self.w.rc[c.r as usize] {
+                            self.g.owner[c.r as usize] = c.by;
+                            self.occ_clear_region(c.r);
+                        } else {
+                            self.ao = c.by;
+                            self.annex_part(c.by, c.r, &c.cells);
+                        }
+                        self.ao = ao0;
+                        if c.side == 1 {
+                            lost += 1;
+                        } else {
+                            ally_got.push(format!("{} — {}", self.nm(c.by), self.rn[c.r as usize]));
+                        }
                     }
-                }
-                self.ao = ao0;
-                if p.side == 1 {
-                    lost += p.land.len();
-                    if p.buf {
-                        bufs_for.push(p.o);
-                    }
-                    if let Some(u) = p.union_out {
+                    1 => bufs_for.push(c.by),
+                    2 => {
                         let pups = self.puppets_of(me);
-                        self.g.unions[u].members.retain(|m| *m != me && !pups.contains(m));
-                        let s = format!("По мирному договору вы выходите из {}.", self.udef(u).name);
+                        self.g.unions[c.union].members.retain(|m| *m != me && !pups.contains(m));
+                        let s = format!("По мирному договору вы выходите из {}.", self.udef(c.union).name);
                         self.add_log(s);
                     }
-                    if p.rep > 0 {
-                        let m = self.rep_step_of(me, p.o) * p.rep as f64;
-                        foe_rep += m;
-                        self.g.reps.push(crate::sim::Rep { from: me, to: p.o, m, n: 12 });
+                    3 => {
+                        if c.side == 1 {
+                            let m = self.rep_step_of(me, c.by) * c.steps as f64;
+                            foe_rep += m;
+                            self.g.reps.push(crate::sim::Rep { from: me, to: c.by, m, n: 12 });
+                        } else {
+                            self.g.reps.push(crate::sim::Rep { from: x, to: c.by, m: self.rep_step_of(x, c.by) * c.steps as f64, n: 12 });
+                        }
                     }
-                } else {
-                    if !p.land.is_empty() {
-                        ally_got.push(format!("{} — {}", self.nm(p.o), p.land.len()));
-                    }
-                    if p.rep > 0 {
-                        self.g.reps.push(crate::sim::Rep { from: x, to: p.o, m: self.rep_step_of(x, p.o) * p.rep as f64, n: 12 });
-                    }
+                    _ => {}
                 }
             }
         }
@@ -1163,7 +1453,7 @@ impl Sim {
     // Everything at the first call (or `full`), then only the rectangle changed since; None if nothing to send.
     pub fn pc_cells(&mut self, full: bool) -> Option<([i32; 4], bool, [usize; 4], Vec<u8>)> {
         let pc = self.pc.as_mut()?;
-        if pc.av.is_empty() && pc.conf.as_ref().map_or(true, |c| c.parties.iter().all(|p| p.cand.is_empty() && p.land.is_empty())) {
+        if pc.av.is_empty() && pc.conf.as_ref().map_or(true, |c| c.parties.iter().all(|p| p.cand.is_empty()) && c.claims.is_empty()) {
             return None;
         }
         let bx = [pc.x0 as i32, pc.y0 as i32, (pc.x1 - pc.x0 + 1) as i32, (pc.y1 - pc.y0 + 1) as i32];

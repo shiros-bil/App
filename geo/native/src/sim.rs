@@ -328,6 +328,8 @@ pub struct Sim {
     pub route_safe: bool,
     // while routing or moving a withdrawing division: the nation whose land it may cross
     pub pass_nat: Option<u16>,
+    // peace talks that broke down: no new ones with this leader before the day
+    pub pc_cool: HashMap<u16, i64>,
     // military access: the partners whose land each nation may march over in a common war (unions.rs)
     pub access: Vec<Vec<u16>>,
     // marches to front posts waiting for their route (worked off a few ms at a time, so laying out a big front
@@ -409,6 +411,7 @@ impl Sim {
             route_own: false,
             route_safe: false,
             pass_nat: None,
+            pc_cool: HashMap::new(),
             access: Vec::new(),
             rq: Default::default(),
             rq_t: Default::default(),
@@ -659,10 +662,11 @@ impl Sim {
     // own earnings per day (economy minus the upkeep of the reserve and of every division), before payments to /
     // from other nations
     pub fn base_daily(&self, o: u16) -> f64 {
-        // the player runs a real budget (econ.rs): taxes minus spending and interest
+        // the player runs a real budget (econ.rs): the treasury gets the reserve fund and any surplus; a deficit
+        // is borrowed (day_tick)
         if o == self.g.player {
             if let Some(v) = self.budget_daily() {
-                return v;
+                return self.reserve_fund(o) / 365.0 + v.max(0.0);
             }
         }
         let n = &self.g.nat[o as usize];
@@ -921,8 +925,13 @@ impl Sim {
         for &o in &ns {
             let di = self.daily_inc(o);
             self.g.nat[o as usize].money += di;
-            // the player's treasury never goes below zero: the state borrows instead
+            // the player's treasury never goes below zero: the state borrows instead (the budget deficit too)
             if o == me {
+                if let Some(bd) = self.budget_daily().filter(|v| *v < 0.0) {
+                    if let Some(Some(b)) = self.g.econ.get_mut(me as usize) {
+                        b.debt += -bd;
+                    }
+                }
                 self.budget_cover();
             }
             let n = &mut self.g.nat[o as usize];

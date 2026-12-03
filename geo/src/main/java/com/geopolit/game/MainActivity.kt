@@ -2681,27 +2681,75 @@ class MainActivity : Activity() {
             addView(side("Сторона противника", fs, pe, Color.rgb(255, 120, 100), false), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u.dp(4) })
         })
         k.addView(u.text(if (over) "Требования дороже ваших очков — уберите часть" else "Территории стоят очков по доле людей и экономики, марионетка 30, шаг репараций 3", 10.5f, if (over) Color.rgb(255, 130, 120) else C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(4)) })
-        // every nation at the table: its points and what it demands (the enemy red, our allies blue)
-        for (side in listOf(1, 2)) {
-            val list = (0 until parties.length()).map { parties.getJSONObject(it) }.filter { it.optInt("side") == side }
-            if (list.isEmpty()) continue
-            val col = if (side == 1) Color.rgb(255, 130, 120) else Color.rgb(120, 170, 255)
-            k.addView(u.text(if (side == 1) "Требования противника" else "Ваши союзники", 11.5f, col, true).apply { setPadding(0, u.dp(6), 0, u.dp(3)) })
-            for (pp in list) {
-                val claims = pp.optJSONArray("claims") ?: JSONArray()
-                k.addView(u.col().apply {
-                    background = u.bg(Color.argb(40, Color.red(col), Color.green(col), Color.blue(col)), 9f, Color.TRANSPARENT)
-                    setPadding(u.dp(8), u.dp(6), u.dp(8), u.dp(6))
-                    addView(LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                        addView(u.flag(pp.optString("flag"), 22, 15)); addView(u.space(6, 1))
-                        addView(u.text(pp.optString("name"), 12f, C.TXT, true).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
-                        addView(u.text(String.format(java.util.Locale.US, "%.0f / %.0f", pp.optDouble("spent"), pp.optDouble("pts")), 11f, C.MUT, true))
-                    })
-                    if (claims.length() == 0) addView(u.text("пока ничего не требует", 10.5f, C.MUT))
-                    for (i in 0 until claims.length()) addView(u.text("• " + claims.optString(i), 10.5f, C.TXT))
-                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(4) })
+        // tension: refusals so far; at the limit the talks break down and the war goes on
+        val ten = cf.optInt("tension"); val tmax = cf.optInt("tension_max", 5)
+        k.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(6), 0, u.dp(2))
+            addView(u.text("Напряжённость", 11f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(u.text("$ten / $tmax отказов", 11f, if (ten >= tmax - 1) Color.rgb(255, 120, 100) else C.TXT, true))
+        })
+        k.addView(BarView(this, ten.toDouble() / tmax, if (ten >= tmax - 1) Color.rgb(255, 110, 100) else C.GOLD), LinearLayout.LayoutParams(-1, u.dp(5)))
+        k.addView(u.text("Отказ стоит половину требования. После $tmax отказов переговоры заходят в тупик: война продолжается", 10f, C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(6)) })
+        // who sits at the table and how many points each has left
+        if (parties.length() > 0) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until parties.length()) {
+                val pp = parties.getJSONObject(i)
+                val col = if (pp.optInt("side") == 1) Color.rgb(255, 130, 120) else Color.rgb(120, 170, 255)
+                row.addView(u.row(u.flag(pp.optString("flag"), 20, 14), u.text(String.format(java.util.Locale.US, "%.0f", pp.optDouble("pts") - pp.optDouble("spent")), 11f, col, true), gap = 4).apply {
+                    setPadding(u.dp(6), u.dp(3), u.dp(7), u.dp(3)); background = u.bg(Color.argb(40, Color.red(col), Color.green(col), Color.blue(col)), 8f, Color.TRANSPARENT)
+                    contentDescription = pp.optString("name")
+                }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(4) })
             }
+            k.addView(u.text("За столом (осталось очков):", 10.5f, C.MUT))
+            k.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row); setPadding(0, u.dp(3), 0, u.dp(6)) })
+        }
+        // the demands as cards: what, whose, the cost, its fate, and what the player may do with it
+        val claims = cf.optJSONArray("claims") ?: JSONArray()
+        if (claims.length() > 0) k.addView(u.text("Требования", 11.5f, C.GOLD, true).apply { setPadding(0, u.dp(4), 0, u.dp(3)) })
+        for (i in 0 until claims.length()) {
+            val cl = claims.getJSONObject(i)
+            val side = cl.optInt("side"); val st = cl.optInt("st")
+            val col = when (side) { 1 -> Color.rgb(255, 130, 120); 2 -> Color.rgb(120, 170, 255); else -> C.GOOD }
+            val icon = when (cl.optInt("kind")) { 0 -> "map"; 1 -> "shield"; 2 -> "link"; 3 -> "coins"; else -> "crown" }
+            k.addView(u.col().apply {
+                background = u.bg(Color.argb(if (st == 2) 18 else 34, Color.red(col), Color.green(col), Color.blue(col)), 10f, if (st == 0) Color.argb(120, Color.red(col), Color.green(col), Color.blue(col)) else Color.TRANSPARENT)
+                setPadding(u.dp(9), u.dp(7), u.dp(9), u.dp(8))
+                alpha = if (st == 2) 0.55f else 1f
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(u.icon(icon, col, 16)); addView(u.space(8, 1))
+                    addView(u.col().apply {
+                        addView(u.text(cl.optString("title"), 12.5f, C.TXT, true).apply { maxLines = 2; if (st == 2) paintFlags = paintFlags or android.graphics.Paint.STRIKE_THRU_TEXT_FLAG })
+                        addView(u.text(cl.optString("sub"), 10.5f, C.MUT).apply { maxLines = 2 })
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(u.text(String.format(java.util.Locale.US, "%.1f", cl.optDouble("cost")).removeSuffix(".0") + " очк.", 11f, col, true))
+                })
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(5), 0, 0)
+                    addView(u.flag(cl.optString("flag"), 18, 12)); addView(u.space(5, 1))
+                    addView(u.text(cl.optString("by"), 10.5f, C.MUT).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+                    val (stT, stC) = when (st) { 0 -> Pair("на столе", C.GOLD); 1 -> Pair("принято", C.GOOD); else -> Pair("отклонено", Color.rgb(255, 120, 100)) }
+                    addView(u.text(stT, 10.5f, stC, true))
+                    val id = cl.optLong("id")
+                    if (cl.optBoolean("reject")) {
+                        addView(u.space(6, 1))
+                        addView(u.text("Отклонить −" + String.format(java.util.Locale.US, "%.0f", cl.optDouble("rcost")), 11f, Color.WHITE, true).apply {
+                            setPadding(u.dp(8), u.dp(4), u.dp(8), u.dp(4)); background = u.bg(Color.rgb(170, 60, 55), 8f, Color.TRANSPARENT)
+                            contentDescription = "pcreject_$id"
+                            setOnClickListener { Native.cmd("pcreject", id, 0, ""); lastPc = ""; refreshUi() }
+                        })
+                    }
+                    if (cl.optBoolean("withdraw")) {
+                        addView(u.space(6, 1))
+                        addView(u.text("Отозвать", 11f, C.TXT, true).apply {
+                            setPadding(u.dp(8), u.dp(4), u.dp(8), u.dp(4)); background = u.bg(Color.argb(40, 255, 255, 255), 8f, Color.TRANSPARENT)
+                            contentDescription = "pcwithdraw_$id"
+                            setOnClickListener { Native.cmd("pcwithdraw", id, 0, ""); lastPc = ""; refreshUi() }
+                        })
+                    }
+                })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(5) })
         }
         val log = cf.optJSONArray("log") ?: JSONArray()
         if (log.length() > 0) {

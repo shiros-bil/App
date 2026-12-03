@@ -106,8 +106,19 @@ fn main() {
                     let j: serde_json::Value = serde_json::from_str(&s.pc_state_json()).unwrap();
                     let c = &j["conf"];
                     eprintln!("CONF round {} cost {:.1}/{} enemy total {} done {} last: {}", c["round"], c["cost"].as_f64().unwrap_or(0.0), c["pts"][0], c["pts"][1], c["done"], c["log"].as_array().and_then(|a| a.last()).cloned().unwrap_or_default());
-                    for p in c["parties"].as_array().cloned().unwrap_or_default() {
-                        eprintln!("CONF   side {} {} {}/{} {:?}", p["side"], p["name"], p["spent"], p["pts"], p["claims"]);
+                    eprintln!("CONF   tension {}/{} parties {}", c["tension"], c["tension_max"], c["parties"].as_array().map(|a| a.iter().map(|p| format!("{} {}/{}", p["name"], p["spent"], p["pts"])).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+                    for cl in c["claims"].as_array().cloned().unwrap_or_default() {
+                        eprintln!("CONF   claim #{} side {} {} — {} ({}) cost {:.1} st {}", cl["id"], cl["side"], cl["by"], cl["title"], cl["sub"], cl["cost"].as_f64().unwrap_or(0.0), cl["st"]);
+                    }
+                    // AISIM_REJECT: turn the first enemy demand on the table down each round
+                    if std::env::var("AISIM_REJECT").is_ok() {
+                        if let Some(cl) = c["claims"].as_array().and_then(|a| a.iter().find(|cl| cl["reject"].as_bool().unwrap_or(false)).cloned()) {
+                            s.pc_reject(cl["id"].as_u64().unwrap_or(0) as u32);
+                            if s.pc.is_none() {
+                                eprintln!("CONF deadlock: {:?}", s.toasts.last());
+                                break;
+                            }
+                        }
                     }
                     if c["done"].as_bool().unwrap_or(false) {
                         break;
@@ -116,8 +127,14 @@ fn main() {
                         s.pc_all(false);
                     }
                     s.pc_turn();
+                    if s.pc.is_none() {
+                        eprintln!("CONF deadlock: {:?}", s.toasts.last());
+                        break;
+                    }
                 }
-                s.pc_sign();
+                if s.pc.is_some() {
+                    s.pc_sign();
+                }
                 eprintln!("CONF after: wars {:?} toasts {:?}", s.g.war.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>(), s.toasts.iter().rev().take(3).collect::<Vec<_>>());
             }
         }

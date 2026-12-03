@@ -891,7 +891,13 @@ impl Sim {
         }
     }
     pub fn spending(&self, b: &Budget, o: u16) -> f64 {
-        (0..NSPEND).map(|k| self.budget_line_cost(b, o, k)).sum::<f64>() + self.union_fee(o)
+        (0..NSPEND).map(|k| self.budget_line_cost(b, o, k)).sum::<f64>() + self.union_fee(o) + self.reserve_fund(o)
+    }
+    // the government's reserve for the player's own decisions (divisions, research, operations): 2 % of GDP a
+    // year goes to the treasury; it is spending like any other, but the treasury never starves while the budget
+    // runs a deficit (the deficit is borrowed)
+    pub fn reserve_fund(&self, o: u16) -> f64 {
+        if o == self.g.player { self.income(o) * 0.02 } else { 0.0 }
     }
     // tax burden, % of GDP (taxes and fees: not the union's funds)
     pub fn tax_burden(&self, b: &Budget, o: u16) -> f64 {

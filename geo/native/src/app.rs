@@ -1462,6 +1462,7 @@ impl App {
         rev.push(json!(["Фонды союза", s.union_funds(p)]));
         let mut exp: Vec<Value> = (0..crate::econ::NSPEND).map(|k| json!([crate::econ::LINES[k].name, s.budget_line_cost(&b, p, k)])).collect();
         exp.push(json!(["Проценты по долгу", s.interest_total(&b, p)]));
+        exp.push(json!(["Резервный фонд (казна)", s.reserve_fund(p)]));
         exp.push(json!(["Взнос в бюджет союза", s.union_fee(p)]));
         let rsum: f64 = rev.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
         let esum: f64 = exp.iter().map(|x| x[1].as_f64().unwrap_or(0.0)).sum();
@@ -1733,6 +1734,9 @@ impl App {
             "pcpup" => self.s.pc_puppet(a != 0),
             // the turn-based conference: end the turn, propose white peace
             "pcturn" => self.s.pc_turn(),
+            // a demand turned down (the enemy's) or withdrawn (the player's own), by its id
+            "pcreject" => self.s.pc_reject(a as u32),
+            "pcwithdraw" => self.s.pc_withdraw(a as u32),
             "pcwhite" => {
                 self.s.pc_white();
                 self.own_seen = 0;
