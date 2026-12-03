@@ -1124,11 +1124,11 @@ impl App {
         // tiles: value, a line under it, and a tone (1 good, -1 bad, 0 plain)
         let tone = |good: bool, bad: bool| if good { 1 } else if bad { -1 } else { 0 };
         let kpi = json!([
-            ["ВВП", format!("${}", fmt(gdp)), format!("{} % за год", sgn(b.growth)), tone(b.growth >= 2.0, b.growth < 0.0)],
+            ["ВВП", format!("${}", fmt(gdp)), format!("рост {} % · прогноз {} %", sgn(b.growth), sgn(s.growth_factors(&b, p).iter().map(|x| x.1).sum::<f64>())), tone(b.growth >= 2.0, b.growth < 0.0)],
             ["Инфляция", format!("{} %", sgn(b.infl)), "норма 2–4 %", tone(b.infl >= 1.0 && b.infl <= 4.5, b.infl > 8.0 || b.infl < 0.0)],
             ["Безработица", pct(b.unemp), "", tone(b.unemp < 5.0, b.unemp > 9.0)],
             ["Госдолг", format!("{} ВВП", pct(dg)), format!("${}", fmt(b.debt)), tone(dg < 60.0, dg > 100.0)],
-            ["Баланс бюджета", format!("{} ВВП", sgn(bal / gdp * 100.0)), format!("{}${} в год", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())), tone(bal >= 0.0, bal / gdp < -0.05)],
+            ["Баланс бюджета", format!("{}${}/мес", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs() / 12.0)), format!("{} % ВВП · {}${} в год", sgn(bal / gdp * 100.0), if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())), tone(bal >= 0.0, bal / gdp < -0.05)],
             ["Казна", format!("${}", fmt(n.money)), "", 0]
         ]);
         let col = |i: usize| -> Vec<f64> { b.hist.iter().map(|h| h[i] as f64).collect() };
@@ -1716,8 +1716,9 @@ impl App {
                 }
             }
             "pcbr" => {
+                // the slider's steps are in the cells of the old grid: the same size on the map on the finer one
                 if let Some(pc) = self.s.pc.as_mut() {
-                    pc.br = a as f32;
+                    pc.br = a as f32 * crate::world::LIN_K as f32 / 2.0;
                 }
             }
             "pcall" => self.s.pc_all(a != 0),

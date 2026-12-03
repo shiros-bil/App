@@ -138,6 +138,15 @@ fn main() {
                 eprintln!("CONF after: wars {:?} toasts {:?}", s.g.war.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>(), s.toasts.iter().rev().take(3).collect::<Vec<_>>());
             }
         }
+        // AISIM_GROWTH: every month, the growth shown against the forecast of the factors
+        if !econ.is_empty() && hr > 0 && hr % (30 * 24) == 12 && std::env::var("AISIM_GROWTH").is_ok() {
+            for &o in &econ {
+                if let Some(b) = s.bud(o) {
+                    let f: f64 = s.growth_factors(b, o).iter().map(|x| x.1).sum();
+                    eprintln!("GROWTH {} {:<10} shown {:+.1} forecast {:+.1} gdp {:.0} gap {:.2} wars {}", s.date_str(), s.w.nations[o as usize].iso, b.growth, f, s.income(o) / 1000.0, b.gap, s.at_war_any_pub(o));
+                }
+            }
+        }
         if !econ.is_empty() && hr > 0 && hr % (365 * 24) == 0 {
             econ_table(&s, &econ);
         }

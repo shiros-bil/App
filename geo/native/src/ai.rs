@@ -85,7 +85,7 @@ pub struct AiState {
 }
 
 // the largest piece of unoccupied land a treaty still hands over (closed in by the winner): leftovers only
-pub const SPECK_MAX: usize = 12;
+pub const SPECK_MAX: usize = crate::world::area_cells(12);
 
 // land a state counts as its own though another holds it: (the breakaway, by ISO code or name; the state, by ISO
 // code; where it goes back to, for the message). Rebel groups count for the state they rose against
@@ -739,7 +739,7 @@ impl Sim {
     // enemies at war (and the sea). Checked every few hours; a corridor to the main land ends the encirclement.
     pub fn encircle_tick(&mut self) {
         // a piece of our land bigger than this is no pocket (about 1200 km across): the walk stops there
-        const LIMIT: usize = 2000;
+        const LIMIT: usize = crate::world::area_cells(2000);
         let n = self.g.divs.len();
         if n == 0 {
             return;

@@ -924,6 +924,9 @@ impl Sim {
         let steep = 0.08 * (dg - b.d0.max(100.0)).max(0.0);
         (1.0 + 1.0 * b.infl.max(0.0) + 0.02 * dg + 0.25 * deficit + steep + 0.08 * (60.0 - stab).max(0.0) + war + burnt + b.spread).clamp(0.3, 45.0)
     }
+    pub fn at_war_any_pub(&self, o: u16) -> bool {
+        self.at_war_any(o)
+    }
     fn at_war_any(&self, o: u16) -> bool {
         if o == self.g.player {
             !self.g.war.is_empty()
@@ -990,6 +993,12 @@ impl Sim {
         }
         if self.at_war_any(o) {
             f.push(("Война (уверенность, торговля)", -1.0));
+        }
+        // regions fought over or occupied lose ~1.5 % of their output a month (factories, roads, homes)
+        let zoned = self.zoned_regions();
+        let hit: f64 = self.terr(o).iter().filter(|r| zoned.contains(r)).map(|&r| (self.g.gdp[r as usize] - self.g.rva.get(r as usize).copied().unwrap_or(0.0)).max(0.0)).sum();
+        if hit > 0.0 {
+            f.push(("Разрушения в зонах боёв", -hit / gdp * (1.0 - 0.985f64.powi(12)) * 100.0));
         }
         if b.sanc > 0.02 {
             f.push(("Санкции", -5.0 * b.sanc * 0.85));

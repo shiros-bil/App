@@ -41,13 +41,18 @@ pub const FX: [Fx; N] = [
 // a road or railway through rough country: marching along it is never slower than this
 pub const ROAD_FLOOR: f32 = 0.9;
 
-// terrain.bin: 'TER1' u16 w u16 h, zlib(w*h class bytes); empty (all plains) if missing or of another size
+// terrain.bin: 'TER1' u16 w u16 h, zlib(w*h class bytes); empty (all plains) if missing, resampled if of another size
 pub fn parse(b: &[u8]) -> Vec<u8> {
-    if b.len() < 8 || &b[0..4] != b"TER1" || u16::from_le_bytes([b[4], b[5]]) as usize != GW || u16::from_le_bytes([b[6], b[7]]) as usize != GH {
+    if b.len() < 8 || &b[0..4] != b"TER1" {
         return vec![];
     }
+    let (sw, sh) = (u16::from_le_bytes([b[4], b[5]]) as usize, u16::from_le_bytes([b[6], b[7]]) as usize);
     match miniz_oxide::inflate::decompress_to_vec_zlib(&b[8..]) {
-        Ok(d) if d.len() == GW * GH => d.into_iter().map(|c| if (c as usize) < N { c } else { 0 }).collect(),
+        Ok(d) if d.len() == sw * sh && sw > 0 && sh > 0 => {
+            let d: Vec<u8> = d.into_iter().map(|c| if (c as usize) < N { c } else { 0 }).collect();
+            // a file built for another grid: the nearest cell
+            if (sw, sh) == (GW, GH) { d } else { crate::world::resample(&d, sw, sh, GW, GH) }
+        }
         _ => vec![],
     }
 }

@@ -3,7 +3,7 @@ use crate::sim::{Div, Sim};
 use crate::topo::{MH, MW};
 use crate::world::{GH, GW, KMU};
 
-pub const CGS: usize = 4;
+pub const CGS: usize = 6;
 pub const CGW: usize = GW / CGS;
 pub const CGH: usize = GH / CGS;
 pub const BASE_KMH: f32 = 4.0;
@@ -365,7 +365,9 @@ impl Sim {
             a.gen = 1;
         }
         let gen = a.gen;
-        let off = [2usize, 2, 1, 1, 3, 3, 1, 3, 3, 1];
+        // the probe points of a coarse cell: its centre and four points a quarter in from its corners
+        let (c, lo, hi) = (CGS / 2, CGS / 4, CGS - 1 - CGS / 4);
+        let off = [c, c, lo, lo, hi, hi, lo, hi, hi, lo];
         let cgw = CGW as i32;
         let si = (sx * CGW as f32 / MW).floor() as i32;
         let sj = (sy * CGH as f32 / MH).floor() as i32;
@@ -512,7 +514,7 @@ impl Sim {
                         }
                     }
                     // fording a major river costs extra, so routes prefer fewer crossings
-                    let ford = if self.w.riv[(vj as usize * CGS + 2) * GW + x * CGS + 2] != 0 { 2.5 } else { 0.0 };
+                    let ford = if self.w.riv[(vj as usize * CGS + CGS / 2) * GW + x * CGS + CGS / 2] != 0 { 2.5 } else { 0.0 };
                     let step = if di != 0 && dj != 0 { 1.4142 } else { 1.0 };
                     let ng = g + step * 0.5 * (self.cell_cost(a, k) + self.cell_cost(a, v)) + ford;
                     let gv = if a.st[v] == gen { a.g[v] } else { 1e30 };

@@ -20,7 +20,7 @@ os.environ['GDAL_DISABLE_READDIR_ON_OPEN'] = 'EMPTY_DIR'
 os.environ['CPL_VSIL_CURL_ALLOWED_EXTENSIONS'] = '.tif'
 os.environ['GDAL_HTTP_MAX_RETRY'] = '4'
 
-GW, GH = 4096, 2048
+GW, GH = 6144, 3072
 CACHE, OUT = sys.argv[1], sys.argv[2]
 os.makedirs(CACHE, exist_ok=True)
 

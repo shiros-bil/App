@@ -3,8 +3,33 @@ use crate::topo::{self, arc_index, Shape, Topo, MH, MW};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub const GW: usize = 4096;
-pub const GH: usize = 2048;
+// the map grid: 5632 x 2816 cells (~15.9 million, ~7 km at the equator), the unit of occupation, fronts and terrain
+pub const GW: usize = 6144;
+pub const GH: usize = 3072;
+// the grid against the old 4096 x 2048 one: thresholds counted in cells that stand for an area are multiplied by
+// AREA_K, those that stand for a distance by LIN_K, so the game behaves as before on the finer grid
+pub const AREA_K: usize = 9; // over 4: 2.25
+pub const LIN_K: usize = 3; // over 2: 1.5
+pub const fn area_cells(n: usize) -> usize {
+    n * AREA_K / 4
+}
+pub const fn lin_cells(n: usize) -> usize {
+    n * LIN_K / 2
+}
+// a grid stored for another size (an older terrain.bin or road grid, an older save) is brought to this one by
+// taking the nearest cell
+pub fn resample<T: Copy>(src: &[T], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<T> {
+    let mut out = Vec::with_capacity(dw * dh);
+    for j in 0..dh {
+        let sj = ((j as f64 + 0.5) * sh as f64 / dh as f64) as usize;
+        let row = sj.min(sh - 1) * sw;
+        for i in 0..dw {
+            let si = ((i as f64 + 0.5) * sw as f64 / dw as f64) as usize;
+            out.push(src[row + si.min(sw - 1)]);
+        }
+    }
+    out
+}
 pub const GX: usize = 32;
 pub const GY: usize = 16;
 pub const NC: usize = GX * GY;
@@ -571,11 +596,21 @@ pub struct Assets<'a> {
 // roadgrid.bin: 'RGD1' u16 w u16 h, zlib(w*h x [class, px, py])
 pub fn parse_roadgrid(b: &[u8]) -> (Vec<u8>, Vec<[u8; 2]>) {
     let (cw, ch) = (crate::divs::CGW, crate::divs::CGH);
-    if b.len() < 8 || &b[0..4] != b"RGD1" || u16::from_le_bytes([b[4], b[5]]) as usize != cw || u16::from_le_bytes([b[6], b[7]]) as usize != ch {
+    if b.len() < 8 || &b[0..4] != b"RGD1" {
         return (vec![], vec![]);
     }
+    let (sw, sh) = (u16::from_le_bytes([b[4], b[5]]) as usize, u16::from_le_bytes([b[6], b[7]]) as usize);
     match miniz_oxide::inflate::decompress_to_vec_zlib(&b[8..]) {
-        Ok(d) if d.len() == cw * ch * 3 => (d.chunks(3).map(|c| c[0]).collect(), d.chunks(3).map(|c| [c[1], c[2]]).collect()),
+        Ok(d) if d.len() == sw * sh * 3 && sw > 0 && sh > 0 => {
+            let cls: Vec<u8> = d.chunks(3).map(|c| c[0]).collect();
+            let pt: Vec<[u8; 2]> = d.chunks(3).map(|c| [c[1], c[2]]).collect();
+            if (sw, sh) == (cw, ch) {
+                (cls, pt)
+            } else {
+                // built for another grid: the nearest cell (the point inside a cell is kept as a fraction)
+                (resample(&cls, sw, sh, cw, ch), resample(&pt, sw, sh, cw, ch))
+            }
+        }
         _ => (vec![], vec![]),
     }
 }

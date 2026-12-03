@@ -210,6 +210,9 @@ pub struct Game {
     pub reps: Vec<Rep>,
     #[serde(default)]
     pub ctl: Vec<u32>,
+    // the grid the occupation above was saved on (an older save: 4096 x 2048; it is brought to this one on load)
+    #[serde(default)]
+    pub grid: [u32; 2],
     // day each war between computer nations began: key a*65536+b (a < b)
     #[serde(default)]
     pub aw_t: HashMap<u32, i64>,
@@ -534,7 +537,7 @@ impl Sim {
     pub fn new_game(&mut self, p: u16) {
         let w = self.w.clone();
         let n = w.nreg();
-        let mut g = Game { player: p, owner: w.regions.iter().map(|r| r.nat).collect(), gdp: vec![0.0; n], ..Default::default() };
+        let mut g = Game { player: p, owner: w.regions.iter().map(|r| r.nat).collect(), gdp: vec![0.0; n], grid: [GW as u32, GH as u32], ..Default::default() };
         let mut ws: HashMap<u16, f64> = HashMap::new();
         for r in 0..n {
             let x = (w.area(r) as f64 + 0.01).sqrt();
@@ -616,6 +619,11 @@ impl Sim {
         self.rn = self.w.regions.iter().map(|r| r.name.clone()).collect();
         self.occ_init_game();
         self.recalc();
+        // every economy (budgets, pensions, demography) ready from the first frame, not after the first day
+        if self.g.econ.is_empty() || self.g.budget.is_some() {
+            self.econ_init_all();
+        }
+        self.access_update();
         if self.g.hour == 0 {
             self.g.hour = self.g.day * 24;
         }
@@ -1455,47 +1463,83 @@ impl Sim {
             }
         }
     }
-    fn cand(&self, me: u16, i: usize) -> bool {
-        let rg = self.w.reg[i];
-        if rg == 0 {
-            return false;
-        }
-        let c = self.ctrl_of(i);
-        c != me && self.at_war(me, c)
-    }
     fn mine(&self, me: u16, i: usize) -> bool {
         self.w.reg[i] != 0 && self.ctrl_of(i) == me
     }
+    // what the cells of a box (with a 2-cell margin) are to `me`, once per pass: land, ours, enemy (a nation
+    // `me` fights), ours under occupation; the neighbourhood tests then read these instead of resolving the
+    // owner of every neighbour again
+    fn smooth_maps(&self, me: u16, war: &[bool], ex0: usize, ey0: usize, ew: usize, eh: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let n = ew * eh;
+        let (mut land, mut mine, mut cand, mut zm) = (vec![0u8; n], vec![0u8; n], vec![0u8; n], vec![0u8; n]);
+        for j in 0..eh {
+            let row = (ey0 + j) * GW + ex0;
+            for i in 0..ew {
+                let k = row + i;
+                if self.w.reg[k] == 0 {
+                    continue;
+                }
+                let li = j * ew + i;
+                land[li] = 1;
+                let c = self.ctrl_of(k);
+                if c == me {
+                    mine[li] = 1;
+                    if self.ctl[k] != 0 {
+                        zm[li] = 1;
+                    }
+                } else if war.get(c as usize).copied().unwrap_or(false) {
+                    cand[li] = 1;
+                }
+            }
+        }
+        (land, mine, cand, zm)
+    }
     pub fn occ_smooth_box(&mut self, me: u16, db: [f32; 4]) {
-        let x0 = ((db[0].floor() as i32) - 14).max(1) as usize;
-        let y0 = ((db[1].floor() as i32) - 14).max(1) as usize;
-        let x1 = ((db[2].ceil() as i32) + 14).min(GW as i32 - 2) as usize;
-        let y1 = ((db[3].ceil() as i32) + 14).min(GH as i32 - 2) as usize;
+        let mg = 14;
+        let x0 = ((db[0].floor() as i32) - mg).max(2) as usize;
+        let y0 = ((db[1].floor() as i32) - mg).max(2) as usize;
+        let x1 = ((db[2].ceil() as i32) + mg).min(GW as i32 - 3) as usize;
+        let y1 = ((db[3].ceil() as i32) + mg).min(GH as i32 - 3) as usize;
         if x1 < x0 || y1 < y0 {
             return;
         }
-        let g = GW as isize;
-        let offs8 = [-g - 1, -g, -g + 1, -1, 1, g - 1, g, g + 1];
+        // whom `me` fights, once for the whole box
+        let war: Vec<bool> = (0..self.w.nations.len() as u16).map(|n| n != me && self.at_war(me, n)).collect();
+        let (ex0, ey0) = (x0 - 2, y0 - 2);
+        let (ew, eh) = (x1 - x0 + 5, y1 - y0 + 5);
+        let li = |i: usize, j: usize| (j - ey0) * ew + (i - ex0);
+        // the maps are built once; a cell taken becomes ours in them at once
+        let (land, mut mine, mut cand, mut zm) = self.smooth_maps(me, &war, ex0, ey0, ew, eh);
+        let take = |s: &mut Self, k: usize, mine: &mut Vec<u8>, cand: &mut Vec<u8>, zm: &mut Vec<u8>| {
+            let r = s.w.reg[k] as u32 - 1;
+            if s.g.owner[r as usize] == me {
+                s.set_cell(k, 0);
+            } else {
+                let z = s.occ_zone(r, me);
+                s.set_cell(k, z);
+            }
+            let c = ((k / GW) - ey0) * ew + (k % GW - ex0);
+            mine[c] = 1;
+            cand[c] = 0;
+            zm[c] = (s.ctl[k] != 0) as u8;
+        };
+        // enemy cells mostly surrounded by ours (5 of 8 neighbours, one of them occupied land) are taken
         for _pass in 0..2 {
             let mut fl = Vec::new();
             for j in y0..=y1 {
                 for i in x0..=x1 {
-                    let k = j * GW + i;
-                    if !self.cand(me, k) {
+                    let c = li(i, j);
+                    if cand[c] == 0 {
                         continue;
                     }
                     let (mut m, mut z) = (0, 0);
-                    for &o in &offs8 {
-                        let q = (k as isize + o) as usize;
-                        if self.mine(me, q) {
-                            m += 1;
-                            if self.ctl[q] != 0 {
-                                z += 1;
-                            }
-                        }
+                    for (di, dj) in [(-1i64, -1i64), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                        let q = li((i as i64 + di) as usize, (j as i64 + dj) as usize);
+                        m += mine[q] as u32;
+                        z += zm[q] as u32;
                     }
                     if m >= 5 && z > 0 {
-                        fl.push(k);
+                        fl.push(j * GW + i);
                     }
                 }
             }
@@ -1503,43 +1547,40 @@ impl Sim {
                 break;
             }
             for k in fl {
-                let r = self.w.reg[k] as u32 - 1;
-                if self.g.owner[r as usize] == me {
-                    self.set_cell(k, 0);
-                } else {
-                    let z = self.occ_zone(r, me);
-                    self.set_cell(k, z);
-                }
+                take(self, k, &mut mine, &mut cand, &mut zm);
             }
         }
         // thin strips (2-3 cells) of enemy land left between two pieces we hold close up: a cell whose 5x5
-        // neighbourhood is mostly ours is taken
+        // neighbourhood is mostly ours is taken (the window sums come from summed-area tables)
         for _pass in 0..2 {
+            let sw = ew + 1;
+            let mut sl = vec![0u32; sw * (eh + 1)];
+            let mut sm = vec![0u32; sw * (eh + 1)];
+            for j in 0..eh {
+                for i in 0..ew {
+                    let c = j * ew + i;
+                    let o = (j + 1) * sw + i + 1;
+                    sl[o] = land[c] as u32 + sl[o - 1] + sl[o - sw] - sl[o - sw - 1];
+                    sm[o] = mine[c] as u32 + sm[o - 1] + sm[o - sw] - sm[o - sw - 1];
+                }
+            }
+            let win = |t: &[u32], ci: usize, cj: usize| -> u32 {
+                // the 5x5 window centred on local cell (ci, cj)
+                let (a0, b0, a1, b1) = (ci - 2, cj - 2, ci + 3, cj + 3);
+                t[b1 * sw + a1] + t[b0 * sw + a0] - t[b0 * sw + a1] - t[b1 * sw + a0]
+            };
             let mut fl = Vec::new();
-            for j in y0.max(2)..=y1.min(GH - 3) {
-                for i in x0.max(2)..=x1.min(GW - 3) {
-                    let k = j * GW + i;
-                    if !self.cand(me, k) {
+            for j in y0..=y1 {
+                for i in x0..=x1 {
+                    let (ci, cj) = (i - ex0, j - ey0);
+                    let c = cj * ew + ci;
+                    if cand[c] == 0 {
                         continue;
                     }
-                    let (mut land, mut mine) = (0, 0);
-                    for dj in -2i64..=2 {
-                        for di in -2i64..=2 {
-                            if di == 0 && dj == 0 {
-                                continue;
-                            }
-                            let q = ((j as i64 + dj) as usize) * GW + (i as i64 + di) as usize;
-                            if self.w.reg[q] == 0 {
-                                continue;
-                            }
-                            land += 1;
-                            if self.mine(me, q) {
-                                mine += 1;
-                            }
-                        }
-                    }
-                    if land >= 8 && mine * 100 >= land * 60 {
-                        fl.push(k);
+                    let l = win(&sl, ci, cj) - land[c] as u32;
+                    let m = win(&sm, ci, cj) - mine[c] as u32;
+                    if l >= 8 && m * 100 >= l * 60 {
+                        fl.push(j * GW + i);
                     }
                 }
             }
@@ -1547,30 +1588,26 @@ impl Sim {
                 break;
             }
             for k in fl {
-                let r = self.w.reg[k] as u32 - 1;
-                if self.g.owner[r as usize] == me {
-                    self.set_cell(k, 0);
-                } else {
-                    let z = self.occ_zone(r, me);
-                    self.set_cell(k, z);
-                }
+                take(self, k, &mut mine, &mut cand, &mut zm);
             }
         }
+        // small pockets of enemy land closed in by ours and by our occupation
         let w = x1 - x0 + 1;
         let h = y1 - y0 + 1;
         let mut vis = vec![0u8; w * h];
         let mut q: Vec<usize> = Vec::new();
+        let g = GW as isize;
         for j in y0..=y1 {
             for i in x0..=x1 {
-                let li = (j - y0) * w + (i - x0);
+                let lv = (j - y0) * w + (i - x0);
                 let k = j * GW + i;
-                if vis[li] != 0 || !self.cand(me, k) {
+                if vis[lv] != 0 || cand[li(i, j)] == 0 {
                     continue;
                 }
                 let (mut ok, mut zn, mut on) = (true, 0, 0);
                 q.clear();
                 q.push(k);
-                vis[li] = 1;
+                vis[lv] = 1;
                 let mut h2 = 0;
                 while h2 < q.len() {
                     let c = q[h2];
@@ -1580,7 +1617,7 @@ impl Sim {
                         ok = false;
                     }
                     // big areas are walked to the end (so no leftover piece looks like a small pocket) but not taken
-                    if q.len() > 1500 {
+                    if q.len() > crate::world::area_cells(1500) {
                         ok = false;
                     }
                     for o in [-g, g, -1, 1] {
@@ -1593,12 +1630,13 @@ impl Sim {
                         if vis[nl] != 0 {
                             continue;
                         }
-                        if self.cand(me, n2) {
+                        let e = li(ni, nj);
+                        if cand[e] != 0 {
                             vis[nl] = 1;
                             q.push(n2);
-                        } else if self.w.reg[n2] != 0 && !self.mine(me, n2) {
+                        } else if land[e] != 0 && mine[e] == 0 {
                             ok = false;
-                        } else if self.w.reg[n2] != 0 {
+                        } else if land[e] != 0 {
                             if self.ctl[n2] != 0 {
                                 zn += 1;
                             } else {
@@ -1770,6 +1808,9 @@ impl Sim {
             }
         }
         let a = std::mem::take(&mut self.g.ctl);
+        // the grid it was saved on (older saves: 4096 x 2048)
+        let (sw, sh) = if self.g.grid[0] > 0 { (self.g.grid[0] as usize, self.g.grid[1] as usize) } else { (4096, 2048) };
+        let mut src = vec![0u16; sw * sh];
         let mut k = 0;
         while k + 2 < a.len() {
             let (s, n, v) = (a[k] as usize, a[k + 1] as usize, a[k + 2] as u16);
@@ -1777,11 +1818,19 @@ impl Sim {
             if v == 0 || v as usize > self.g.zones.len() {
                 continue;
             }
-            for i in s..(s + n).min(self.ctl.len()) {
+            for i in s..(s + n).min(src.len()) {
+                src[i] = v;
+            }
+        }
+        let grid = if (sw, sh) == (GW, GH) { src } else { crate::world::resample(&src, sw, sh, GW, GH) };
+        for (i, &v) in grid.iter().enumerate() {
+            // a resampled cell keeps its zone only inside the zone's own province
+            if v != 0 && (self.g.grid[0] as usize == GW || self.w.reg[i] as u32 == self.g.zones[v as usize - 1].r + 1) {
                 self.ctl[i] = v;
                 self.g.zones[v as usize - 1].c += 1;
             }
         }
+        self.g.grid = [GW as u32, GH as u32];
         for (k, v) in self.g.rn.clone() {
             if (k as usize) < self.rn.len() {
                 self.rn[k as usize] = v;
@@ -1882,6 +1931,7 @@ impl Sim {
 
     pub fn save_json(&mut self) -> String {
         self.g.ctl = self.occ_rle();
+        self.g.grid = [GW as u32, GH as u32];
         let s = serde_json::to_string(&self.g).unwrap_or_default();
         self.g.ctl.clear();
         s

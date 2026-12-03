@@ -296,7 +296,7 @@ impl Sim {
             log.push(format!("Без места за столом (не воевали всерьёз): {}", absent.join(", ")));
         }
         let conf = Conf { pts, parties, claims: Vec::new(), next_id: 1, veto: 0.0, tension: 0, round: 1, turn: first, done: false, log };
-        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None, inc: None, pr_up: false, members, conf: Some(conf) });
+        self.pc = Some(Peace { x, av, ps: vec![0; GW * GH], avs, x0, y0, x1, y1, bbox, items: vec![], tool: "brush".into(), br: 6.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false, puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None, inc: None, pr_up: false, members, conf: Some(conf) });
         // the enemy has more points: it moves first
         if first == 1 {
             self.pc_ai_turn(true);
@@ -813,7 +813,7 @@ impl Sim {
         let s = format!("{} выдвигает условия мира{}", self.nm(x), if total { " (капитуляция)" } else { "" });
         self.add_log(s);
         self.pc = Some(Peace {
-            x, av, ps, avs, x0, y0, x1, y1, bbox: b, items: vec![], tool: "pan".into(), br: 4.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false,
+            x, av, ps, avs, x0, y0, x1, y1, bbox: b, items: vec![], tool: "pan".into(), br: 6.0, ver: 1, hi_ver: 0, cam: [0.0, 0.0, 1.0], cam_init: false,
             puppet: false, rep_step: 0, rep_n: 6, dirty: None, last: None, inc: Some(Inc { plan, total, terms, share, can_refuse }), pr_up: false,
             members: vec![x], conf: None,
         });

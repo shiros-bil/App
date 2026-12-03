@@ -2893,7 +2893,7 @@ impl Sim {
         if wars.is_empty() {
             return;
         }
-        const LIMIT: usize = 4000;
+        const LIMIT: usize = crate::world::area_cells(4000);
         self.cap_update();
         // the cell of a nation's capital (as long as the nation still holds it)
         let cap_cell = |s: &Sim, o: u16| -> Option<usize> {
@@ -3063,7 +3063,7 @@ impl Sim {
         self.g.divs.iter().any(|d| sides.contains(&d.o) && d.y >= y0 - m && d.y <= y1 + m && (wrap || (d.x >= x0 - m && d.x <= x1 + m)))
     }
     fn drop_lost_occ(&mut self, o: u16) {
-        const LIMIT: usize = 600;
+        const LIMIT: usize = crate::world::area_cells(600);
         let cells = self.zone_cells(|z| z.k == 'o' && z.o == o);
         if cells.is_empty() {
             return;
