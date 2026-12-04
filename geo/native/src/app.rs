@@ -1054,45 +1054,39 @@ impl App {
                   {"id":"unions","name":"Союзы","icon":"link","body":self.unions_json()},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
     }
-    // (the science line of the player's budget, % of GDP)
-    // the research tab: money a month, the army multiplier, every branch with its directions, the step it
-    // works on, the priority, the leaders and the whole chain of every direction
+    // the research screen: the year's science money and what the running projects take of it, the projects with
+    // their progress, every branch with its directions (each technology, whether it runs, can start, is
+    // discounted) for the tree
     pub fn research_json(&self) -> Value {
         use crate::research::*;
         let s = &self.s;
         let p = s.g.player;
-        let Some(r) = s.g.res.get(p as usize).filter(|r| r.lv.len() == NB) else { return json!({"branches":[]}) };
-        let rd = s.rd_month(p);
+        let Some(r) = s.g.res.get(p as usize).filter(|r| r.lv.len() == NB && r.sp.len() == NB) else { return json!({"branches":[]}) };
         let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
-        let split = s.rd_split(p, rd);
+        let eta_str = |m: f64| if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) };
+        let edu = s.edu_mult(p);
+        let money = s.rd_month(p) * edu;
+        let (year, used) = s.sci_capacity();
+        // each project's share of the money is its price over the sum of prices
+        let prices: Vec<f64> = r.proj.iter().map(|x| s.tech_price(p, x[0] as usize, x[1] as usize).unwrap_or(0.0)).collect();
+        let total: f64 = prices.iter().sum();
+        let mut projects = Vec::new();
+        for (i, x) in r.proj.iter().enumerate() {
+            let (b, sb) = (x[0] as usize, x[1] as usize);
+            let Some(t) = s.next_tech(p, b, sb) else { continue };
+            let pr = prices[i];
+            let per_m = if total > 0.0 { money * pr / total } else { 0.0 };
+            let done = r.sp[b][sb];
+            projects.push(json!({"b":b,"s":sb,"branch":BRANCHES[b].name,"icon":BRANCHES[b].icon,"sub":BRANCHES[b].subs[sb].name,"name":t.name,"year":t.year,
+                "prog":if pr > 0.0 { (done / pr).clamp(0.0, 1.0) } else { 0.0 },"eta":if per_m > 0.0 { eta_str(((pr - done).max(0.0) / per_m).ceil()) } else { String::new() },
+                "cost":format!("${}", fmt(pr)),"disc":(s.discount(p, b, sb) * 100.0).round()}));
+        }
         let mut branches = Vec::new();
         for b in 0..NB {
             let br = &BRANCHES[b];
-            let tot = r.tot(b);
-            let per_m = split[b];
-            let tgt = s.target(p, b);
-            let (next, prog, eta) = match tgt {
-                Some(sb) => {
-                    let t = s.next_tech(p, b, sb).unwrap();
-                    let price = s.tech_price(p, b, sb).unwrap_or(0.0);
-                    let blocked = s.tech_blocked(p, b, sb);
-                    let eta = if let Some((rb, need)) = blocked {
-                        format!("нужно: {} — {} ступеней (сейчас {})", BRANCHES[rb].name, need, r.tot(rb))
-                    } else if r.pri[b] == 0 || per_m <= 0.0 {
-                        "приостановлено".to_string()
-                    } else {
-                        let m = ((price - r.pts[b]).max(0.0) / per_m).ceil();
-                        if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) }
-                    };
-                    (json!({"sub":br.subs[sb].name,"name":t.name,"year":t.year,"desc":t.desc,"cost":format!("${}", fmt(price)),"future":t.year > 2026}),
-                        if price > 0.0 { (r.pts[b] / price).clamp(0.0, 1.0) } else { 0.0 }, eta)
-                }
-                None => (Value::Null, 1.0, if tot >= bcount(b) { "ветка изучена".to_string() } else { "все направления ждут других веток".to_string() }),
-            };
             let subs: Vec<Value> = br.subs.iter().enumerate().map(|(si, sb)| {
                 let k = r.lv[b][si] as usize;
                 let k0 = r.lv0[b][si] as usize;
-                // every technology with what it needs from another branch (and whether that is met)
                 let techs: Vec<Value> = sb.techs.iter().enumerate().map(|(i, t)| {
                     let (req, ok) = match t.req {
                         Some((rb, y)) => { let nd = need(rb, y); (format!("{}: {} технологий (есть {})", BRANCHES[rb].name, nd, r.tot(rb)), r.tot(rb) >= nd) }
@@ -1100,26 +1094,30 @@ impl App {
                     };
                     json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < k0,"future":t.year > 2026,"req":req,"reqok":ok})
                 }).collect();
-                // the next step of this direction: its price, and how long at the branch's present money
                 let price = s.tech_price(p, b, si).unwrap_or(0.0);
-                let eta = if per_m > 0.0 && price > 0.0 {
-                    let m = ((price - if tgt == Some(si) { r.pts[b] } else { 0.0 }).max(0.0) / per_m).ceil();
-                    if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) }
+                let active = r.proj.iter().any(|x| x[0] as usize == b && x[1] as usize == si);
+                let blocked = s.tech_blocked(p, b, si).is_some();
+                let can = s.can_start(b, si);
+                // the time it would take alone at the whole year's money, or its share when running
+                let eta = if active {
+                    let per_m = if total > 0.0 { money * price / total } else { 0.0 };
+                    if per_m > 0.0 { eta_str(((price - r.sp[b][si]).max(0.0) / per_m).ceil()) } else { String::new() }
+                } else if money > 0.0 && price > 0.0 { format!("одна — {}", eta_str(((price - r.sp[b][si]).max(0.0) / money).ceil())) } else { String::new() };
+                let why = if active { "исследуется".to_string() } else if blocked { "ждёт другую ветку".to_string() } else if !can && price > 0.0 {
+                    format!("не хватает бюджета: нужно ${}, свободно ${} в год", fmt(price), fmt((year - used).max(0.0)))
                 } else { String::new() };
                 json!({"name":sb.name,"lvl":k,"max":sb.techs.len(),"techs":techs,"cost":format!("${}", fmt(price)),"eta":eta,
-                    "target":tgt == Some(si),"blocked":s.tech_blocked(p, b, si).is_some()})
+                    "target":active,"blocked":blocked,"can":can,"why":why,"prog":if price > 0.0 { (r.sp[b][si] / price).clamp(0.0, 1.0) } else { 0.0 },
+                    "disc":(s.discount(p, b, si) * 100.0).round()})
             }).collect();
-            let rank = {
-                let mut lead: Vec<(u16, u32)> = s.nations().into_iter().filter_map(|o| s.g.res.get(o as usize).filter(|x| x.lv.len() == NB).map(|x| (o, x.tot(b)))).collect();
-                lead.sort_by(|a, c| c.1.cmp(&a.1).then(s.income(c.0).partial_cmp(&s.income(a.0)).unwrap_or(std::cmp::Ordering::Equal)));
-                lead.iter().position(|x| x.0 == p).map(|i| i + 1).unwrap_or(0)
-            };
-            branches.push(json!({"k":b,"name":br.name,"icon":br.icon,"eff":br.eff,"lvl":tot,"max":bcount(b),"now":bnow(b),"next":next,"prog":prog,"eta":eta,
-                "pri":r.pri[b],"focus":r.focus[b],"month":format!("${}/мес", fmt(per_m)),"subs":subs,"rank":format!("{}-е место в мире", rank)}));
+            branches.push(json!({"k":b,"name":br.name,"icon":br.icon,"eff":br.eff,"lvl":r.tot(b),"max":bcount(b),"now":bnow(b),"subs":subs,
+                "active":r.proj.iter().filter(|x| x[0] as usize == b).count()}));
         }
-        // the budget's science line: what research gets, set here as in the budget
-        let sci = b_sci(s, p);
-        json!({"branches":branches,"sci":{"pct":pct(sci),"money":format!("${}/мес", fmt(rd)),"num":sci}})
+        let sci = s.bud(p).map(|b| b.spend[crate::econ::L_SCI]).unwrap_or(0.0);
+        json!({"branches":branches,"projects":projects,
+            "sci":{"pct":pct(sci),"money":format!("${}/мес", fmt(s.rd_month(p))),"year":format!("${}", fmt(year)),"used":format!("${}", fmt(used)),
+                "free":format!("${}", fmt((year - used).max(0.0))),"load":if year > 0.0 { used / year } else { 1.0 },
+                "edu":format!("{}{:.0}%", if edu >= 1.0 { "+" } else { "−" }, ((edu - 1.0) * 100.0).abs())}})
     }
     // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
     pub fn economy_json(&self) -> Value {
@@ -1834,6 +1832,9 @@ impl App {
             "rpri" => self.s.research_cmd(a as usize, b),
             // "rfocus" branch direction (0 automatic)
             "rfocus" => self.s.research_focus(a as usize, b),
+            // "rstart" / "rstop" branch direction: a research project
+            "rstart" => self.s.research_start(a as usize, b as usize),
+            "rstop" => self.s.research_stop(a as usize, b as usize),
             "btax" => self.s.budget_cmd("tax", a, b),
             "bspend" => self.s.budget_cmd("spend", a, b),
             "bborrow" => self.s.budget_cmd("borrow", 0, 0),
@@ -3278,9 +3279,4 @@ impl World {
         let e = 0.6;
         (a[0] < e && b[0] < e) || (a[0] > MW - e && b[0] > MW - e) || (a[1] > MH - e && b[1] > MH - e) || (a[1] < e && b[1] < e)
     }
-}
-
-// the science line of a nation's budget, % of GDP
-fn b_sci(s: &crate::sim::Sim, o: u16) -> f64 {
-    s.bud(o).map(|b| b.spend[crate::econ::L_SCI]).unwrap_or(0.0)
 }

@@ -22,7 +22,6 @@ import org.json.JSONArray
 class TechTreeView(
     ctx: Context,
     private val subs: JSONArray,
-    private val prog: Double,
     startX: Float, startY: Float,
     private val selected: Pair<Int, Int>?,
     private val onMove: (Float, Float) -> Unit,
@@ -34,7 +33,8 @@ class TechTreeView(
     private val axisW = dp(54f); private val headH = dp(46f); private val pad = dp(14f)
 
     private class Node(val s: Int, val i: Int, val row: Int, val name: String, val year: Int, val done: Boolean, val start: Boolean,
-                       val future: Boolean, val next: Boolean, val target: Boolean, val blocked: Boolean, val reqOk: Boolean)
+                       val future: Boolean, val next: Boolean, val target: Boolean, val blocked: Boolean, val reqOk: Boolean,
+                       val prog: Double, val disc: Int)
     private val nodes = ArrayList<Node>()
     private val years = ArrayList<Pair<Int, Int>>()   // (row, year) for the axis labels
     private var rows = 0
@@ -57,7 +57,8 @@ class TechTreeView(
                 val row = maxOf(rank[o.optInt("year")] ?: 0, prev + 1); prev = row
                 rows = maxOf(rows, row + 1)
                 nodes.add(Node(s, i, row, o.optString("name"), o.optInt("year"), o.optBoolean("done"), o.optBoolean("start"), o.optBoolean("future"),
-                    i == lvl, i == lvl && sb.optBoolean("target"), i == lvl && sb.optBoolean("blocked"), o.optBoolean("reqok", true)))
+                    i == lvl, i == lvl && sb.optBoolean("target"), i == lvl && sb.optBoolean("blocked"), o.optBoolean("reqok", true),
+                    if (i == lvl) sb.optDouble("prog", 0.0) else 0.0, if (i == lvl) sb.optInt("disc", 0) else 0))
             }
         }
     }
@@ -133,6 +134,8 @@ class TechTreeView(
             small.color = if (n.future) GOLD else MUT
             c.drawText(n.year.toString(), r.left + dp(8f), r.top + dp(14f), small)
             val mark = when { n.done -> "✓"; n.next && n.blocked -> "🔒"; n.target -> "⏳"; !n.reqOk -> "🔒"; else -> "" }
+            // a discount students found: green, next to the year
+            if (n.disc > 0) { small.color = GOOD; c.drawText("−${n.disc}%", r.left + dp(44f), r.top + dp(14f), small) }
             if (mark.isNotEmpty()) { small.color = if (n.done) (if (n.start) ACC else GOOD) else GOLD; c.drawText(mark, r.right - dp(18f), r.top + dp(14f), small) }
             tp.color = if (n.done || n.next) TXT else MUT
             tp.isFakeBoldText = n.next || n.target
@@ -140,7 +143,7 @@ class TechTreeView(
             c.save(); c.translate(r.left + dp(8f), r.top + dp(19f)); l.draw(c); c.restore()
             if (n.target) {
                 fill.color = Color.argb(60, 255, 255, 255); c.drawRoundRect(RectF(r.left + dp(8f), r.bottom - dp(7f), r.right - dp(8f), r.bottom - dp(4f)), dp(2f), dp(2f), fill)
-                fill.color = GOLD; c.drawRoundRect(RectF(r.left + dp(8f), r.bottom - dp(7f), r.left + dp(8f) + (nodeW - dp(16f)) * prog.toFloat().coerceIn(0f, 1f), r.bottom - dp(4f)), dp(2f), dp(2f), fill)
+                fill.color = GOLD; c.drawRoundRect(RectF(r.left + dp(8f), r.bottom - dp(7f), r.left + dp(8f) + (nodeW - dp(16f)) * n.prog.toFloat().coerceIn(0f, 1f), r.bottom - dp(4f)), dp(2f), dp(2f), fill)
             }
         }
         c.restore()

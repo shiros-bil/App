@@ -1097,65 +1097,66 @@ class MainActivity : Activity() {
         val b = br.getJSONObject(resBranch)
         val k = b.optInt("k")
         val subs = b.optJSONArray("subs") ?: JSONArray()
-        // the slot: what is being researched; the science money; the priority and the automatic choice
-        val slot = LinearLayout(this).apply {
+        // the bar under the tabs: the year's science money and how much of it the projects take, the education
+        // bonus, the budget line (− / +), and the projects running now (tap to stop)
+        val bar2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(u.dp(12), u.dp(6), u.dp(12), u.dp(6))
+            setPadding(u.dp(12), u.dp(6), u.dp(8), u.dp(6))
             setBackgroundColor(Color.rgb(14, 20, 36))
         }
-        val nx = b.optJSONObject("next")
-        slot.addView(u.col().apply {
-            background = u.bg(Color.argb(40, 242, 193, 78), 10f, Color.argb(120, 242, 193, 78)); setPadding(u.dp(10), u.dp(6), u.dp(10), u.dp(6))
-            if (nx != null) {
-                addView(u.text("${nx.optString("name")} (${nx.optInt("year")})", 13f, C.GOLD, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                addView(BarView(this@MainActivity, b.optDouble("prog"), C.GOLD), LinearLayout.LayoutParams(-1, u.dp(5)).apply { setMargins(0, u.dp(4), 0, u.dp(3)) })
-                addView(u.text("${Math.round(b.optDouble("prog") * 100)}% · ${b.optString("eta")}", 11f, C.MUT).apply { maxLines = 1 })
-            } else addView(u.text(b.optString("eta"), 12.5f, C.GOLD, true))
-        }, LinearLayout.LayoutParams(0, -2, 1.4f))
-        // science money: the budget line, changed here as in the budget
-        slot.addView(u.col().apply {
-            setPadding(u.dp(14), 0, u.dp(6), 0)
-            addView(u.text("Наука и НИОКР", 11f, C.MUT))
+        bar2.addView(u.col().apply {
+            addView(u.text("Наука и НИОКР · ${sci.optString("pct")} ВВП", 11f, C.MUT))
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                addView(stepBtn("−", "res_sci_minus") { stateCmd("bspend", 13L, -1L) }, LinearLayout.LayoutParams(u.dp(32), u.dp(30)))
-                addView(u.col().apply {
-                    gravity = Gravity.CENTER
-                    addView(u.text("${sci.optString("pct")} ВВП", 12.5f, C.TXT, true).apply { gravity = Gravity.CENTER })
-                    addView(u.text(sci.optString("money"), 10.5f, C.GOOD).apply { gravity = Gravity.CENTER })
-                }, LinearLayout.LayoutParams(u.dp(96), -2))
-                addView(stepBtn("+", "res_sci_plus") { stateCmd("bspend", 13L, 1L) }, LinearLayout.LayoutParams(u.dp(32), u.dp(30)))
+                addView(stepBtn("−", "res_sci_minus") { stateCmd("bspend", 13L, -1L) }, LinearLayout.LayoutParams(u.dp(30), u.dp(28)))
+                addView(u.text(sci.optString("money"), 12.5f, C.GOOD, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(u.dp(96), -2))
+                addView(stepBtn("+", "res_sci_plus") { stateCmd("bspend", 13L, 1L) }, LinearLayout.LayoutParams(u.dp(30), u.dp(28)))
             })
+            addView(u.text("в год ${sci.optString("year")} · занято ${sci.optString("used")}", 10.5f, C.TXT).apply { setPadding(0, u.dp(3), 0, u.dp(2)) })
+            val load = sci.optDouble("load", 0.0)
+            addView(BarView(this@MainActivity, load.coerceIn(0.0, 1.0), if (load > 1.0) Color.rgb(255, 130, 120) else C.ACC), LinearLayout.LayoutParams(u.dp(156), u.dp(4)))
+            addView(u.text("образование: ${sci.optString("edu")} к скорости", 10.5f, C.MUT).apply { setPadding(0, u.dp(3), 0, 0) })
         }, LinearLayout.LayoutParams(-2, -2))
-        val pri = b.optInt("pri")
-        val priName = listOf("стоп", "низкий", "средний", "высокий")
-        slot.addView(u.col().apply {
-            setPadding(u.dp(8), 0, u.dp(6), 0)
-            addView(u.text("Приоритет ветки", 11f, C.MUT))
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                addView(stepBtn("−", "rpri_${k}_minus") { stateCmd("rpri", k.toLong(), -1L) }, LinearLayout.LayoutParams(u.dp(32), u.dp(30)))
-                addView(u.text(priName.getOrElse(pri) { "" }, 12.5f, if (pri == 0) C.MUT else C.TXT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(u.dp(70), -2))
-                addView(stepBtn("+", "rpri_${k}_plus") { stateCmd("rpri", k.toLong(), 1L) }, LinearLayout.LayoutParams(u.dp(32), u.dp(30)))
-            })
-        }, LinearLayout.LayoutParams(-2, -2))
-        val focus = b.optInt("focus")
-        slot.addView(chip(if (focus == 0) "Авто ✓" else "Авто", focus == 0, "rfocus_${k}_auto") { stateCmd("rfocus", k.toLong(), 0L) })
-        page.addView(slot, LinearLayout.LayoutParams(-1, -2))
+        val projs = body.optJSONArray("projects") ?: JSONArray()
+        val pr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (projs.length() == 0) pr.addView(u.text("Нет исследований — деньги науки простаивают. Выберите технологию в дереве.", 12.5f, Color.rgb(255, 150, 120), true).apply { setPadding(u.dp(12), 0, 0, 0) })
+        for (i in 0 until projs.length()) {
+            val q = projs.getJSONObject(i)
+            val qb = q.optInt("b"); val qs = q.optInt("s")
+            pr.addView(u.col().apply {
+                background = u.bg(Color.argb(40, 242, 193, 78), 10f, Color.argb(120, 242, 193, 78)); setPadding(u.dp(9), u.dp(5), u.dp(6), u.dp(5))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(u.icon(q.optString("icon"), C.GOLD, 14))
+                    addView(u.text(q.optString("name"), 11.5f, C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(u.dp(5), 0, u.dp(4), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(FrameLayout(this@MainActivity).apply {
+                        addView(u.icon("x", C.MUT, 13), FrameLayout.LayoutParams(u.dp(13), u.dp(13), Gravity.CENTER))
+                        contentDescription = "rstop_${qb}_$qs"
+                        setOnClickListener { stateCmd("rstop", qb.toLong(), qs.toLong()) }
+                    }, LinearLayout.LayoutParams(u.dp(24), u.dp(24)))
+                })
+                addView(BarView(this@MainActivity, q.optDouble("prog"), C.GOLD), LinearLayout.LayoutParams(-1, u.dp(4)).apply { setMargins(0, u.dp(3), u.dp(4), u.dp(2)) })
+                addView(u.text("${Math.round(q.optDouble("prog") * 100)}% · ${q.optString("eta")}" + if (q.optInt("disc") > 0) " · −${q.optInt("disc")}%" else "", 10.5f, C.MUT).apply { maxLines = 1 })
+                setOnClickListener { resBranch = qb; resSel = Pair(qs, -1); fillState() }
+            }, LinearLayout.LayoutParams(u.dp(190), -2).apply { rightMargin = u.dp(6) })
+        }
+        bar2.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(pr) }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u.dp(10) })
+        page.addView(bar2, LinearLayout.LayoutParams(-1, -2))
         // the tree fills the rest; the picked card sits over its bottom
         val area = FrameLayout(this)
         page.addView(area, LinearLayout.LayoutParams(-1, 0, 1f))
         val pos = resPos[k] ?: Pair(0f, 0f)
-        area.addView(TechTreeView(this, subs, b.optDouble("prog"), pos.first, pos.second, resSel,
+        area.addView(TechTreeView(this, subs, pos.first, pos.second, resSel,
             onMove = { x, y -> resPos[k] = Pair(x, y) },
             onTap = { si, ti -> resSel = Pair(si, ti); fillState() }), FrameLayout.LayoutParams(-1, -1))
-        resSel?.let { (si, ti) ->
+        resSel?.let { (si, ti0) ->
             if (si >= subs.length()) return@let
             val sb = subs.getJSONObject(si)
             val techs = sb.getJSONArray("techs")
+            val sl = sb.optInt("lvl")
+            val ti = if (ti0 < 0) sl else ti0
             if (ti >= techs.length()) return@let
             val t = techs.getJSONObject(ti)
-            val sl = sb.optInt("lvl")
             val card = u.col().apply {
                 background = u.bg(Color.argb(245, 18, 26, 46), 16f, Color.argb(170, 242, 193, 78)); setPadding(u.dp(16), u.dp(12), u.dp(16), u.dp(12))
                 elevation = u.dp(8).toFloat()
@@ -1175,20 +1176,29 @@ class MainActivity : Activity() {
             card.addView(u.text(t.optString("desc"), 12.5f, C.TXT).apply { setPadding(0, u.dp(4), 0, 0) })
             val req = t.optString("req")
             if (req.isNotEmpty()) card.addView(u.text((if (t.optBoolean("reqok", true)) "✓ Нужно: " else "🔒 Нужно: ") + req, 12f, if (t.optBoolean("reqok", true)) C.GOOD else Color.rgb(255, 130, 120)).apply { setPadding(0, u.dp(6), 0, 0) })
+            val disc = if (ti == sl) sb.optInt("disc") else 0
             val state = when {
                 t.optBoolean("start") -> "Было у страны к началу игры"
                 t.optBoolean("done") -> "Изучено"
-                ti == sl && sb.optBoolean("target") -> "Исследуется сейчас · цена ${sb.optString("cost")}" + if (sb.optString("eta").isNotEmpty()) " · ${sb.optString("eta")}" else ""
-                ti == sl -> "Можно изучать · цена ${sb.optString("cost")}" + if (sb.optString("eta").isNotEmpty()) " · ${sb.optString("eta")}" else ""
+                ti == sl && sb.optBoolean("target") -> "Исследуется · ${Math.round(sb.optDouble("prog") * 100)}% · цена ${sb.optString("cost")} · ${sb.optString("eta")}"
+                ti == sl -> "Цена ${sb.optString("cost")}" + (if (disc > 0) " (скидка $disc%)" else "") + (if (sb.optString("eta").isNotEmpty()) " · ${sb.optString("eta")}" else "")
                 else -> "Сначала: ${techs.getJSONObject(sl.coerceAtMost(techs.length() - 1)).optString("name")}" + if (ti - sl > 1) " и ещё ${ti - sl - 1}" else ""
             }
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(8), 0, 0) }
-            row.addView(u.text(state, 12.5f, if (t.optBoolean("done")) C.GOOD else C.GOLD, true), LinearLayout.LayoutParams(0, -2, 1f))
-            if (!t.optBoolean("done")) {
-                val here = focus == si + 1
-                row.addView(u.button(if (here) "Выбрано" else "Исследовать", "flask_conical", null, if (here) "" else "p", !here) {
-                    stateCmd("rfocus", k.toLong(), (si + 1).toLong())
-                }, LinearLayout.LayoutParams(u.dp(170), u.dp(42)).apply { leftMargin = u.dp(10) })
+            row.addView(u.col().apply {
+                addView(u.text(state, 12.5f, if (t.optBoolean("done")) C.GOOD else C.GOLD, true))
+                val why = sb.optString("why")
+                if (ti == sl && why.isNotEmpty() && !sb.optBoolean("target")) addView(u.text(why, 11.5f, Color.rgb(255, 140, 120)).apply { setPadding(0, u.dp(3), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (ti == sl && !t.optBoolean("done")) {
+                if (sb.optBoolean("target")) {
+                    row.addView(u.button("Остановить", "x", null, "", true) { stateCmd("rstop", k.toLong(), si.toLong()) },
+                        LinearLayout.LayoutParams(u.dp(160), u.dp(42)).apply { leftMargin = u.dp(10) })
+                } else {
+                    val can = sb.optBoolean("can")
+                    row.addView(u.button("Исследовать", "flask_conical", null, if (can) "p" else "", can) { stateCmd("rstart", k.toLong(), si.toLong()) },
+                        LinearLayout.LayoutParams(u.dp(170), u.dp(42)).apply { leftMargin = u.dp(10) })
+                }
             }
             card.addView(row)
             area.addView(card, FrameLayout.LayoutParams(minOf(u.dp(620), root.width - u.dp(24)), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = u.dp(12) })

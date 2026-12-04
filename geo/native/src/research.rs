@@ -876,6 +876,15 @@ pub struct Res {
     pub rd0: f64,
     #[serde(default)]
     pub sci0: f64,
+    // the player's research projects: (branch, direction) being researched at once, as many as the year's science
+    // money pays for; the money each direction has put toward its next technology; discounts students and young
+    // engineers found: (branch, direction, technology, share off)
+    #[serde(default)]
+    pub proj: Vec<[u8; 2]>,
+    #[serde(default)]
+    pub sp: Vec<Vec<f64>>,
+    #[serde(default)]
+    pub disc: Vec<(u8, u8, u8, f64)>,
 }
 impl Res {
     // steps done in a branch, now and at the start
@@ -998,6 +1007,10 @@ impl Sim {
     // every nation's research at its 2026 level (also for saves made before research existed or before it had
     // directions); its army multiplier is applied on top of what the nation already had
     pub fn research_init(&mut self) {
+        self.research_init_all();
+        self.player_res_ready();
+    }
+    fn research_init_all(&mut self) {
         let n = self.w.nations.len();
         if self.g.res.len() < n {
             self.g.res.resize(n, Res::default());
@@ -1077,7 +1090,22 @@ impl Sim {
     pub fn tech_price(&self, o: u16, b: usize, s: usize) -> Option<f64> {
         let t = self.next_tech(o, b, s)?;
         let k = self.g.res[o as usize].lv[b][s];
-        Some(frontier_cost(b, t.year, self.game_year()) * 1000.0 * (1.0 - 0.6 * self.world_share(b, s, k)))
+        let off = self.discount(o, b, s);
+        Some(frontier_cost(b, t.year, self.game_year()) * 1000.0 * (1.0 - 0.6 * self.world_share(b, s, k)) * (1.0 - off))
+    }
+    // the discount found for the next technology of a direction (share off)
+    pub fn discount(&self, o: u16, b: usize, s: usize) -> f64 {
+        let Some(r) = self.g.res.get(o as usize) else { return 0.0 };
+        let k = r.lv.get(b).and_then(|v| v.get(s)).copied().unwrap_or(0);
+        r.disc.iter().find(|d| d.0 as usize == b && d.1 as usize == s && d.2 == k).map(|d| d.3).unwrap_or(0.0)
+    }
+    // how much faster schools and universities make research: researchers come out of them (Jones 1995, Romer
+    // 1990: ideas grow with the people doing research; Aghion et al. 2009: university spending raises patenting
+    // and growth near the frontier). A usual budget (schools ~3.5 %, universities ~1 % of GDP) gives ~+10 %, a
+    // country with almost no schooling −15 %, a strong one up to +35 %
+    pub fn edu_mult(&self, o: u16) -> f64 {
+        let Some(b) = self.bud(o) else { return 1.0 };
+        (0.85 + 0.04 * b.spend[crate::econ::L_SCHOOL] + 0.12 * b.spend[crate::econ::L_SCHOOL + 1]).clamp(0.85, 1.35)
     }
     // what it still needs first: (branch, steps needed)
     pub fn tech_blocked(&self, o: u16, b: usize, s: usize) -> Option<(usize, u32)> {
@@ -1116,9 +1144,178 @@ impl Sim {
             if self.g.res[o as usize].rd0 <= 0.0 || self.g.res[o as usize].sci0 <= 0.0 {
                 self.rd_anchor(o);
             }
-            let split = self.rd_split(o, self.rd_month(o));
+            if o == self.g.player {
+                self.player_research(self.rd_month(o) * self.edu_mult(o));
+                self.student_discount();
+                continue;
+            }
+            let split = self.rd_split(o, self.rd_month(o) * self.edu_mult(o));
             self.research_add(o, split);
         }
+    }
+    // the player's directions ready (old saves: the branch money moves to the direction it worked on)
+    fn player_res_ready(&mut self) {
+        let p = self.g.player;
+        if self.g.res.get(p as usize).map_or(true, |r| r.lv.len() != NB) {
+            return;
+        }
+        if self.g.res[p as usize].sp.len() == NB && (0..NB).all(|b| self.g.res[p as usize].sp[b].len() == BRANCHES[b].subs.len()) {
+            return;
+        }
+        let fresh = self.g.res[p as usize].sp.is_empty();
+        let tg: Vec<Option<usize>> = (0..NB).map(|b| self.target(p, b)).collect();
+        let r = &mut self.g.res[p as usize];
+        r.sp.resize(NB, Vec::new());
+        for b in 0..NB {
+            r.sp[b].resize(BRANCHES[b].subs.len(), 0.0);
+            if fresh {
+                if let Some(s) = tg[b] {
+                    r.sp[b][s] += r.pts[b];
+                }
+                r.pts[b] = 0.0;
+            }
+        }
+        // a new game (or one before projects): the cheapest open technology of every branch, then more of the
+        // cheapest while the year's money has room (eight at most)
+        if self.g.res[p as usize].proj.is_empty() {
+            let mut open: Vec<(usize, usize, f64)> = (0..NB)
+                .filter(|&b| b != B_NUKE || self.g.res[p as usize].tot(B_NUKE) > 0)
+                .flat_map(|b| (0..BRANCHES[b].subs.len()).map(move |s| (b, s)))
+                .filter(|&(b, s)| self.tech_blocked(p, b, s).is_none())
+                .filter_map(|(b, s)| self.tech_price(p, b, s).map(|c| (b, s, c)))
+                .collect();
+            open.sort_by(|a, c| a.2.partial_cmp(&c.2).unwrap_or(std::cmp::Ordering::Equal));
+            for b in 0..NB {
+                if let Some(&(_, s, _)) = open.iter().find(|x| x.0 == b) {
+                    if self.can_start(b, s) {
+                        self.g.res[p as usize].proj.push([b as u8, s as u8]);
+                    }
+                }
+            }
+            for (b, s, _) in open {
+                if self.g.res[p as usize].proj.len() >= 8 {
+                    break;
+                }
+                if self.can_start(b, s) {
+                    self.g.res[p as usize].proj.push([b as u8, s as u8]);
+                }
+            }
+        }
+    }
+    // the year's science money, and what the running projects take of it (the sum of their prices)
+    pub fn sci_capacity(&self) -> (f64, f64) {
+        let p = self.g.player;
+        let year = self.rd_month(p) * 12.0 * self.edu_mult(p);
+        let used: f64 = self.g.res.get(p as usize).map_or(0.0, |r| r.proj.iter().filter_map(|x| self.tech_price(p, x[0] as usize, x[1] as usize)).sum());
+        (year, used)
+    }
+    // whether the player can start the next technology of a direction: it exists, needs nothing more, is not
+    // running already, and the year's money still has room for it (one project always may run)
+    pub fn can_start(&self, b: usize, s: usize) -> bool {
+        let p = self.g.player;
+        let Some(r) = self.g.res.get(p as usize) else { return false };
+        if r.proj.iter().any(|x| x[0] as usize == b && x[1] as usize == s) || self.tech_blocked(p, b, s).is_some() {
+            return false;
+        }
+        let Some(price) = self.tech_price(p, b, s) else { return false };
+        let (year, used) = self.sci_capacity();
+        r.proj.is_empty() || used + price <= year * 1.0001
+    }
+    // a month of the player's projects: the money split in proportion to their prices (all advance at the same
+    // pace: a year when the money is just enough); a finished direction goes on to its next technology if it can
+    pub fn player_research(&mut self, money: f64) {
+        self.player_res_ready();
+        let p = self.g.player;
+        let proj = self.g.res[p as usize].proj.clone();
+        let prices: Vec<f64> = proj.iter().map(|x| self.tech_price(p, x[0] as usize, x[1] as usize).unwrap_or(0.0)).collect();
+        let total: f64 = prices.iter().sum();
+        if total <= 0.0 {
+            return;
+        }
+        let mut advanced: Vec<[u8; 2]> = Vec::new();
+        for (i, x) in proj.iter().enumerate() {
+            let (b, s) = (x[0] as usize, x[1] as usize);
+            self.g.res[p as usize].sp[b][s] += money * prices[i] / total;
+            for _ in 0..4 {
+                if self.tech_blocked(p, b, s).is_some() {
+                    break;
+                }
+                let Some(price) = self.tech_price(p, b, s) else { break };
+                if self.g.res[p as usize].sp[b][s] < price {
+                    break;
+                }
+                self.g.res[p as usize].sp[b][s] -= price;
+                let k = self.g.res[p as usize].lv[b][s];
+                self.g.res[p as usize].disc.retain(|d| !(d.0 as usize == b && d.1 as usize == s && d.2 <= k));
+                self.tech_done(p, b, s);
+                advanced.push(*x);
+            }
+        }
+        // finished directions, ones now waiting for another branch, and ones whose next technology the year's
+        // money no longer covers (with the others running) leave their slot; the dearest go first
+        let mut gone: Vec<[u8; 2]> = self.g.res[p as usize].proj.iter().filter(|x| self.next_tech(p, x[0] as usize, x[1] as usize).is_none() || self.tech_blocked(p, x[0] as usize, x[1] as usize).is_some()).cloned().collect();
+        let (year, _) = self.sci_capacity();
+        let mut left: Vec<([u8; 2], f64)> = self.g.res[p as usize].proj.iter().filter(|x| !gone.contains(x)).map(|x| (*x, self.tech_price(p, x[0] as usize, x[1] as usize).unwrap_or(0.0))).collect();
+        left.sort_by(|a, c| a.1.partial_cmp(&c.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut used = 0.0;
+        for (i, (x, c)) in left.iter().enumerate() {
+            // (a project the player started alone above the money keeps going; one that just moved on to a
+            // dearer technology goes on only if the money covers it)
+            if (i > 0 || advanced.contains(x)) && used + c > year * 1.0001 {
+                gone.push(*x);
+            } else {
+                used += c;
+            }
+        }
+        if !gone.is_empty() {
+            self.g.res[p as usize].proj.retain(|x| !gone.contains(x));
+            let s = format!("Освободилось мест для исследований: {} — выберите новые технологии", gone.len());
+            self.add_log(s.clone());
+            self.toast(s);
+        }
+    }
+    // students and young engineers: a strong education (schools and universities well paid) now and then gives a
+    // 10-20 % discount on one open technology (a thesis, a student design bureau, an invention)
+    fn student_discount(&mut self) {
+        let p = self.g.player;
+        let Some(b) = self.bud(p) else { return };
+        let edu = b.spend[crate::econ::L_SCHOOL] + 1.5 * b.spend[crate::econ::L_SCHOOL + 1];
+        let chance = (0.05 * (edu - 4.5)).clamp(0.0, 0.25);
+        if chance <= 0.0 || self.rand() > chance {
+            return;
+        }
+        let r = &self.g.res[p as usize];
+        let open: Vec<(usize, usize)> = (0..NB)
+            .flat_map(|b| (0..BRANCHES[b].subs.len()).map(move |s| (b, s)))
+            .filter(|&(b, s)| r.lv[b][s] < BRANCHES[b].subs[s].techs.len() as u8 && self.discount(p, b, s) == 0.0 && (b != B_NUKE || r.tot(B_NUKE) > 0))
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let (b, s) = open[(self.rand() * open.len() as f64) as usize % open.len()];
+        let off = (0.10 + 0.10 * self.rand()).min(0.2);
+        let k = self.g.res[p as usize].lv[b][s];
+        self.g.res[p as usize].disc.push((b as u8, s as u8, k, off));
+        let who = ["Студенческое конструкторское бюро", "Аспиранты технического университета", "Выпускники инженерного вуза", "Молодые учёные из академгородка", "Школьники-олимпиадники"];
+        let w = who[(self.rand() * who.len() as f64) as usize % who.len()];
+        let t = &BRANCHES[b].subs[s].techs[k as usize];
+        let m = format!("{} нашли решение: «{}» на {:.0}% дешевле", w, t.name, off * 100.0);
+        self.add_log(m.clone());
+        self.toast(m);
+    }
+    // the player's commands: start / stop researching a direction
+    pub fn research_start(&mut self, b: usize, s: usize) {
+        self.research_init();
+        self.player_res_ready();
+        if b < NB && s < BRANCHES[b].subs.len() && self.can_start(b, s) {
+            let p = self.g.player as usize;
+            self.g.res[p].proj.push([b as u8, s as u8]);
+        }
+    }
+    pub fn research_stop(&mut self, b: usize, s: usize) {
+        self.research_init();
+        let p = self.g.player as usize;
+        self.g.res[p].proj.retain(|x| !(x[0] as usize == b && x[1] as usize == s));
     }
     // points into the branches; steps done when paid for (a big sum can pay for several)
     pub fn research_add(&mut self, o: u16, split: [f64; NB]) {
@@ -1221,8 +1418,6 @@ impl Sim {
     // a crash programme: money from the treasury straight into the branches, by priority
     pub fn research_grant(&mut self, money: f64) {
         self.research_init();
-        let p = self.g.player;
-        let split = self.rd_split(p, money);
-        self.research_add(p, split);
+        self.player_research(money);
     }
 }

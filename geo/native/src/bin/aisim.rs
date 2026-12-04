@@ -115,7 +115,15 @@ fn main() {
     };
     s.research_init();
     print_res(&s);
+    // AISIM_RESP: the player's research projects, money and discounts every quarter
+    let resp = std::env::var("AISIM_RESP").is_ok();
     for hr in 0..days * 24 {
+        if resp && hr % (90 * 24) == 1 {
+            let p = s.g.player;
+            let r = &s.g.res[p as usize];
+            let (y, u) = s.sci_capacity();
+            eprintln!("RESP {} year ${:.0}m used ${:.0}m edu {:.2} proj {:?} disc {:?} tots {:?}", s.date_str(), y, u, s.edu_mult(p), r.proj, r.disc, r.tots());
+        }
         if !resn.is_empty() && hr > 0 && hr % (365 * 24) == 0 {
             print_res(&s);
         }
