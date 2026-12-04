@@ -11,6 +11,7 @@ pub mod divs;
 pub mod econ;
 pub mod front;
 pub mod globe;
+pub mod groups;
 pub mod labels;
 pub mod mapcache;
 pub mod mapmode;

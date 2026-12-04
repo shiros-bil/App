@@ -240,6 +240,9 @@ pub struct Game {
     pub cw: Vec<[u16; 3]>,
     #[serde(default)]
     pub calls: Vec<[i64; 3]>,
+    // economic events waiting for the player's decision (groups.rs)
+    #[serde(default)]
+    pub events: Vec<crate::groups::EcoEvent>,
     // world commodity markets (econ.rs) and what each region's mines and wells added to its GDP last month
     #[serde(default)]
     pub market: crate::econ::Market,
@@ -670,11 +673,13 @@ impl Sim {
     // own earnings per day (economy minus the upkeep of the reserve and of every division), before payments to /
     // from other nations
     pub fn base_daily(&self, o: u16) -> f64 {
-        // the player runs a real budget (econ.rs): the treasury gets the reserve fund and any surplus; a deficit
-        // is borrowed (day_tick)
+        // the player runs a real budget (econ.rs): the treasury gets the reserve fund and half of a surplus (the
+        // other half pays the debt down while there is any); a deficit is borrowed (day_tick)
         if o == self.g.player {
             if let Some(v) = self.budget_daily() {
-                return self.reserve_fund(o) / 365.0 + v.max(0.0);
+                let debt = self.bud(o).map(|b| b.debt).unwrap_or(0.0);
+                let keep = if debt > 0.0 { 0.5 } else { 1.0 };
+                return self.reserve_fund(o) / 365.0 + v.max(0.0) * keep;
             }
         }
         let n = &self.g.nat[o as usize];
@@ -935,9 +940,13 @@ impl Sim {
             self.g.nat[o as usize].money += di;
             // the player's treasury never goes below zero: the state borrows instead (the budget deficit too)
             if o == me {
-                if let Some(bd) = self.budget_daily().filter(|v| *v < 0.0) {
+                if let Some(bd) = self.budget_daily() {
                     if let Some(Some(b)) = self.g.econ.get_mut(me as usize) {
-                        b.debt += -bd;
+                        if bd < 0.0 {
+                            b.debt += -bd;
+                        } else {
+                            b.debt = (b.debt - bd * 0.5).max(0.0);
+                        }
                     }
                 }
                 self.budget_cover();

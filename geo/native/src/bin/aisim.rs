@@ -79,6 +79,17 @@ fn main() {
             }
         }
     }
+    // AISIM_TAXUP=points: the player raises its main taxes by that much on day one; every month the budget, the
+    // shadow economy and the groups are printed
+    let taxup: f64 = std::env::var("AISIM_TAXUP").ok().and_then(|v| v.parse().ok()).unwrap_or(-1.0);
+    if taxup >= 0.0 {
+        s.econ_init_all();
+        let p = s.g.player;
+        let t: Vec<f64> = s.bud(p).unwrap().tax.clone();
+        for k in 0..8 {
+            s.budget_cmd("taxset", k as i64, ((t[k] + taxup) * 10.0) as i64);
+        }
+    }
     // AISIM_JOIN=eu: the player asks to join that union on day one (the conditions and the answer are printed)
     if let Ok(id) = std::env::var("AISIM_JOIN") {
         s.econ_init_all();
@@ -136,6 +147,14 @@ fn main() {
                     s.pc_sign();
                 }
                 eprintln!("CONF after: wars {:?} toasts {:?}", s.g.war.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>(), s.toasts.iter().rev().take(3).collect::<Vec<_>>());
+            }
+        }
+        if taxup >= 0.0 && hr % (30 * 24) == 13 {
+            let p = s.g.player;
+            if let Some(b) = s.bud(p) {
+                let g = s.income(p).max(1.0);
+                eprintln!("TAX {} burden {:.1} (gross {:.1}) rev {:.1}% shadow {:.1}% groups {:?} stab {:.0} growth {:+.1} inv {:.1} money {:.0} events {}", s.date_str(), s.tax_burden(b, p), s.tax_burden_gross(b, p), s.revenue(b, p) / g * 100.0, b.shadow * 100.0,
+                    b.grp.iter().map(|x| x.round() as i64).collect::<Vec<_>>(), s.g.nat[p as usize].stab, b.growth, b.inv, s.g.nat[p as usize].money / 1000.0, s.g.events.len());
             }
         }
         // AISIM_GROWTH: every month, the growth shown against the forecast of the factors

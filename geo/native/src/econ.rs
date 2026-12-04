@@ -306,6 +306,27 @@ pub struct Budget {
     // evasion; 0: not set, taken as 1)
     #[serde(default)]
     pub teff: f64,
+    // the interest groups (groups.rs): satisfaction, their interests at the start; the shadow economy (share of
+    // the tax base hidden); the tax burden people were used to and last month's; strikes (output gap points),
+    // months of a forced strike and of a banking crisis; the day each kind of event last came
+    #[serde(default)]
+    pub grp: [f64; crate::groups::NG],
+    #[serde(default)]
+    pub gt0: Vec<Vec<f64>>,
+    #[serde(default)]
+    pub shadow: f64,
+    #[serde(default)]
+    pub burden0: f64,
+    #[serde(default)]
+    pub burden_prev: f64,
+    #[serde(default)]
+    pub strike: f64,
+    #[serde(default)]
+    pub strike_m: i64,
+    #[serde(default)]
+    pub crisis_m: i64,
+    #[serde(default)]
+    pub ev_last: Vec<i64>,
     #[serde(default)]
     pub kz0: f64,
 }
@@ -394,6 +415,15 @@ impl Default for Budget {
             mw: 0.0,
             pr0: 0.0,
             teff: 0.0,
+            grp: [60.0; crate::groups::NG],
+            gt0: Vec::new(),
+            shadow: 0.0,
+            burden0: 0.0,
+            burden_prev: 0.0,
+            strike: 0.0,
+            strike_m: 0,
+            crisis_m: 0,
+            ev_last: Vec::new(),
             kz0: 0.0,
         }
     }
@@ -678,6 +708,9 @@ impl Sim {
         b.rate = self.interest_rate(&b, o);
         b.interest = self.interest_total(&b, o);
         self.social_init(&mut b, o);
+        if o == self.g.player && b.months == 0 {
+            self.groups_init(&mut b, o);
+        }
         self.set_bud(o, b);
     }
     // how taxes and industrial subsidies move the natural rate of unemployment (points)
@@ -847,7 +880,8 @@ impl Sim {
             .map(|k| {
                 let r = b.tax.get(k).copied().unwrap_or(0.0) / 100.0;
                 let base = if k == T_NDPI { mining } else { gdp * TAXES[k].base };
-                base * r * (1.0 - TAXES[k].laffer * r * r).max(0.1) * c * if b.teff > 0.0 { b.teff } else { 1.0 }
+                // ... less what has gone into the shadow economy
+                base * r * (1.0 - TAXES[k].laffer * r * r).max(0.1) * c * if b.teff > 0.0 { b.teff } else { 1.0 } * (1.0 - b.shadow)
             })
             .collect()
     }
@@ -899,6 +933,10 @@ impl Sim {
     pub fn reserve_fund(&self, o: u16) -> f64 {
         if o == self.g.player { self.income(o) * 0.02 } else { 0.0 }
     }
+    // the burden the statutory taxes would make without the shadow economy (what people feel)
+    pub fn tax_burden_gross(&self, b: &Budget, o: u16) -> f64 {
+        self.tax_burden(b, o) / (1.0 - b.shadow).max(0.5)
+    }
     // tax burden, % of GDP (taxes and fees: not the union's funds)
     pub fn tax_burden(&self, b: &Budget, o: u16) -> f64 {
         let gdp = self.income(o).max(1.0);
@@ -949,6 +987,8 @@ impl Sim {
         t += (stab - 60.0) * 0.03;
         // the partners' boom or slump spills over inside an economic union
         t += 0.3 * self.union_gap(o);
+        // strikes and a banking crisis (the player's groups)
+        t += self.group_gap(b);
         // sanctions bite as hard as the share of the world economy that imposes them (a full blockade ~ -5 %)
         t -= 5.0 * b.sanc;
         // dearer imported fuel and metals take spending power away (a terms-of-trade shock)
@@ -1008,6 +1048,16 @@ impl Sim {
             let du = (self.union_level(o) - b.ul) / 60.0 * 12.0 * 100.0;
             if du.abs() > 0.005 {
                 f.push(("Экономический союз (рынок)", du));
+            }
+        }
+        // what the interest groups do: strikes, a banking crisis, capital fleeing an angry business
+        if !b.gt0.is_empty() {
+            let gg = self.group_gap(b);
+            if gg < -0.05 {
+                f.push(("Забастовки и кризисы", gg * 0.85));
+            }
+            if b.grp[crate::groups::G_BIZ] < 40.0 {
+                f.push(("Бегство капитала", -ALPHA * 0.0003 * (40.0 - b.grp[crate::groups::G_BIZ]) * 12.0 * 100.0));
             }
         }
         let funds = self.union_funds(o);
@@ -1110,7 +1160,7 @@ impl Sim {
         let base = if b.inv0 > 0.0 { b.inv0 } else { START.iter().find(|x| x.0 == self.w.nations[o as usize].iso).map(|x| x.3).unwrap_or(20.0) };
         let stab = self.g.nat[o as usize].stab;
         // ... and the taxes on profit, dividends and wealth, and the state's own borrowing at home
-        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.10 * (b.tax[T_CORP] - 22.0) - 0.05 * (b.tax[T_MIDB] - 18.0) - 0.02 * (b.tax[T_SMALL] - 10.0) - 0.12 * b.tax[T_BANK] - 0.05 * b.tax[T_CARBON] - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0)
+        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.10 * (b.tax[T_CORP] - 22.0) - 0.05 * (b.tax[T_MIDB] - 18.0) - 0.02 * (b.tax[T_SMALL] - 10.0) - 0.12 * b.tax[T_BANK] - 0.05 * b.tax[T_CARBON] - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0) + self.group_inv(&b)
             - if self.at_war_any(o) { if self.union_shield(o) { 1.5 } else { 3.0 } } else { 0.0 })
         .clamp(5.0, 45.0);
         b.inv += (inv_t - b.inv) * 0.05;
@@ -1221,6 +1271,8 @@ impl Sim {
         let f = if o == me { 1.0 } else { 0.3 };
         let n = &mut self.g.nat[o as usize];
         n.stab = (n.stab + ds * f).clamp(0.0, 100.0);
+        // the shadow economy; the player's interest groups, what they do, the events (groups.rs)
+        self.groups_month(&mut b, o);
         // the player's army follows what the defence budget can keep
         // a tax on the American tech giants: Washington takes it badly
         if o == me && b.tax[T_DIGI] > 2.0 {

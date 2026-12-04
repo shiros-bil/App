@@ -1155,6 +1155,20 @@ impl App {
             }
             v
         }).collect();
+        // the interest groups: satisfaction, where it heads, what angers them most, what they do when angry
+        let deeds = ["уводит капитал и прячет доходы", "бастует", "уезжает", "протестует", "готовит переворот"];
+        let groups: Vec<Value> = (0..crate::groups::NG).map(|g| {
+            let (t, d) = s.group_target(&b, p, g);
+            let why: Vec<String> = d.iter().filter(|x| x.1 < -0.5).take(2).map(|x| x.0.to_string()).collect();
+            let good: Vec<String> = d.iter().rev().filter(|x| x.1 > 0.5).take(1).map(|x| x.0.to_string()).collect();
+            let sat = b.grp[g];
+            let limit = if g == crate::groups::G_SEC { 25.0 } else if g == crate::groups::G_WORK || g == crate::groups::G_PENS { 35.0 } else { 40.0 };
+            json!({"name":crate::groups::GROUP_NAMES[g],"sat":sat,"target":t,"why":why,"good":good,"angry":sat < limit,"deed":deeds[g],"limit":limit})
+        }).collect();
+        let events: Vec<Value> = s.g.events.iter().enumerate().map(|(i, e)| {
+            let d = &crate::groups::EVENTS[e.kind as usize];
+            json!({"i":i,"title":d.0,"text":d.1,"a1":d.2,"e1":d.3,"a2":d.4,"e2":d.5,"days":(e.until - s.g.day).max(0)})
+        }).collect();
         // social policy per person: [id, name, what it does, value, min, max, step, usual, unit, the line under it]
         let aw = s.avg_wage(&b, p).max(1.0);
         let usual = |i: usize| -> f64 {
@@ -1241,7 +1255,7 @@ impl App {
             "euro":if b.sanc > 0.3 || b.default_until > s.g.day { "закрыты".to_string() } else { format!("{:.1}%", (market_rate - 0.5 + b.sanc * 10.0 + if s.gdp_pc(p) < 10000.0 { 1.5 } else { 0.0 }).max(0.8)).replace('.', ",") },
             "imf":"2,5%","defaulted":b.default_until > s.g.day,"total":format!("${}", fmt(b.debt))});
         let presets = json!(["Сбалансированный", "Социальное государство", "Военная экономика", "Рост и инвестиции", "Жёсткая экономия"]);
-        json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"debtinfo":debt_info,"social":social,"socrows":soc_rows,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
+        json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"debtinfo":debt_info,"social":social,"socrows":soc_rows,"groups":groups,"events":events,"shadow":b.shadow * 100.0,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
           "revv":rev,"expv":exp,"intv":interest,"balv":bal,"debtpct":dg,"burden":s.tax_burden(&b, p),
           "rev":format!("+${}", fmt(rev + 0.0)),"exp":format!("−${}", fmt(exp)),"interest":format!("−${}", fmt(interest)),
           "bal":format!("{}${}", if bal >= 0.0 { "+" } else { "−" }, fmt(bal.abs())),"neg":bal < 0.0,
@@ -1625,6 +1639,8 @@ impl App {
             }
             "close" => self.close_panel(),
             "mapmode" => self.set_map_mode(a as u8),
+            // an economic event answered: "evans" event, answer (0 / 1)
+            "evans" => self.s.event_answer(a as usize, b as u8),
             // a call for help answered: the player declares war on the aggressor `a` beside the ally `b`
             "joinwar" => {
                 let (x, ally) = (a as u16, b as u16);

@@ -1044,6 +1044,8 @@ class MainActivity : Activity() {
         when (econSub) {
             0 -> {
                 body.optJSONArray("kpi")?.let { tiles(c, it) }
+                econEvents(c, body.optJSONArray("events") ?: JSONArray())
+                econGroups(c, body.optJSONArray("groups") ?: JSONArray(), body.optDouble("shadow"))
                 val h = body.optJSONObject("hist")
                 chartsCard(c, "Динамика экономики", listOf(
                     Triple("ВВП", series(h, "gdp"), Pair(Color.rgb(63, 208, 122), { v: Double -> money(v) })),
@@ -1155,6 +1157,73 @@ class MainActivity : Activity() {
         }
     }
 
+    // events waiting for a decision: what happened, two answers with what each does, days left
+    private fun econEvents(c: LinearLayout, evs: JSONArray) {
+        if (evs.length() == 0) return
+        val k = card(c, "Требуют решения", "не решите за отведённые дни — будет принят второй вариант")
+        for (i in 0 until evs.length()) {
+            val e = evs.getJSONObject(i)
+            k.addView(u.col().apply {
+                background = u.bg(Color.argb(36, 242, 193, 78), 12f, Color.argb(110, 242, 193, 78))
+                setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(12))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(u.icon("siren", C.GOLD, 18)); addView(u.space(8, 1))
+                    addView(u.text(e.optString("title"), 15f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(u.text("${e.optInt("days")} дн.", 12f, C.GOLD, true))
+                })
+                addView(u.text(e.optString("text"), 12.5f, C.TXT).apply { setPadding(0, u.dp(6), 0, u.dp(10)) })
+                val idx = e.optInt("i").toLong()
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    for ((n, pair) in listOf(Pair(e.optString("a1"), e.optString("e1")), Pair(e.optString("a2"), e.optString("e2"))).withIndex()) {
+                        addView(u.col().apply {
+                            background = u.bg(if (n == 0) C.ACC else SCARD2, 10f, if (n == 0) Color.TRANSPARENT else SLINE)
+                            setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(9))
+                            contentDescription = "evans_${idx}_$n"
+                            addView(u.text(pair.first, 13f, Color.WHITE, true))
+                            addView(u.text(pair.second, 11f, if (n == 0) Color.argb(220, 255, 255, 255) else C.MUT).apply { maxLines = 3 })
+                            setOnClickListener { stateCmd("evans", idx, n.toLong()) }
+                        }, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(if (n == 0) 0 else u.dp(4), 0, if (n == 0) u.dp(4) else 0, 0) })
+                    }
+                })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(8) })
+        }
+    }
+    // the interest groups: satisfaction with its bar, where it heads, what angers them, what they do when angry;
+    // the shadow economy under them
+    private fun econGroups(c: LinearLayout, gs: JSONArray, shadow: Double) {
+        if (gs.length() == 0) return
+        val k = card(c, "Группы влияния", "каждое решение кого-то радует и кого-то злит; недовольные действуют")
+        tileGrid(k, (0 until gs.length()).map { i ->
+            val g = gs.getJSONObject(i)
+            val sat = g.optDouble("sat"); val tgt = g.optDouble("target"); val angry = g.optBoolean("angry")
+            val col = goodColor((sat - 20.0) / 60.0)
+            u.col().apply {
+                background = u.bg(SCARD2, 12f, if (angry) Color.argb(140, 255, 110, 100) else Color.TRANSPARENT)
+                setPadding(u.dp(11), u.dp(9), u.dp(10), u.dp(10))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(u.text(g.optString("name"), 12.5f, C.TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+                    val arrow = if (tgt > sat + 2) "↑" else if (tgt < sat - 2) "↓" else ""
+                    addView(u.text(String.format(java.util.Locale.US, "%.0f%s", sat, arrow), 17f, col, true))
+                })
+                addView(BarView(this@MainActivity, sat / 100.0, col), LinearLayout.LayoutParams(-1, u.dp(5)).apply { setMargins(0, u.dp(5), 0, u.dp(5)) })
+                val why = g.optJSONArray("why") ?: JSONArray()
+                val good = g.optJSONArray("good") ?: JSONArray()
+                if (why.length() > 0) addView(u.text("злит: " + (0 until why.length()).joinToString(", ") { why.optString(it) }, 10.5f, Color.rgb(255, 140, 125)).apply { maxLines = 2 })
+                if (good.length() > 0) addView(u.text("радует: " + good.optString(0), 10.5f, C.GOOD).apply { maxLines = 1 })
+                addView(u.text(if (angry) "сейчас " + g.optString("deed") else "ниже ${g.optInt("limit")} — " + g.optString("deed"), 10.5f, if (angry) Color.rgb(255, 120, 100) else C.MUT).apply { maxLines = 2; setPadding(0, u.dp(3), 0, 0) })
+            }
+        }, if (gridCols() >= 3) 3 else 2)
+        k.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(4), 0, u.dp(2))
+            addView(u.text("Теневая экономика", 12.5f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(u.text(String.format(java.util.Locale.US, "%.1f%% налоговой базы", shadow).replace('.', ','), 12.5f, if (shadow > 8) Color.rgb(255, 120, 100) else C.TXT, true))
+        })
+        k.addView(BarView(this, shadow / 35.0, if (shadow > 8) Color.rgb(255, 110, 100) else C.GOLD), LinearLayout.LayoutParams(-1, u.dp(5)))
+        k.addView(u.text("Растёт за год-два, если налоги выше привычных и бизнес недоволен: высокие ставки сначала дают деньги, потом всё меньше", 10.5f, C.MUT).apply { setPadding(0, u.dp(3), 0, 0) })
+    }
     private fun populationTab(c: LinearLayout, body: JSONObject) {
         body.optJSONArray("kpi")?.let { tiles(c, it) }
         body.optJSONArray("ages")?.let { a ->
