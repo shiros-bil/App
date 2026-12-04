@@ -34,7 +34,7 @@ class TechTreeView(
 
     private class Node(val s: Int, val i: Int, val row: Int, val name: String, val year: Int, val done: Boolean, val start: Boolean,
                        val future: Boolean, val next: Boolean, val target: Boolean, val blocked: Boolean, val reqOk: Boolean,
-                       val prog: Double, val disc: Int)
+                       val prog: Double, val disc: Int, val rb: Int, val links: List<Triple<Int, Int, Boolean>>)
     private val nodes = ArrayList<Node>()
     private val years = ArrayList<Pair<Int, Int>>()   // (row, year) for the axis labels
     private var rows = 0
@@ -58,7 +58,8 @@ class TechTreeView(
                 rows = maxOf(rows, row + 1)
                 nodes.add(Node(s, i, row, o.optString("name"), o.optInt("year"), o.optBoolean("done"), o.optBoolean("start"), o.optBoolean("future"),
                     i == lvl, i == lvl && sb.optBoolean("target"), i == lvl && sb.optBoolean("blocked"), o.optBoolean("reqok", true),
-                    if (i == lvl) sb.optDouble("prog", 0.0) else 0.0, if (i == lvl) sb.optInt("disc", 0) else 0))
+                    if (i == lvl) sb.optDouble("prog", 0.0) else 0.0, if (i == lvl) sb.optInt("disc", 0) else 0, o.optInt("rb", -1),
+                    o.optJSONArray("links")?.let { a -> (0 until a.length()).map { j -> val x = a.getJSONArray(j); Triple(x.optInt(0), x.optInt(1), x.optBoolean(2)) } } ?: emptyList()))
             }
         }
     }
@@ -83,6 +84,10 @@ class TechTreeView(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = dp(2.5f); strokeCap = Paint.Cap.ROUND }
+    private val link = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val dash = android.graphics.DashPathEffect(floatArrayOf(dp(6f), dp(5f)), 0f)
+    private val path = android.graphics.Path()
+    private val ABBR = listOf("ПРОМ", "ЧИПЫ", "ИИ", "ЭНЕРГ", "ЯО", "ОРУЖ")
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(11.5f) }
     private val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(10f) }
     private val layouts = HashMap<String, StaticLayout>()
@@ -112,6 +117,36 @@ class TechTreeView(
             line.color = if (col[k].done) (if (col[k].start) Color.argb(200, 76, 141, 255) else GOOD) else Color.argb(70, 140, 170, 220)
             c.drawLine(a.centerX(), a.bottom, b.centerX(), b.top, line)
         }
+        // links across the directions: a curve from what is needed to what it opens, an arrow at its end
+        val at = HashMap<Long, Node>(); for (n in nodes) at[n.s * 1000L + n.i] = n
+        for (n in nodes) for ((s2, i2, ok) in n.links) {
+            val f = at[s2 * 1000L + i2] ?: continue
+            val a = nodeRect(f); val b = nodeRect(n)
+            val sel = selected != null && ((selected.first == n.s && selected.second == n.i) || (selected.first == f.s && selected.second == f.i))
+            link.color = when {
+                sel -> GOLD
+                n.done -> Color.argb(150, 63, 208, 122)
+                ok -> Color.argb(170, 120, 170, 255)
+                else -> Color.argb(190, 240, 150, 80)
+            }
+            link.strokeWidth = dp(if (sel) 3f else 2f)
+            link.pathEffect = if (ok || n.done) null else dash
+            path.reset()
+            val ex = b.centerX(); val ey = b.top
+            if (b.top - a.bottom > dp(6f)) {
+                val sx = a.centerX(); val sy = a.bottom
+                val dy = (ey - sy) * 0.55f
+                path.moveTo(sx, sy); path.cubicTo(sx, sy + dy, ex, ey - dy, ex, ey)
+            } else {
+                // the same row: from the side of one card to the top of the other
+                val sx = if (a.centerX() < b.centerX()) a.right else a.left; val sy = a.centerY()
+                path.moveTo(sx, sy); path.cubicTo(ex, sy, ex, ey - dp(30f), ex, ey)
+            }
+            c.drawPath(path, link)
+            fill.color = link.color
+            path.reset(); path.moveTo(ex, ey); path.lineTo(ex - dp(5f), ey - dp(8f)); path.lineTo(ex + dp(5f), ey - dp(8f)); path.close()
+            c.drawPath(path, fill)
+        }
         // cards
         for (n in nodes) {
             val r = nodeRect(n)
@@ -135,7 +170,14 @@ class TechTreeView(
             c.drawText(n.year.toString(), r.left + dp(8f), r.top + dp(14f), small)
             val mark = when { n.done -> "✓"; n.next && n.blocked -> "🔒"; n.target -> "⏳"; !n.reqOk -> "🔒"; else -> "" }
             // a discount students found: green, next to the year
-            if (n.disc > 0) { small.color = GOOD; c.drawText("−${n.disc}%", r.left + dp(44f), r.top + dp(14f), small) }
+            var tx = r.left + dp(40f)
+            // what another branch must have first: its short name, red while it is missing
+            if (n.rb >= 0 && !n.done) {
+                small.color = if (n.reqOk) MUT else Color.rgb(255, 120, 110)
+                val tag = ABBR.getOrElse(n.rb) { "" }
+                c.drawText(tag, tx, r.top + dp(14f), small); tx += small.measureText(tag) + dp(6f)
+            }
+            if (n.disc > 0) { small.color = GOOD; c.drawText("−${n.disc}%", tx, r.top + dp(14f), small) }
             if (mark.isNotEmpty()) { small.color = if (n.done) (if (n.start) ACC else GOOD) else GOLD; c.drawText(mark, r.right - dp(18f), r.top + dp(14f), small) }
             tp.color = if (n.done || n.next) TXT else MUT
             tp.isFakeBoldText = n.next || n.target

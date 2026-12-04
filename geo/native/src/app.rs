@@ -1088,11 +1088,14 @@ impl App {
                 let k = r.lv[b][si] as usize;
                 let k0 = r.lv0[b][si] as usize;
                 let techs: Vec<Value> = sb.techs.iter().enumerate().map(|(i, t)| {
-                    let (req, ok) = match t.req {
-                        Some((rb, y)) => { let nd = need(rb, y); (format!("{}: {} технологий (есть {})", BRANCHES[rb].name, nd, r.tot(rb)), r.tot(rb) >= nd) }
-                        None => (String::new(), true),
+                    // another branch: three quarters of its technologies up to a year
+                    let (req, ok, rb) = match t.req {
+                        Some((rb, y)) => { let nd = need(rb, y); (format!("{}: {} технологий (есть {})", BRANCHES[rb].name, nd, r.tot(rb)), r.tot(rb) >= nd, rb as i64) }
+                        None => (String::new(), true, -1),
                     };
-                    json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < k0,"future":t.year > 2026,"req":req,"reqok":ok})
+                    // technologies of other directions of this branch: drawn as lines in the tree
+                    let ln: Vec<Value> = links()[b][si][i].iter().map(|&(s2, i2)| json!([s2, i2, (r.lv[b][s2] as usize) > i2, BRANCHES[b].subs[s2].techs[i2].name])).collect();
+                    json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < k0,"future":t.year > 2026,"req":req,"reqok":ok,"rb":rb,"links":ln})
                 }).collect();
                 let price = s.tech_price(p, b, si).unwrap_or(0.0);
                 let active = r.proj.iter().any(|x| x[0] as usize == b && x[1] as usize == si);

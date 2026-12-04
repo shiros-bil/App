@@ -1176,6 +1176,14 @@ class MainActivity : Activity() {
             card.addView(u.text(t.optString("desc"), 12.5f, C.TXT).apply { setPadding(0, u.dp(4), 0, 0) })
             val req = t.optString("req")
             if (req.isNotEmpty()) card.addView(u.text((if (t.optBoolean("reqok", true)) "✓ Нужно: " else "🔒 Нужно: ") + req, 12f, if (t.optBoolean("reqok", true)) C.GOOD else Color.rgb(255, 130, 120)).apply { setPadding(0, u.dp(6), 0, 0) })
+            // what it needs from the other directions of this branch
+            t.optJSONArray("links")?.let { ln ->
+                for (j in 0 until ln.length()) {
+                    val x = ln.getJSONArray(j)
+                    val ok = x.optBoolean(2)
+                    card.addView(u.text((if (ok) "✓ " else "🔒 ") + x.optString(3), 12f, if (ok) C.GOOD else Color.rgb(255, 170, 100)).apply { setPadding(0, u.dp(3), 0, 0) })
+                }
+            }
             val disc = if (ti == sl) sb.optInt("disc") else 0
             val state = when {
                 t.optBoolean("start") -> "Было у страны к началу игры"
