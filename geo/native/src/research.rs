@@ -915,6 +915,20 @@ mod tests {
         }
         assert_eq!(n, 504);
     }
+    // every technology has its own description, and every description belongs to a technology
+    #[test]
+    fn every_tech_described() {
+        for b in BRANCHES.iter() {
+            for s in b.subs.iter() {
+                for t in s.techs.iter() {
+                    assert!(!about(t.name).is_empty(), "no description: {}", t.name);
+                }
+            }
+        }
+        for &(n, _) in crate::research_desc::ABOUT {
+            assert!(BRANCHES.iter().any(|b| b.subs.iter().any(|s| s.techs.iter().any(|t| t.name == n))), "no technology: {}", n);
+        }
+    }
     // every link names real technologies of its branch in another direction, no later than the one it opens,
     // and no two technologies wait for each other
     #[test]
@@ -1145,6 +1159,47 @@ pub fn mil_mult(t: &[u32; NB]) -> f64 {
     }
     // large models and beyond: targeting, drones, intelligence
     m + 0.15 * (f(B_AI) - 0.67).max(0.0)
+}
+// what a technology is, for its card
+pub fn about(name: &str) -> &'static str {
+    static M: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+    M.get_or_init(|| crate::research_desc::ABOUT.iter().cloned().collect()).get(name).copied().unwrap_or("")
+}
+// what a technology gives, as short lines for its card (the same numbers the model uses)
+pub fn gives(b: usize, s: usize, i: usize) -> Vec<String> {
+    let st = step(b);
+    let pc = |v: f64| format!("{:.2}", v * 100.0).trim_end_matches('0').trim_end_matches('.').replace('.', ",");
+    let mut v = Vec::new();
+    let prod = match b {
+        B_IND => 0.144,
+        B_MICRO => 0.072,
+        B_AI => if s == 0 && i >= 6 { 0.144 } else { 0.072 },
+        B_EN => 0.043,
+        _ => 0.0,
+    } * st;
+    if prod > 0.0 {
+        v.push(format!("Производительность экономики +{}%", pc(prod)));
+    }
+    let mil = MIL_W[b] * st + if b == B_AI { 0.15 * st } else { 0.0 };
+    if mil > 0.0 {
+        v.push(format!("Сила армии +{}%", pc(mil)));
+    }
+    if b == B_EN {
+        v.push(format!("Расходы на импорт топлива −{}%", pc(1.0 - 0.48f64.powf(st))));
+    }
+    if b == B_NUKE {
+        if s == 0 && i == 2 {
+            v.push("Сдерживание: страны без бомбы не нападут на вас".to_string());
+            v.push("Новой ядерной державе: репутация в мире −20".to_string());
+        } else {
+            v.push("Мощь и живучесть ядерных сил".to_string());
+            v.push(format!("Новой ядерной державе: репутация −{}", pc(1.44 * st).replace("%", "")));
+        }
+    }
+    if v.is_empty() {
+        v.push("Открывает следующие технологии".to_string());
+    }
+    v
 }
 // a step's share of its branch's 2026 level (what the effects of one step are scaled by)
 fn step(b: usize) -> f64 {

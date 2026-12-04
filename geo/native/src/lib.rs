@@ -18,6 +18,7 @@ pub mod mapmode;
 pub mod peace;
 pub mod render;
 pub mod research;
+pub mod research_desc;
 pub mod sim;
 pub mod standing;
 pub mod terrain;

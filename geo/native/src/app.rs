@@ -1122,6 +1122,39 @@ impl App {
                 "free":format!("${}", fmt((year - used).max(0.0))),"load":if year > 0.0 { used / year } else { 1.0 },
                 "edu":format!("{}{:.0}%", if edu >= 1.0 { "+" } else { "−" }, ((edu - 1.0) * 100.0).abs())}})
     }
+    // one technology's card: what it is, what it gives, what it needs, its state, price and time
+    pub fn research_info(&self, b: usize, si: usize, ti: usize) -> String {
+        use crate::research::*;
+        let s = &self.s;
+        let p = s.g.player;
+        let Some(r) = s.g.res.get(p as usize).filter(|r| r.lv.len() == NB && r.sp.len() == NB) else { return "{}".into() };
+        let Some(t) = BRANCHES.get(b).and_then(|x| x.subs.get(si)).and_then(|x| x.techs.get(ti)) else { return "{}".into() };
+        let k = r.lv[b][si] as usize;
+        let mut need: Vec<Value> = links()[b][si][ti].iter().map(|&(s2, i2)| json!([BRANCHES[b].subs[s2].techs[i2].name, (r.lv[b][s2] as usize) > i2])).collect();
+        if let Some((rb, y)) = t.req {
+            let nd = crate::research::need(rb, y);
+            need.push(json!([format!("{}: {} технологий (есть {})", BRANCHES[rb].name, nd, r.tot(rb)), r.tot(rb) >= nd]));
+        }
+        if ti > k {
+            need.insert(0, json!([format!("Сначала: {}{}", BRANCHES[b].subs[si].techs[k].name, if ti - k > 1 { format!(" и ещё {}", ti - k - 1) } else { String::new() }), false]));
+        }
+        let active = r.proj.iter().any(|x| x[0] as usize == b && x[1] as usize == si);
+        let (year, used) = s.sci_capacity();
+        let price = if ti == k { s.tech_price(p, b, si).unwrap_or(0.0) } else { 0.0 };
+        let money = s.rd_month(p) * s.edu_mult(p);
+        let eta = |m: f64| if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) };
+        let state = if ti < r.lv0[b][si] as usize { "Было у страны к началу игры".to_string() } else if ti < k { "Изучено".to_string() } else if active {
+            let prices: Vec<f64> = r.proj.iter().map(|x| s.tech_price(p, x[0] as usize, x[1] as usize).unwrap_or(0.0)).collect();
+            let total: f64 = prices.iter().sum();
+            let per_m = if total > 0.0 { money * price / total } else { 0.0 };
+            format!("Изучается · {:.0}% · {}", (r.sp[b][si] / price.max(1.0) * 100.0).min(100.0), if per_m > 0.0 { eta(((price - r.sp[b][si]).max(0.0) / per_m).ceil()) } else { String::new() })
+        } else if ti == k { format!("Цена ${}{} · одна изучится {}", fmt(price), if s.discount(p, b, si) > 0.0 { format!(" (скидка {:.0}%)", s.discount(p, b, si) * 100.0) } else { String::new() },
+            if money > 0.0 { eta(((price - r.sp[b][si]).max(0.0) / money).ceil()) } else { "никогда: нет денег на науку".to_string() }) } else { "Пока закрыто".to_string() };
+        let can = ti == k && s.can_start(b, si);
+        let why = if ti == k && !active && !can && s.tech_blocked(p, b, si).is_none() && price > 0.0 { format!("Не хватает бюджета науки: нужно ${} в год, свободно ${}", fmt(price), fmt((year - used).max(0.0))) } else { String::new() };
+        json!({"name":t.name,"sub":BRANCHES[b].subs[si].name,"branch":BRANCHES[b].name,"icon":BRANCHES[b].icon,"future":t.year > 2026,
+            "about":about(t.name),"gives":gives(b, si, ti),"need":need,"state":state,"done":ti < k,"next":ti == k,"active":active,"can":can,"why":why}).to_string()
+    }
     // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
     pub fn economy_json(&self) -> Value {
         let s = &self.s;
@@ -1838,6 +1871,8 @@ impl App {
             // "rstart" / "rstop" branch direction: a research project
             "rstart" => self.s.research_start(a as usize, b as usize),
             "rstop" => self.s.research_stop(a as usize, b as usize),
+            // the card of one technology: "rinfo" branch, direction*1000+step
+            "rinfo" => return self.research_info(a as usize, (b / 1000) as usize, (b % 1000) as usize),
             "btax" => self.s.budget_cmd("tax", a, b),
             "bspend" => self.s.budget_cmd("spend", a, b),
             "bborrow" => self.s.budget_cmd("borrow", 0, 0),
