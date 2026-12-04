@@ -1054,58 +1054,63 @@ impl App {
                   {"id":"unions","name":"Союзы","icon":"link","body":self.unions_json()},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
     }
-    // the research tab: money a month, the army multiplier, every branch with its steps, priority and leaders
+    // the research tab: money a month, the army multiplier, every branch with its directions, the step it
+    // works on, the priority, the leaders and the whole chain of every direction
     pub fn research_json(&self) -> Value {
         use crate::research::*;
         let s = &self.s;
         let p = s.g.player;
-        let Some(r) = s.g.res.get(p as usize) else { return json!({"branches":[]}) };
+        let Some(r) = s.g.res.get(p as usize).filter(|r| r.lv.len() == NB) else { return json!({"branches":[]}) };
         let rd = s.rd_month(p);
-        let gdp = s.income(p).max(1.0);
         let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
+        let gdp = s.income(p).max(1.0);
         let n = &s.g.nat[p as usize];
-        let split_sum: f64 = (0..NB).filter(|&b| r.lvl[b] < bcount(b) && s.tech_blocked(p, b).is_none()).map(|b| r.pri[b] as f64).sum();
+        let split = s.rd_split(p, rd);
         let mut branches = Vec::new();
         for b in 0..NB {
             let br = &BRANCHES[b];
-            let k = r.lvl[b] as usize;
-            let blocked = s.tech_blocked(p, b);
-            let price = s.tech_price(p, b);
-            let share = if split_sum > 0.0 && blocked.is_none() { r.pri[b] as f64 / split_sum } else { 0.0 };
-            let per_m = rd * share;
-            let (prog, eta) = match price {
-                Some(c) if c > 0.0 => {
-                    let left = (c - r.pts[b]).max(0.0);
-                    let eta = if blocked.is_some() {
-                        format!("нужно: {} — ступень {}", BRANCHES[blocked.unwrap().0].name, blocked.unwrap().1)
-                    } else if per_m <= 0.0 {
+            let tot = r.tot(b);
+            let per_m = split[b];
+            let tgt = s.target(p, b);
+            let (next, prog, eta) = match tgt {
+                Some(sb) => {
+                    let t = s.next_tech(p, b, sb).unwrap();
+                    let price = s.tech_price(p, b, sb).unwrap_or(0.0);
+                    let blocked = s.tech_blocked(p, b, sb);
+                    let eta = if let Some((rb, need)) = blocked {
+                        format!("нужно: {} — {} ступеней (сейчас {})", BRANCHES[rb].name, need, r.tot(rb))
+                    } else if r.pri[b] == 0 || per_m <= 0.0 {
                         "приостановлено".to_string()
                     } else {
-                        let m = (left / per_m).ceil();
+                        let m = ((price - r.pts[b]).max(0.0) / per_m).ceil();
                         if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) }
                     };
-                    ((r.pts[b] / c).clamp(0.0, 1.0), eta)
+                    (json!({"sub":br.subs[sb].name,"name":t.name,"year":t.year,"desc":t.desc,"cost":format!("${}", fmt(price)),"future":t.year > 2026}),
+                        if price > 0.0 { (r.pts[b] / price).clamp(0.0, 1.0) } else { 0.0 }, eta)
                 }
-                _ => (1.0, "ветка изучена".to_string()),
+                None => (Value::Null, 1.0, if tot >= bcount(b) { "ветка изучена".to_string() } else { "все направления ждут других веток".to_string() }),
             };
-            let techs: Vec<Value> = br.techs.iter().enumerate().map(|(i, t)| json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < r.lvl0[b] as usize,"future":t.year > 2026})).collect();
+            let subs: Vec<Value> = br.subs.iter().enumerate().map(|(si, sb)| {
+                let k = r.lv[b][si] as usize;
+                let k0 = r.lv0[b][si] as usize;
+                let techs: Vec<Value> = sb.techs.iter().enumerate().map(|(i, t)| json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < k0,"future":t.year > 2026})).collect();
+                json!({"name":sb.name,"lvl":k,"max":sb.techs.len(),"techs":techs})
+            }).collect();
             // the five most advanced nations in this branch
-            let mut lead: Vec<(u16, u8)> = s.nations().into_iter().filter(|&o| s.g.res.get(o as usize).is_some()).map(|o| (o, s.g.res[o as usize].lvl[b])).collect();
+            let mut lead: Vec<(u16, u32)> = s.nations().into_iter().filter_map(|o| s.g.res.get(o as usize).filter(|x| x.lv.len() == NB).map(|x| (o, x.tot(b)))).collect();
             lead.sort_by(|a, c| c.1.cmp(&a.1).then(s.income(c.0).partial_cmp(&s.income(a.0)).unwrap_or(std::cmp::Ordering::Equal)));
-            let leaders: Vec<Value> = lead.iter().take(5).map(|&(o, l)| json!([self.flag(o), s.nm(o), format!("ступень {}", l)])).collect();
+            let leaders: Vec<Value> = lead.iter().take(5).map(|&(o, l)| json!([self.flag(o), s.nm(o), format!("{}", l)])).collect();
             let rank = lead.iter().position(|x| x.0 == p).map(|i| i + 1).unwrap_or(0);
-            let cur = if k > 0 { format!("{} ({})", br.techs[k - 1].name, br.techs[k - 1].year) } else { "ничего".to_string() };
-            let next = br.techs.get(k).map(|t| json!({"name":t.name,"year":t.year,"desc":t.desc,"cost":format!("${}", fmt(price.unwrap_or(0.0))),"future":t.year > 2026}));
-            branches.push(json!({"k":b,"name":br.name,"icon":br.icon,"eff":br.eff,"lvl":k,"max":bcount(b),"now":bnow(b),"cur":cur,"next":next,"prog":prog,"eta":eta,
-                "pri":r.pri[b],"month":format!("${}/мес", fmt(per_m)),"techs":techs,"leaders":leaders,"rank":format!("{}-е место в мире", rank)}));
+            branches.push(json!({"k":b,"name":br.name,"icon":br.icon,"eff":br.eff,"lvl":tot,"max":bcount(b),"now":bnow(b),"next":next,"prog":prog,"eta":eta,
+                "pri":r.pri[b],"focus":r.focus[b],"month":format!("${}/мес", fmt(per_m)),"subs":subs,"leaders":leaders,"rank":format!("{}-е место в мире", rank)}));
         }
         let kpi = json!([
             ["На исследования", format!("${}/мес", fmt(rd)), format!("{} ВВП с частными НИОКР", pct(rd * 12.0 / gdp * 100.0)), 0],
             ["Качество армии", format!("×{:.2}", n.tech).replace('.', ","), "техника и экипировка", if n.tech >= 1.1 { 1 } else if n.tech < 0.8 { -1 } else { 0 }],
-            ["Ядерное оружие", if s.has_bomb(p) { "есть".to_string() } else if r.lvl[B_NUKE] >= 1 { "программа".to_string() } else { "нет".to_string() }, if s.has_bomb(p) { "сдерживает соседей" } else { "" }, if s.has_bomb(p) { 1 } else { 0 }]
+            ["Ядерное оружие", if s.has_bomb(p) { "есть".to_string() } else if r.tot(B_NUKE) >= 1 { "программа".to_string() } else { "нет".to_string() }, if s.has_bomb(p) { "сдерживает соседей" } else { "" }, if s.has_bomb(p) { 1 } else { 0 }]
         ]);
         json!({"kpi":kpi,"branches":branches,
-            "note":"Деньги на исследования — статья «Наука и НИОКР» в бюджете (и частный бизнес, тем больше, чем богаче страна). Технологии, которые уже есть у многих стран, обходятся до 60% дешевле: их можно купить, скопировать или переманить специалистов."})
+            "note":"Деньги на исследования — статья «Наука и НИОКР» в бюджете (и частный бизнес, тем больше, чем богаче страна). В каждой ветке можно выбрать направление или оставить «Авто» — тогда берётся самая дешёвая доступная технология. То, что уже есть у многих стран, обходится до 60% дешевле: можно купить, скопировать или переманить специалистов."})
     }
     // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
     pub fn economy_json(&self) -> Value {
@@ -1818,6 +1823,8 @@ impl App {
             // budget: "btax" k ±1 (half a point), "bspend" k ±1 (a tenth of a point), "bborrow", "brepay"
             // research: "rpri" branch ±1 (priority 0..3)
             "rpri" => self.s.research_cmd(a as usize, b),
+            // "rfocus" branch direction (0 automatic)
+            "rfocus" => self.s.research_focus(a as usize, b),
             "btax" => self.s.budget_cmd("tax", a, b),
             "bspend" => self.s.budget_cmd("spend", a, b),
             "bborrow" => self.s.budget_cmd("borrow", 0, 0),
