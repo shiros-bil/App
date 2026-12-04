@@ -1093,8 +1093,22 @@ impl App {
             let subs: Vec<Value> = br.subs.iter().enumerate().map(|(si, sb)| {
                 let k = r.lv[b][si] as usize;
                 let k0 = r.lv0[b][si] as usize;
-                let techs: Vec<Value> = sb.techs.iter().enumerate().map(|(i, t)| json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < k0,"future":t.year > 2026})).collect();
-                json!({"name":sb.name,"lvl":k,"max":sb.techs.len(),"techs":techs})
+                // every technology with what it needs from another branch (and whether that is met)
+                let techs: Vec<Value> = sb.techs.iter().enumerate().map(|(i, t)| {
+                    let (req, ok) = match t.req {
+                        Some((rb, y)) => { let nd = need(rb, y); (format!("{}: {} технологий (есть {})", BRANCHES[rb].name, nd, r.tot(rb)), r.tot(rb) >= nd) }
+                        None => (String::new(), true),
+                    };
+                    json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < k0,"future":t.year > 2026,"req":req,"reqok":ok})
+                }).collect();
+                // the next step of this direction: its price, and how long at the branch's present money
+                let price = s.tech_price(p, b, si).unwrap_or(0.0);
+                let eta = if per_m > 0.0 && price > 0.0 {
+                    let m = ((price - if tgt == Some(si) { r.pts[b] } else { 0.0 }).max(0.0) / per_m).ceil();
+                    if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) }
+                } else { String::new() };
+                json!({"name":sb.name,"lvl":k,"max":sb.techs.len(),"techs":techs,"cost":format!("${}", fmt(price)),"eta":eta,
+                    "target":tgt == Some(si),"blocked":s.tech_blocked(p, b, si).is_some()})
             }).collect();
             // the five most advanced nations in this branch
             let mut lead: Vec<(u16, u32)> = s.nations().into_iter().filter_map(|o| s.g.res.get(o as usize).filter(|x| x.lv.len() == NB).map(|x| (o, x.tot(b)))).collect();
