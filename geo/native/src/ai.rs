@@ -2099,6 +2099,12 @@ impl Sim {
                         continue;
                     }
                 }
+                // nuclear deterrence: no one without the bomb attacks a state that has it; between two nuclear
+                // states a war is rare (research.rs)
+                let deter = if self.has_bomb(t) { if self.has_bomb(o) { 0.25 } else { 0.0 } } else { 1.0 };
+                if deter == 0.0 {
+                    continue;
+                }
                 let mt = self.defended_mil(t);
                 let need = if t == p { WAR_RATIO_PLAYER } else { WAR_RATIO };
                 // never against someone stronger; only with a clear edge
@@ -2108,7 +2114,10 @@ impl Sim {
                 // a nation already fighting someone else is a tempting but not a sure target
                 let busy = if self.wars_of(t).is_empty() { 1.0 } else { 1.3 };
                 let rel = if t == p { self.g.rel.get(&o).copied().unwrap_or(0.0) } else { 0.0 };
-                let sc = (mo / mt).min(4.0) * busy * (1.0 + (-rel).max(0.0) / 100.0) * (0.6 + self.rand());
+                let sc = (mo / mt).min(4.0) * busy * (1.0 + (-rel).max(0.0) / 100.0) * (0.6 + self.rand()) * deter;
+                if deter < 1.0 && self.rand() > deter {
+                    continue;
+                }
                 if best.map(|b| sc > b.1).unwrap_or(true) {
                     best = Some((t, sc));
                 }

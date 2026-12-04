@@ -95,7 +95,7 @@ impl Sim {
     pub fn borders(&self, a: u16, b: u16) -> bool {
         self.terr(a).iter().any(|&r| self.w.nb[r as usize].iter().any(|&q| self.g.owner[q as usize] == b))
     }
-    fn share_of_world(&self, o: u16) -> f64 {
+    pub fn share_of_world(&self, o: u16) -> f64 {
         let world: f64 = self.nations().iter().map(|&x| self.income(x)).sum::<f64>().max(1.0);
         self.income(o) / world
     }
@@ -190,6 +190,8 @@ impl Sim {
             let poor = if self.gdp_pc(viewer) < 15000.0 { 1.5 } else { 1.0 };
             v += (aid * 30.0 * poor).min(25.0);
         }
+        // a new road to the bomb alarms the world (research.rs)
+        v += self.nuke_penalty(o);
         let ally = (o == p && self.g.allies.contains(&viewer)) || (viewer == p && self.g.allies.contains(&o));
         if ally {
             v += 40.0;

@@ -1011,8 +1011,7 @@ impl App {
         let item = |o: u16, note: String| json!([self.flag(o), s.nm(o), note]);
         // economy: the macro picture, taxes and spending the player sets, the growth forecast and the debt
         let economy = self.economy_json();
-        let research = json!({"rows":[["Уровень технологий",format!("ур. {:.1}",n.tech)],["Сила армии (армия × технологии)",fmt_n(s.power(p))]],
-            "note":"Ветки исследований появятся в следующих обновлениях"});
+        let research = self.research_json();
         let population = self.population_json();
         let stab = n.stab.round();
         let mood = if stab >= 75.0 { "спокойно" } else if stab >= 50.0 { "напряжённо" } else if stab >= 30.0 { "волнения" } else { "на грани бунта" };
@@ -1054,6 +1053,59 @@ impl App {
                   {"id":"internal","name":"Внутренняя политика","icon":"crown","body":internal},{"id":"diplomacy","name":"Дипломатия","icon":"handshake","body":diplomacy},
                   {"id":"unions","name":"Союзы","icon":"link","body":self.unions_json()},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
+    }
+    // the research tab: money a month, the army multiplier, every branch with its steps, priority and leaders
+    pub fn research_json(&self) -> Value {
+        use crate::research::*;
+        let s = &self.s;
+        let p = s.g.player;
+        let Some(r) = s.g.res.get(p as usize) else { return json!({"branches":[]}) };
+        let rd = s.rd_month(p);
+        let gdp = s.income(p).max(1.0);
+        let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
+        let n = &s.g.nat[p as usize];
+        let split_sum: f64 = (0..NB).filter(|&b| r.lvl[b] < bcount(b) && s.tech_blocked(p, b).is_none()).map(|b| r.pri[b] as f64).sum();
+        let mut branches = Vec::new();
+        for b in 0..NB {
+            let br = &BRANCHES[b];
+            let k = r.lvl[b] as usize;
+            let blocked = s.tech_blocked(p, b);
+            let price = s.tech_price(p, b);
+            let share = if split_sum > 0.0 && blocked.is_none() { r.pri[b] as f64 / split_sum } else { 0.0 };
+            let per_m = rd * share;
+            let (prog, eta) = match price {
+                Some(c) if c > 0.0 => {
+                    let left = (c - r.pts[b]).max(0.0);
+                    let eta = if blocked.is_some() {
+                        format!("нужно: {} — ступень {}", BRANCHES[blocked.unwrap().0].name, blocked.unwrap().1)
+                    } else if per_m <= 0.0 {
+                        "приостановлено".to_string()
+                    } else {
+                        let m = (left / per_m).ceil();
+                        if m > 600.0 { "больше 50 лет".to_string() } else if m >= 24.0 { format!("≈ {:.0} лет", m / 12.0) } else { format!("≈ {:.0} мес.", m.max(1.0)) }
+                    };
+                    ((r.pts[b] / c).clamp(0.0, 1.0), eta)
+                }
+                _ => (1.0, "ветка изучена".to_string()),
+            };
+            let techs: Vec<Value> = br.techs.iter().enumerate().map(|(i, t)| json!({"name":t.name,"year":t.year,"desc":t.desc,"done":i < k,"start":i < r.lvl0[b] as usize,"future":t.year > 2026})).collect();
+            // the five most advanced nations in this branch
+            let mut lead: Vec<(u16, u8)> = s.nations().into_iter().filter(|&o| s.g.res.get(o as usize).is_some()).map(|o| (o, s.g.res[o as usize].lvl[b])).collect();
+            lead.sort_by(|a, c| c.1.cmp(&a.1).then(s.income(c.0).partial_cmp(&s.income(a.0)).unwrap_or(std::cmp::Ordering::Equal)));
+            let leaders: Vec<Value> = lead.iter().take(5).map(|&(o, l)| json!([self.flag(o), s.nm(o), format!("ступень {}", l)])).collect();
+            let rank = lead.iter().position(|x| x.0 == p).map(|i| i + 1).unwrap_or(0);
+            let cur = if k > 0 { format!("{} ({})", br.techs[k - 1].name, br.techs[k - 1].year) } else { "ничего".to_string() };
+            let next = br.techs.get(k).map(|t| json!({"name":t.name,"year":t.year,"desc":t.desc,"cost":format!("${}", fmt(price.unwrap_or(0.0))),"future":t.year > 2026}));
+            branches.push(json!({"k":b,"name":br.name,"icon":br.icon,"eff":br.eff,"lvl":k,"max":bcount(b),"now":bnow(b),"cur":cur,"next":next,"prog":prog,"eta":eta,
+                "pri":r.pri[b],"month":format!("${}/мес", fmt(per_m)),"techs":techs,"leaders":leaders,"rank":format!("{}-е место в мире", rank)}));
+        }
+        let kpi = json!([
+            ["На исследования", format!("${}/мес", fmt(rd)), format!("{} ВВП с частными НИОКР", pct(rd * 12.0 / gdp * 100.0)), 0],
+            ["Качество армии", format!("×{:.2}", n.tech).replace('.', ","), "техника и экипировка", if n.tech >= 1.1 { 1 } else if n.tech < 0.8 { -1 } else { 0 }],
+            ["Ядерное оружие", if s.has_bomb(p) { "есть".to_string() } else if r.lvl[B_NUKE] >= 1 { "программа".to_string() } else { "нет".to_string() }, if s.has_bomb(p) { "сдерживает соседей" } else { "" }, if s.has_bomb(p) { 1 } else { 0 }]
+        ]);
+        json!({"kpi":kpi,"branches":branches,
+            "note":"Деньги на исследования — статья «Наука и НИОКР» в бюджете (и частный бизнес, тем больше, чем богаче страна). Технологии, которые уже есть у многих стран, обходятся до 60% дешевле: их можно купить, скопировать или переманить специалистов."})
     }
     // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
     pub fn economy_json(&self) -> Value {
@@ -1764,6 +1816,8 @@ impl App {
             "incinfo" => return self.inc_json(),
             "state" => return self.state_json(),
             // budget: "btax" k ±1 (half a point), "bspend" k ±1 (a tenth of a point), "bborrow", "brepay"
+            // research: "rpri" branch ±1 (priority 0..3)
+            "rpri" => self.s.research_cmd(a as usize, b),
             "btax" => self.s.budget_cmd("tax", a, b),
             "bspend" => self.s.budget_cmd("spend", a, b),
             "bborrow" => self.s.budget_cmd("borrow", 0, 0),

@@ -257,6 +257,9 @@ pub struct Game {
     // concessions after a default: [region, creditor] (the creditor takes the region's mining rent)
     #[serde(default)]
     pub conc: Vec<[i64; 2]>,
+    // every nation's research: branches, steps done, priorities (research.rs)
+    #[serde(default)]
+    pub res: Vec<crate::research::Res>,
 }
 
 // a nation capitulates once it holds less than this share of its land
@@ -626,6 +629,7 @@ impl Sim {
         if self.g.econ.is_empty() || self.g.budget.is_some() {
             self.econ_init_all();
         }
+        self.research_init();
         self.access_update();
         if self.g.hour == 0 {
             self.g.hour = self.g.day * 24;
@@ -928,6 +932,7 @@ impl Sim {
         if self.g.econ.is_empty() || self.g.budget.is_some() {
             self.econ_init_all();
         }
+        self.research_init();
         // puppets in their overlord's unions; military access follows the wars of the day; the calls for help
         // fade after two months
         self.pup_unions();
@@ -988,6 +993,7 @@ impl Sim {
         // budgets, debt, prices and jobs (econ.rs)
         if self.g.day % 30 == 0 {
             self.econ_month_all();
+            self.research_month();
         }
         for _ in 0..6 {
             if ns.is_empty() {
@@ -1074,8 +1080,9 @@ impl Sim {
                 let c = self.tech_cost();
                 let m = &mut self.g.nat[me as usize];
                 m.money -= c;
-                m.tech += 0.2;
-                let s = format!("Технологии ур. {:.1}.", m.tech);
+                // a crash programme: the money goes into the research branches by their priorities
+                self.research_grant(c);
+                let s = format!("Наука: ${:.0} млн на ускорение исследований.", c);
                 self.add_log(s);
             }
             "war" => {

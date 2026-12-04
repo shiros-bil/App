@@ -389,6 +389,8 @@ class MainActivity : Activity() {
     private var stateView: FrameLayout? = null
     private var stateTab = 0
     private var econSub = 0
+    // research branches whose full list of technologies is open
+    private val resOpen = HashSet<Int>()
     private var stateScroll = 0
     private var stateSv: ScrollView? = null
     private val SBG = Color.rgb(8, 12, 22)
@@ -482,6 +484,7 @@ class MainActivity : Activity() {
             "population" -> populationTab(c, body)
             "overview" -> overviewTab(c, body)
             "unions" -> unionsTab(c, body)
+            "research" -> researchTab(c, body)
             else -> plainTab(c, body)
         }
         val sv = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(c) }
@@ -1035,6 +1038,104 @@ class MainActivity : Activity() {
         ))
         val lists = body.optJSONArray("lists") ?: JSONArray()
         for (i in 0 until lists.length()) { val l = lists.getJSONObject(i); listCard(c, l.optString("title"), l.optJSONArray("items") ?: JSONArray(), diverging = true) }
+        note(c, body.optString("note"))
+    }
+
+    // research: money and army quality on top, then every branch: where it stands, the next step with its
+    // progress, the priority (− / +), the leaders, and the whole chain of technologies on a tap
+    private fun researchTab(c: LinearLayout, body: JSONObject) {
+        body.optJSONArray("kpi")?.let { tiles(c, it) }
+        val br = body.optJSONArray("branches") ?: JSONArray()
+        val priName = listOf("стоп", "низкий", "средний", "высокий")
+        for (i in 0 until br.length()) {
+            val b = br.getJSONObject(i)
+            val k = b.optInt("k")
+            val lvl = b.optInt("lvl"); val max = b.optInt("max"); val now = b.optInt("now")
+            val card = u.col().apply { background = u.bg(SCARD, 16f, SLINE); setPadding(u.dp(16), u.dp(14), u.dp(16), u.dp(14)) }
+            c.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(12) })
+            // heading: icon, name, steps, place in the world
+            card.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(FrameLayout(this@MainActivity).apply {
+                    background = u.bg(Color.argb(40, 76, 141, 255), 10f, Color.TRANSPARENT)
+                    addView(u.icon(b.optString("icon"), Color.rgb(140, 185, 255), 20), FrameLayout.LayoutParams(u.dp(20), u.dp(20), Gravity.CENTER))
+                }, LinearLayout.LayoutParams(u.dp(36), u.dp(36)))
+                addView(u.space(10, 1))
+                addView(u.col().apply {
+                    addView(u.text(b.optString("name"), 15.5f, C.TXT, true))
+                    addView(u.text("ступень $lvl из $max · ${b.optString("rank")}", 11.5f, C.MUT))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.text(if (lvl >= now) "уровень 2026" else "отстаёт на ${now - lvl}", 11.5f, if (lvl >= now) C.GOOD else C.GOLD, true))
+            })
+            // the steps as a strip: done before the game, done in it, prospects
+            val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val techs = b.optJSONArray("techs") ?: JSONArray()
+            for (j in 0 until techs.length()) {
+                val t = techs.getJSONObject(j)
+                val col = when {
+                    t.optBoolean("start") -> Color.rgb(76, 141, 255)
+                    t.optBoolean("done") -> C.GOOD
+                    t.optBoolean("future") -> Color.argb(50, 242, 193, 78)
+                    else -> Color.argb(34, 140, 170, 220)
+                }
+                strip.addView(View(this).apply { background = u.bg(col, 3f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(0, u.dp(6), 1f).apply { setMargins(u.dp(1), 0, u.dp(1), 0) })
+            }
+            card.addView(strip, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10); bottomMargin = u.dp(10) })
+            card.addView(u.text("Сейчас: " + b.optString("cur"), 12.5f, C.TXT))
+            // the next step
+            val nx = b.optJSONObject("next")
+            if (nx != null) {
+                card.addView(u.col().apply {
+                    background = u.bg(SCARD2, 12f, Color.TRANSPARENT); setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(10))
+                    addView(u.text("Следующее: ${nx.optString("name")} (${nx.optInt("year")})" + if (nx.optBoolean("future")) " · перспектива" else "", 13.5f, C.TXT, true))
+                    addView(u.text(nx.optString("desc"), 11.5f, C.MUT).apply { setPadding(0, u.dp(2), 0, u.dp(7)) })
+                    addView(BarView(this@MainActivity, b.optDouble("prog"), C.ACC), LinearLayout.LayoutParams(-1, u.dp(6)))
+                    addView(u.text("${Math.round(b.optDouble("prog") * 100)}% · цена ${nx.optString("cost")} · ${b.optString("month")} · ${b.optString("eta")}", 11.5f, C.MUT).apply { setPadding(0, u.dp(5), 0, 0) })
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(8) })
+            } else card.addView(u.text("Ветка изучена полностью", 12.5f, C.GOOD, true).apply { setPadding(0, u.dp(6), 0, 0) })
+            card.addView(u.text("Даёт: " + b.optString("eff"), 11.5f, C.MUT).apply { setPadding(0, u.dp(8), 0, 0) })
+            // priority
+            val pri = b.optInt("pri")
+            card.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(u.text("Приоритет", 13f, C.TXT), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(stepBtn("−", "rpri_${k}_minus") { stateCmd("rpri", k.toLong(), -1L) }, LinearLayout.LayoutParams(u.dp(38), u.dp(34)))
+                addView(u.text(priName.getOrElse(pri) { "" }, 13f, if (pri == 0) C.MUT else C.TXT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(u.dp(84), -2))
+                addView(stepBtn("+", "rpri_${k}_plus") { stateCmd("rpri", k.toLong(), 1L) }, LinearLayout.LayoutParams(u.dp(38), u.dp(34)))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
+            // leaders
+            val ld = b.optJSONArray("leaders") ?: JSONArray()
+            card.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(u.text("Лидеры:", 11.5f, C.MUT)); addView(u.space(6, 1))
+                for (j in 0 until ld.length()) {
+                    val e = ld.getJSONArray(j)
+                    addView(u.flag(e.optString(0), 24, 16)); addView(u.space(3, 1))
+                    addView(u.text(e.optString(2).replace("ступень ", ""), 11.5f, C.TXT, true)); addView(u.space(9, 1))
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(10) })
+            // the whole chain on a tap
+            val open = resOpen.contains(k)
+            card.addView(u.text(if (open) "Скрыть технологии ▲" else "Все технологии ▼", 12.5f, C.ACC, true).apply {
+                setPadding(0, u.dp(10), 0, u.dp(2)); contentDescription = "res_open_$k"
+                setOnClickListener { if (open) resOpen.remove(k) else resOpen.add(k); stateScroll = stateSv?.scrollY ?: 0; fillState() }
+            })
+            if (open) for (j in 0 until techs.length()) {
+                val t = techs.getJSONObject(j)
+                val done = t.optBoolean("done")
+                val mark = if (done) "✓" else if (j == lvl) "→" else "·"
+                card.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, u.dp(5), 0, u.dp(5))
+                    addView(u.text(mark, 13f, if (done) C.GOOD else if (j == lvl) C.ACC else C.MUT, true), LinearLayout.LayoutParams(u.dp(20), -2))
+                    addView(u.text("${t.optInt("year")}", 12f, C.MUT), LinearLayout.LayoutParams(u.dp(42), -2))
+                    addView(u.col().apply {
+                        addView(u.text(t.optString("name") + if (t.optBoolean("future")) " · перспектива" else "", 12.5f, if (done) C.TXT else C.MUT, done || j == lvl))
+                        addView(u.text(t.optString("desc"), 11f, C.MUT))
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+            }
+        }
         note(c, body.optString("note"))
     }
 

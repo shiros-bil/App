@@ -104,7 +104,21 @@ fn main() {
     // AISIM_CONF=day: on that day the player opens the conference with its first coalition, ends turns until the
     // bargaining is over and signs; everything is printed
     let conf_day: i64 = std::env::var("AISIM_CONF").ok().and_then(|v| v.parse().ok()).unwrap_or(-1);
+    // AISIM_RES=us,cn,af: research levels, money and army quality of these nations at the start and every year
+    let resn: Vec<u16> = std::env::var("AISIM_RES").ok().map(|v| v.split(',').filter_map(|x| s.w.nations.iter().position(|n| n.iso == x).map(|i| i as u16)).collect()).unwrap_or_default();
+    let print_res = |s: &Sim| {
+        for &o in &resn {
+            if let Some(r) = s.g.res.get(o as usize) {
+                eprintln!("RES {} {:<4} lvl {:?} pts {:?} rd ${:.0}m/mo tech {:.2} gdp {:.0}bn", s.date_str(), s.w.nations[o as usize].iso, r.lvl, r.pts.iter().map(|x| x.round() as i64).collect::<Vec<_>>(), s.rd_month(o), s.g.nat[o as usize].tech, s.income(o) / 1000.0);
+            }
+        }
+    };
+    s.research_init();
+    print_res(&s);
     for hr in 0..days * 24 {
+        if !resn.is_empty() && hr > 0 && hr % (365 * 24) == 0 {
+            print_res(&s);
+        }
         if conf_day >= 0 && hr == conf_day * 24 {
             for (l, m) in s.coalitions() {
                 eprintln!("CONF coalition {} : {:?} share {:.2}", s.nm(l), m.iter().map(|&x| s.nm(x).to_string()).collect::<Vec<_>>(), s.coalition_share(&m));

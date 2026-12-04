@@ -610,7 +610,7 @@ impl Sim {
     pub fn bud(&self, o: u16) -> Option<&Budget> {
         self.g.econ.get(o as usize).and_then(|b| b.as_ref())
     }
-    fn set_bud(&mut self, o: u16, b: Budget) {
+    pub fn set_bud(&mut self, o: u16, b: Budget) {
         let n = self.w.nations.len();
         if self.g.econ.len() < n {
             self.g.econ.resize(n, None);
@@ -1308,7 +1308,8 @@ impl Sim {
         let lf = (self.pop_of(o) * b.age[1] * PARTICIPATION).max(1.0);
         b.mob = (self.g.nat[o as usize].army / lf * 100.0).min(if o == me { 30.0 } else { 3.0 });
         // terms of trade: what this nation's net imports of fuel and metals cost over the start prices
-        b.tot = self.import_burden(o) / gdp * 100.0;
+        // ... less as the nation's own energy technology improves (research.rs)
+        b.tot = self.import_burden(o) / gdp * 100.0 * self.energy_relief(o);
         // sanctions: worked out every quarter (they need everyone's view of this nation)
         if b.months % 3 == 0 {
             b.sanc = self.sanctions(o);
@@ -1352,7 +1353,7 @@ impl Sim {
         b.human += (self.human_target(&b) - b.human) / 120.0;
         b.capital += (b.g(INFRA) / 3.5 - b.capital) / 60.0;
         b.tfp *= 1.0 + self.tfp_growth(&b, o) / 12.0;
-        self.g.nat[o as usize].tech += b.g(SCI) * 0.0015 * b.human.max(0.3);
+        // (science feeds the research branches: research.rs)
         // demography: births, deaths and ageing of the three age groups; regions follow the total
         let pop = self.pop_of(o).max(1.0);
         let (mut p0, mut p1, mut p2) = (pop * b.age[0], pop * b.age[1], pop * b.age[2]);
