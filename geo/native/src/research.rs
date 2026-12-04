@@ -6,9 +6,9 @@
 // raises productivity, cheapens energy imports and makes its army stronger.
 //
 // How research goes (orders of magnitude from OECD MSTI and UNESCO UIS, 2023):
-// - points are money a month: the country's real R&D (public and business, % of GDP: Israel 6, Korea 4.9,
-//   US 3.5, China 2.6, Russia 0.9, India 0.65, the poorest ~0.1), plus whatever the state adds to its science
-//   line beyond the start, scaled by human capital as against the start;
+// - points are money a month: exactly the budget's science line (% of GDP). A new game starts it at the
+//   state's real spending on R&D (GERD times the share the state pays: US ~0.9 % of GDP, China ~0.9, Russia
+//   ~0.6, India ~0.35, the poorest ~0.1); the money business adds in reality is in the prices instead;
 // - the nation splits them among the branches by its priorities; inside a branch it works on the direction it
 //   chose, or (automatically) on the cheapest step it can take;
 // - a technology costs what the frontier paid for it in its time (billions of $, rising steeply with the
@@ -835,6 +835,16 @@ const START: &[(&str, [u8; NB])] = &[
     ("so", [1, 1, 1, 1, 0, 2]),
 ];
 
+// the share of R&D the state pays for (OECD MSTI "GERD financed by government", UNESCO): business pays most in
+// the rich and in China, Korea, Japan, Taiwan, Israel; the state most in Russia, India and the poorer countries
+const GOV_SHARE: &[(&str, f64)] = &[("us", 0.25), ("cn", 0.35), ("jp", 0.2), ("kr", 0.22), ("tw", 0.2), ("de", 0.3), ("il", 0.15), ("gb", 0.3), ("fr", 0.35),
+    ("ru", 0.65), ("in", 0.55), ("ir", 0.6), ("ua", 0.5), ("by", 0.55), ("kp", 0.9)];
+// the state's own spending on R&D, % of GDP: the science line of a new budget
+pub fn public_rd(iso: &str, w: f64) -> f64 {
+    let gerd = GERD.iter().find(|x| x.0 == iso).map(|x| x.1).unwrap_or((0.1 + 2.0 * w).min(2.0));
+    let share = GOV_SHARE.iter().find(|x| x.0 == iso).map(|x| x.1).unwrap_or(0.3 + 0.35 * (1.0 - w));
+    (gerd * share).max(0.05)
+}
 // gross domestic expenditure on R&D, % of GDP (UNESCO UIS / OECD MSTI, latest years 2021-2023); others follow
 // their income
 const GERD: &[(&str, f64)] = &[
@@ -899,8 +909,9 @@ pub fn need(b: usize, year: i32) -> u32 {
     let n: u32 = BRANCHES[b].subs.iter().map(|s| s.techs.iter().filter(|t| t.year <= year).count() as u32).sum();
     (n as f64 * 0.75).ceil() as u32
 }
-// what a step of the year cost the frontier, billions of $ (an eighth of the old chain's step at that year:
-// eight directions of about ten steps), twice as dear for every two years it is researched ahead of its time
+// what a step of the year costs the state, billions of $ (an eighth of the old chain's step at that year: eight
+// directions of about ten steps; a quarter of that again, as business pays about three quarters of R&D — but
+// not of the bomb, which the state pays for alone), twice as dear for every two years it is researched ahead of its time
 // (prospects are uncertain science, not engineering; a 2035 technology costs its normal price in 2035)
 pub fn frontier_cost(b: usize, year: i32, now: f64) -> f64 {
     let c = BRANCHES[b].cost;
@@ -915,7 +926,7 @@ pub fn frontier_cost(b: usize, year: i32, now: f64) -> f64 {
     };
     let f = (y - lo.0 as f64) / ((hi.0 - lo.0) as f64).max(1.0);
     let ahead = 2f64.powf(((y - now) / 2.0).max(0.0));
-    (lo.1.ln() + (hi.1.ln() - lo.1.ln()) * f).exp().max(0.02) / 8.0 * ahead
+    (lo.1.ln() + (hi.1.ln() - lo.1.ln()) * f).exp().max(0.02) / 32.0 * ahead * if b == B_NUKE { 4.0 } else { 1.0 }
 }
 // the army multiplier research gives: 0.55 for a nation with nothing, ~1.3 for the frontier
 pub fn mil_mult(t: &[u32; NB]) -> f64 {
@@ -1040,12 +1051,10 @@ impl Sim {
             r.sci0 = sci;
         }
     }
-    // research money a month ($ millions): the country's R&D of the start (state and business) plus what the
-    // state now spends on science beyond what it did then, by the skill of the people as against the start
+    // research money a month ($ millions): exactly what the budget's science line gives (% of GDP)
     pub fn rd_month(&self, o: u16) -> f64 {
-        let (Some(b), Some(r)) = (self.bud(o), self.g.res.get(o as usize)) else { return 0.0 };
-        let pct = (r.rd0 + (b.g(5) - r.sci0) * 0.85).max(0.02);
-        self.income(o) * pct / 100.0 * b.human.clamp(0.5, 1.5) / 12.0
+        let Some(b) = self.bud(o) else { return 0.0 };
+        self.income(o) * b.spend[crate::econ::L_SCI] / 100.0 / 12.0
     }
     // the share of the world economy that has technology `k` of direction `s` of branch `b`
     fn world_share(&self, b: usize, s: usize, k: u8) -> f64 {

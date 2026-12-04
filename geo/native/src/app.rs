@@ -1054,6 +1054,7 @@ impl App {
                   {"id":"unions","name":"Союзы","icon":"link","body":self.unions_json()},
                   {"id":"war","name":"Война","icon":"swords","body":war}]}).to_string()
     }
+    // (the science line of the player's budget, % of GDP)
     // the research tab: money a month, the army multiplier, every branch with its directions, the step it
     // works on, the priority, the leaders and the whole chain of every direction
     pub fn research_json(&self) -> Value {
@@ -1063,8 +1064,6 @@ impl App {
         let Some(r) = s.g.res.get(p as usize).filter(|r| r.lv.len() == NB) else { return json!({"branches":[]}) };
         let rd = s.rd_month(p);
         let pct = |v: f64| format!("{:.1}%", v).replace('.', ",");
-        let gdp = s.income(p).max(1.0);
-        let n = &s.g.nat[p as usize];
         let split = s.rd_split(p, rd);
         let mut branches = Vec::new();
         for b in 0..NB {
@@ -1110,21 +1109,17 @@ impl App {
                 json!({"name":sb.name,"lvl":k,"max":sb.techs.len(),"techs":techs,"cost":format!("${}", fmt(price)),"eta":eta,
                     "target":tgt == Some(si),"blocked":s.tech_blocked(p, b, si).is_some()})
             }).collect();
-            // the five most advanced nations in this branch
-            let mut lead: Vec<(u16, u32)> = s.nations().into_iter().filter_map(|o| s.g.res.get(o as usize).filter(|x| x.lv.len() == NB).map(|x| (o, x.tot(b)))).collect();
-            lead.sort_by(|a, c| c.1.cmp(&a.1).then(s.income(c.0).partial_cmp(&s.income(a.0)).unwrap_or(std::cmp::Ordering::Equal)));
-            let leaders: Vec<Value> = lead.iter().take(5).map(|&(o, l)| json!([self.flag(o), s.nm(o), format!("{}", l)])).collect();
-            let rank = lead.iter().position(|x| x.0 == p).map(|i| i + 1).unwrap_or(0);
+            let rank = {
+                let mut lead: Vec<(u16, u32)> = s.nations().into_iter().filter_map(|o| s.g.res.get(o as usize).filter(|x| x.lv.len() == NB).map(|x| (o, x.tot(b)))).collect();
+                lead.sort_by(|a, c| c.1.cmp(&a.1).then(s.income(c.0).partial_cmp(&s.income(a.0)).unwrap_or(std::cmp::Ordering::Equal)));
+                lead.iter().position(|x| x.0 == p).map(|i| i + 1).unwrap_or(0)
+            };
             branches.push(json!({"k":b,"name":br.name,"icon":br.icon,"eff":br.eff,"lvl":tot,"max":bcount(b),"now":bnow(b),"next":next,"prog":prog,"eta":eta,
-                "pri":r.pri[b],"focus":r.focus[b],"month":format!("${}/мес", fmt(per_m)),"subs":subs,"leaders":leaders,"rank":format!("{}-е место в мире", rank)}));
+                "pri":r.pri[b],"focus":r.focus[b],"month":format!("${}/мес", fmt(per_m)),"subs":subs,"rank":format!("{}-е место в мире", rank)}));
         }
-        let kpi = json!([
-            ["На исследования", format!("${}/мес", fmt(rd)), format!("{} ВВП с частными НИОКР", pct(rd * 12.0 / gdp * 100.0)), 0],
-            ["Качество армии", format!("×{:.2}", n.tech).replace('.', ","), "техника и экипировка", if n.tech >= 1.1 { 1 } else if n.tech < 0.8 { -1 } else { 0 }],
-            ["Ядерное оружие", if s.has_bomb(p) { "есть".to_string() } else if r.tot(B_NUKE) >= 1 { "программа".to_string() } else { "нет".to_string() }, if s.has_bomb(p) { "сдерживает соседей" } else { "" }, if s.has_bomb(p) { 1 } else { 0 }]
-        ]);
-        json!({"kpi":kpi,"branches":branches,
-            "note":"Деньги на исследования — статья «Наука и НИОКР» в бюджете (и частный бизнес, тем больше, чем богаче страна). В каждой ветке можно выбрать направление или оставить «Авто» — тогда берётся самая дешёвая доступная технология. То, что уже есть у многих стран, обходится до 60% дешевле: можно купить, скопировать или переманить специалистов."})
+        // the budget's science line: what research gets, set here as in the budget
+        let sci = b_sci(s, p);
+        json!({"branches":branches,"sci":{"pct":pct(sci),"money":format!("${}/мес", fmt(rd)),"num":sci}})
     }
     // the economy tab: summary rows, taxes and spending lines (with their steps), growth factors, debt actions
     pub fn economy_json(&self) -> Value {
@@ -3283,4 +3278,9 @@ impl World {
         let e = 0.6;
         (a[0] < e && b[0] < e) || (a[0] > MW - e && b[0] > MW - e) || (a[1] > MH - e && b[1] > MH - e) || (a[1] < e && b[1] < e)
     }
+}
+
+// the science line of a nation's budget, % of GDP
+fn b_sci(s: &crate::sim::Sim, o: u16) -> f64 {
+    s.bud(o).map(|b| b.spend[crate::econ::L_SCI]).unwrap_or(0.0)
 }

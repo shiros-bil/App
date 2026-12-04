@@ -172,6 +172,7 @@ pub const L_INTEL: usize = 1;
 pub const L_SCHOOL: usize = 4;
 pub const L_HEALTH: usize = 6;
 pub const L_PENS: usize = 7;
+pub const L_SCI: usize = 13;
 pub const L_BEN: usize = 8;
 // lines paid per person: the line, payments a year, what is paid for
 pub const PP_LINES: [(usize, f64, &str); 4] = [(L_PENS, 12.0, "в месяц на пенсионера"), (L_BEN, 12.0, "в месяц на получателя"), (L_SCHOOL, 1.0, "в год на школьника"), (L_HEALTH, 1.0, "в год на жителя")];
@@ -717,6 +718,9 @@ impl Sim {
                 b.spend[L_PENS] = (pn * 12.0 * self.pensioners(&b, o) / 1e6 / gdp * 100.0).clamp(0.1, LINES[L_PENS].max);
                 fixed.push(L_PENS);
             }
+            // science: the state's real spending on R&D (research.rs), which is all the research money there is
+            b.spend[L_SCI] = (crate::research::public_rd(&nd.iso, w) * 10.0).round() / 10.0;
+            fixed.push(L_SCI);
             // the real tax rates: income tax bands, profit tax by the size of the firm (small firms usually pay
             // a reduced or simplified rate, ~60 % of the standard), VAT, tariffs, dividends, special taxes
             let real_tax = nd.cit.is_some() || nd.vat.is_some() || nd.bands.is_some();

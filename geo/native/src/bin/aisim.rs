@@ -109,7 +109,7 @@ fn main() {
     let print_res = |s: &Sim| {
         for &o in &resn {
             if let Some(r) = s.g.res.get(o as usize) {
-                eprintln!("RES {} {:<4} lvl {:?} subs {:?} pts {:?} rd ${:.0}m/mo tech {:.2} gdp {:.0}bn", s.date_str(), s.w.nations[o as usize].iso, r.tots(), r.lv, r.pts.iter().map(|x| x.round() as i64).collect::<Vec<_>>(), s.rd_month(o), s.g.nat[o as usize].tech, s.income(o) / 1000.0);
+                eprintln!("RES {} {:<4} lvl {:?} subs {:?} pts {:?} rd ${:.0}m/mo tech {:.2} gdp {:.0}bn sci {:.2}%", s.date_str(), s.w.nations[o as usize].iso, r.tots(), r.lv, r.pts.iter().map(|x| x.round() as i64).collect::<Vec<_>>(), s.rd_month(o), s.g.nat[o as usize].tech, s.income(o) / 1000.0, s.bud(o).map(|b| b.spend[13]).unwrap_or(0.0));
             }
         }
     };
