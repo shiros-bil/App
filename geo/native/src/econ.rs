@@ -29,38 +29,58 @@ pub const NSPEND: usize = 20;
 pub const NGRP: usize = 7;
 
 // taxes: name, base as a share of GDP (the mining tax: of the value of what is extracted), default rate (%),
-// the most the player may set, how hard a high rate shrinks its own base (Laffer), and what it does
+// the most the player may set, how the base answers the rate (form and elasticity, see `base_resp`), and what
+// it does.
+//
+// How a base shrinks under a higher rate, from the empirical literature (long run; the response builds up over
+// ~1.5-3 years, `Budget::tlag`):
+// - NET: the base follows the net-of-tax share, B ~ (1-t)^e: the elasticity of taxable income (Saez, Slemrod,
+//   Giertz 2012, JEL: ~0.1 low earners, ~0.25 on average, 0.5-0.7 for the top 1 %; with the Pareto tail a~1.5
+//   the top band acts as ~0.8, revenue peaks near 1/(1+e) ~ 55 %, Diamond-Saez); profits shift abroad and into
+//   the shadow (Clausing 2007: the revenue-maximising profit tax ~33 % -> e~1.8 for big firms; de Mooij &
+//   Ederveen 2008); dividends and gains (Chetty-Saez 2005: ~0.75); resource rent (IMF 2012, extractive regimes);
+// - PRICE: a tax on a price, B ~ ((100+t0)/(100+t))^e: import demand (Broda-Weinstein 2006, Fajgelbaum et al.
+//   2020: e~2.5-3, so tariffs peak near 40-50 %), excise with smuggling (Chaloupka; e~1.8), energy (Labandeira
+//   et al. 2017: ~0.6 long run), tourism (Peng et al. 2015: ~1.5), luxury goods bought abroad (the US luxury tax
+//   of 1991: e~2.5), VAT compliance falling as the rate climbs (Keen 2013, C-efficiency: e~1.5);
+// - SEMI: a tax on a stock, B ~ exp(-e*(t-t0)) with t in %: reported wealth falls ~25-35 % per point of wealth
+//   tax (Brulhart et al. 2022, Switzerland; Jakobsen et al. 2020, Denmark); house prices capitalise a property
+//   tax (Oates 1969: ~6 % per point).
+pub const NET: u8 = 0;
+pub const PRICE: u8 = 1;
+pub const SEMI: u8 = 2;
 pub struct Tax {
     pub name: &'static str,
     pub base: f64,
     pub def: f64,
     pub max: f64,
-    pub laffer: f64,
+    pub form: u8,
+    pub el: f64,
     pub hint: &'static str,
 }
 pub const TAXES: [Tax; NTAX] = [
-    Tax { name: "Подоходный: низкие доходы", base: 0.13, def: 10.0, max: 50.0, laffer: 0.9, hint: "бьёт по бедным: стабильность" },
-    Tax { name: "Подоходный: средние доходы", base: 0.17, def: 15.0, max: 55.0, laffer: 0.9, hint: "основа бюджета" },
-    Tax { name: "Подоходный: высокие доходы", base: 0.12, def: 20.0, max: 75.0, laffer: 1.4, hint: "богатые уходят в тень и уезжают" },
+    Tax { name: "Подоходный: низкие доходы", base: 0.13, def: 10.0, max: 50.0, form: NET, el: 0.1, hint: "бьёт по бедным: стабильность" },
+    Tax { name: "Подоходный: средние доходы", base: 0.17, def: 15.0, max: 55.0, form: NET, el: 0.25, hint: "основа бюджета" },
+    Tax { name: "Подоходный: высокие доходы", base: 0.12, def: 20.0, max: 75.0, form: NET, el: 0.8, hint: "богатые уходят в тень и уезжают" },
     // profit tax by the size of the firm (the base: each size's share of profits, ~20 / 30 / 50 %)
-    Tax { name: "Налог на прибыль: малый бизнес", base: 0.025, def: 10.0, max: 50.0, laffer: 1.4, hint: "малый бизнес уходит в тень: рабочие места, стабильность" },
-    Tax { name: "Налог на прибыль: средний бизнес", base: 0.035, def: 18.0, max: 50.0, laffer: 1.1, hint: "рабочие места и инвестиции" },
-    Tax { name: "Налог на прибыль: крупный бизнес", base: 0.06, def: 22.0, max: 50.0, laffer: 1.0, hint: "инвестиции, вывод прибыли за рубеж" },
-    Tax { name: "НДС", base: 0.55, def: 15.0, max: 30.0, laffer: 0.9, hint: "дорожают товары: стабильность" },
-    Tax { name: "Социальные взносы", base: 0.42, def: 14.0, max: 40.0, laffer: 0.9, hint: "дороже нанимать: безработица" },
-    Tax { name: "Акцизы (алкоголь, табак, топливо)", base: 0.06, def: 30.0, max: 100.0, laffer: 0.5, hint: "меньше пьют и курят" },
-    Tax { name: "Таможенные пошлины", base: 0.22, def: 4.0, max: 50.0, laffer: 2.0, hint: "меньше торговли: рост" },
-    Tax { name: "Налог на имущество", base: 3.0, def: 0.4, max: 3.0, laffer: 30.0, hint: "недовольство владельцев" },
-    Tax { name: "НДПИ (налог на добычу сырья)", base: 1.0, def: 33.0, max: 80.0, laffer: 0.6, hint: "доля сырьевой выручки" },
-    Tax { name: "Налог на дивиденды и капитал", base: 0.06, def: 13.0, max: 50.0, laffer: 1.2, hint: "меньше инвестиций" },
-    Tax { name: "Налог на богатство", base: 0.8, def: 0.0, max: 5.0, laffer: 20.0, hint: "бегство капитала" },
+    Tax { name: "Налог на прибыль: малый бизнес", base: 0.025, def: 10.0, max: 50.0, form: NET, el: 1.2, hint: "малый бизнес уходит в тень: рабочие места, стабильность" },
+    Tax { name: "Налог на прибыль: средний бизнес", base: 0.035, def: 18.0, max: 50.0, form: NET, el: 1.0, hint: "рабочие места и инвестиции" },
+    Tax { name: "Налог на прибыль: крупный бизнес", base: 0.06, def: 22.0, max: 50.0, form: NET, el: 1.8, hint: "инвестиции, вывод прибыли за рубеж" },
+    Tax { name: "НДС", base: 0.55, def: 15.0, max: 30.0, form: PRICE, el: 1.5, hint: "дорожают товары: стабильность" },
+    Tax { name: "Социальные взносы", base: 0.42, def: 14.0, max: 40.0, form: NET, el: 0.3, hint: "дороже нанимать: безработица" },
+    Tax { name: "Акцизы (алкоголь, табак, топливо)", base: 0.06, def: 30.0, max: 100.0, form: PRICE, el: 1.8, hint: "меньше пьют и курят" },
+    Tax { name: "Таможенные пошлины", base: 0.22, def: 4.0, max: 50.0, form: PRICE, el: 2.8, hint: "меньше торговли: рост" },
+    Tax { name: "Налог на имущество", base: 3.0, def: 0.4, max: 3.0, form: SEMI, el: 0.06, hint: "недовольство владельцев" },
+    Tax { name: "НДПИ (налог на добычу сырья)", base: 1.0, def: 33.0, max: 80.0, form: NET, el: 0.7, hint: "доля сырьевой выручки" },
+    Tax { name: "Налог на дивиденды и капитал", base: 0.06, def: 13.0, max: 50.0, form: NET, el: 0.75, hint: "меньше инвестиций" },
+    Tax { name: "Налог на богатство", base: 0.8, def: 0.0, max: 5.0, form: SEMI, el: 0.3, hint: "бегство капитала" },
     // the new ones start at zero almost everywhere
-    Tax { name: "Налог на банки (сверхприбыль)", base: 0.035, def: 0.0, max: 40.0, laffer: 1.0, hint: "банки дают меньше кредитов: инвестиции" },
-    Tax { name: "Углеродный налог", base: 0.05, def: 0.0, max: 40.0, laffer: 0.6, hint: "дороже энергия: рост; чище воздух: здоровье" },
-    Tax { name: "Налог на наследство", base: 0.015, def: 0.0, max: 60.0, laffer: 1.8, hint: "богатые семьи уезжают; меньше неравенства" },
-    Tax { name: "Налог на роскошь", base: 0.02, def: 0.0, max: 50.0, laffer: 1.5, hint: "богатые покупают за границей" },
-    Tax { name: "Туристический сбор", base: 0.03, def: 0.0, max: 20.0, laffer: 2.5, hint: "меньше туристов" },
-    Tax { name: "Налог на цифровые услуги (IT-гиганты)", base: 0.012, def: 0.0, max: 20.0, laffer: 1.5, hint: "злит США; иностранные сервисы дорожают" },
+    Tax { name: "Налог на банки (сверхприбыль)", base: 0.035, def: 0.0, max: 40.0, form: NET, el: 1.0, hint: "банки дают меньше кредитов: инвестиции" },
+    Tax { name: "Углеродный налог", base: 0.05, def: 0.0, max: 40.0, form: PRICE, el: 0.6, hint: "дороже энергия: рост; чище воздух: здоровье" },
+    Tax { name: "Налог на наследство", base: 0.015, def: 0.0, max: 60.0, form: NET, el: 0.3, hint: "богатые семьи уезжают; меньше неравенства" },
+    Tax { name: "Налог на роскошь", base: 0.02, def: 0.0, max: 50.0, form: PRICE, el: 2.5, hint: "богатые покупают за границей" },
+    Tax { name: "Туристический сбор", base: 0.03, def: 0.0, max: 20.0, form: PRICE, el: 1.5, hint: "меньше туристов" },
+    Tax { name: "Налог на цифровые услуги (IT-гиганты)", base: 0.012, def: 0.0, max: 20.0, form: PRICE, el: 0.5, hint: "злит США; иностранные сервисы дорожают" },
 ];
 const T_LOW: usize = 0;
 const T_HIGH: usize = 2;
@@ -81,6 +101,29 @@ const T_INHER: usize = 16;
 const T_LUX: usize = 17;
 const T_TOUR: usize = 18;
 pub const T_DIGI: usize = 19;
+
+// what is left of a tax's base at rate `t` (%) against the rate `t0` it was calibrated at (1 at the start)
+pub fn base_resp(k: usize, t: f64, t0: f64) -> f64 {
+    let x = &TAXES[k];
+    match x.form {
+        NET => ((1.0 - (t / 100.0).min(0.95)) / (1.0 - (t0 / 100.0).min(0.95))).powf(x.el),
+        PRICE => ((100.0 + t0) / (100.0 + t)).powf(x.el),
+        _ => (-x.el * (t - t0)).exp(),
+    }
+}
+// what a worker keeps of the labour cost, in goods (OECD tax wedge: income tax, social contributions, and the
+// VAT on what the wage buys, ~60 % of consumption): 1 - wedge
+pub fn net_wage_share(t: &dyn Fn(usize) -> f64) -> f64 {
+    let inc = (TAXES[0].base * t(0) + TAXES[1].base * t(1) + TAXES[2].base * t(2)) / (TAXES[0].base + TAXES[1].base + TAXES[2].base) / 100.0;
+    (1.0 - inc) / (1.0 + t(7) / 100.0) / (1.0 + 0.6 * t(6) / 100.0)
+}
+// the profit tax firms pay on average (small, medium and large firms make ~20 / 30 / 50 % of profits)
+pub fn corp_rate(t: &dyn Fn(usize) -> f64) -> f64 {
+    0.2 * t(T_SMALL) + 0.3 * t(T_MIDB) + 0.5 * t(T_CORP)
+}
+// hours and participation answer the net wage: Hicksian macro elasticity ~0.3 (Chetty et al. 2011/2012;
+// Prescott 2004: the tax wedge explains why Europeans work a third less than Americans)
+const LAB_EL: f64 = 0.3;
 
 // spending lines: name, the share it takes of its function's usual budget (to split a function's total among
 // its lines), the most the player may set (% of GDP), the functions it feeds (weights), and what it does
@@ -329,11 +372,60 @@ pub struct Budget {
     pub ev_last: Vec<i64>,
     #[serde(default)]
     pub kz0: f64,
+    // the tax rates of the start (what bases, investment and labour supply were calibrated to); the rates
+    // behaviour has adjusted to so far (people and firms answer a change over ~1.5 years: a rise brings money
+    // first, then the base shrinks); the rates people are used to (~3 years: a fresh rise angers and squeezes
+    // demand, an old one much less); last month's rates; the one-off rise of the price level a consumption tax
+    // brought, still in the year-on-year inflation (points)
+    #[serde(default)]
+    pub tax0: Vec<f64>,
+    #[serde(default)]
+    pub tlag: Vec<f64>,
+    #[serde(default)]
+    pub tref: Vec<f64>,
+    #[serde(default)]
+    pub tprev: Vec<f64>,
+    #[serde(default)]
+    pub pshock: f64,
 }
 fn unset() -> f64 {
     -1.0
 }
 impl Budget {
+    // a tax rate as it was at the start / as behaviour has adjusted to it / as people are used to (the present one
+    // when not set yet)
+    pub fn t0(&self, k: usize) -> f64 {
+        self.tax0.get(k).copied().unwrap_or(self.tax[k])
+    }
+    pub fn tl(&self, k: usize) -> f64 {
+        self.tlag.get(k).copied().unwrap_or(self.tax[k])
+    }
+    pub fn tr(&self, k: usize) -> f64 {
+        self.tref.get(k).copied().unwrap_or(self.tax[k])
+    }
+    // the start rates and the adjusted ones set to the present rates (a new budget, an old save)
+    pub fn tax_anchor(&mut self) {
+        if self.tax0.len() != NTAX {
+            self.tax0 = self.tax.clone();
+        }
+        if self.tlag.len() != NTAX {
+            self.tlag = self.tax.clone();
+        }
+        if self.tref.len() != NTAX {
+            self.tref = self.tax.clone();
+        }
+        if self.tprev.len() != NTAX {
+            self.tprev = self.tax.clone();
+        }
+    }
+    // a month of adjustment: behaviour (half the way in ~a year), habits (~3 years)
+    pub fn tax_adjust(&mut self) {
+        self.tax_anchor();
+        for k in 0..NTAX {
+            self.tlag[k] += (self.tax[k] - self.tlag[k]) / 18.0;
+            self.tref[k] += (self.tax[k] - self.tref[k]) / 36.0;
+        }
+    }
     // a function's spending (% of GDP) from its lines
     pub fn g(&self, grp: usize) -> f64 {
         self.spend.iter().zip(LINES.iter()).map(|(v, l)| v * l.w[grp]).sum()
@@ -418,6 +510,11 @@ impl Default for Budget {
             grp: [60.0; crate::groups::NG],
             gt0: Vec::new(),
             shadow: 0.0,
+            tax0: Vec::new(),
+            tlag: Vec::new(),
+            tref: Vec::new(),
+            tprev: Vec::new(),
+            pshock: 0.0,
             burden0: 0.0,
             burden_prev: 0.0,
             strike: 0.0,
@@ -703,6 +800,8 @@ impl Sim {
         b.gap = 0.0;
         b.nonres = (gdp - self.nation_rva(o)).max(gdp * 0.05);
         self.recalibrate(&mut b, o);
+        // the start rates: bases, labour supply and investment were calibrated to them
+        b.tax_anchor();
         b.rev = self.revenue(&b, o);
         b.exp = self.spending(&b, o);
         b.rate = self.interest_rate(&b, o);
@@ -719,7 +818,10 @@ impl Sim {
     // least skilled out of work)
     fn unemp_policy(&self, b: &Budget, o: u16) -> f64 {
         let aw = self.avg_wage(b, o).max(1.0);
-        0.08 * (b.tax[T_SOC] - 14.0).max(0.0) + 0.05 * (b.tax[T_LOW] - 15.0).max(0.0) - 0.3 * (b.spend[L_IND] - 0.4).max(0.0)
+        // the tax wedge: ~0.2 points of unemployment per point of wedge where wages are rigid (Nickell, Nunziata
+        // & Ochel 2005; Daveri & Tabellini 2000), against the wedge of the start
+        let wedge = (net_wage_share(&|k| b.t0(k)) - net_wage_share(&|k| b.tax[k])) * 100.0;
+        0.2 * wedge - 0.3 * (b.spend[L_IND] - 0.4).max(0.0)
             + 0.06 * (b.tax[T_SMALL] - 10.0).max(0.0)
             + 0.03 * (b.tax[T_MIDB] - 18.0).max(0.0)
             + 6.0 * (b.pp[1] / aw - 0.35).max(0.0)
@@ -727,7 +829,13 @@ impl Sim {
     }
     // people at work (millions of person-years are not needed: the scale cancels in the calibration)
     fn labour(&self, b: &Budget, o: u16) -> f64 {
-        self.workforce(b, o) * (1.0 - b.unemp / 100.0) * (1.0 - b.mob / 100.0)
+        self.workforce(b, o) * (1.0 - b.unemp / 100.0) * (1.0 - b.mob / 100.0) * self.labour_tax(b)
+    }
+    // hours and participation against the start, as the net wage has changed (behaviour adjusts with a lag)
+    pub fn labour_tax(&self, b: &Budget) -> f64 {
+        let now = net_wage_share(&|k| b.tl(k));
+        let start = net_wage_share(&|k| b.t0(k));
+        (now / start.max(0.05)).powf(LAB_EL)
     }
     // the labour force: working-age people who work or look for work; a retirement age above 65 keeps about half
     // of each year's cohort (~1.3 % of the people) at work, a lower one sends them home
@@ -870,7 +978,8 @@ impl Sim {
         let n = &self.g.nat[o as usize];
         (0.6 + 0.3 * n.stab / 100.0 + 0.05 * (b.g(ADMIN) - 3.5) + if self.gdp_pc(o) > 20000.0 { 0.1 } else { 0.0 }).clamp(0.35, 0.98)
     }
-    // revenue by tax (millions a year); high rates shrink their own base (the Laffer effect)
+    // revenue by tax (millions a year); high rates shrink their own base (the Laffer effect, through the
+    // elasticities of the table)
     pub fn tax_revenue(&self, b: &Budget, o: u16) -> Vec<f64> {
         let gdp = self.income(o);
         let c = self.compliance(b, o);
@@ -881,9 +990,16 @@ impl Sim {
                 let r = b.tax.get(k).copied().unwrap_or(0.0) / 100.0;
                 let base = if k == T_NDPI { mining } else { gdp * TAXES[k].base };
                 // ... less what has gone into the shadow economy
-                base * r * (1.0 - TAXES[k].laffer * r * r).max(0.1) * c * if b.teff > 0.0 { b.teff } else { 1.0 } * (1.0 - b.shadow)
+                // ... shrunk by people and firms answering the rate (as far as they have adjusted to it yet)
+                base * r * base_resp(k, b.tl(k), b.t0(k)) * c * if b.teff > 0.0 { b.teff } else { 1.0 } * (1.0 - b.shadow)
             })
             .collect()
+    }
+    // what each tax will bring once behaviour has fully adjusted to today's rates
+    pub fn tax_revenue_lr(&self, b: &Budget, o: u16) -> Vec<f64> {
+        let mut x = b.clone();
+        x.tlag = x.tax.clone();
+        self.tax_revenue(&x, o)
     }
     pub fn revenue(&self, b: &Budget, o: u16) -> f64 {
         self.tax_revenue(b, o).iter().sum::<f64>() + self.income(o) * OTHER_REV / 100.0 + self.union_funds(o)
@@ -976,6 +1092,15 @@ impl Sim {
         let gdp = self.income(o).max(1.0);
         (self.spending(b, o) + self.interest_total(b, o) - self.revenue(b, o)) / gdp * 100.0
     }
+    // taxes raised lately (rates against those people are used to) take spending power: the deficit term already
+    // counts ~0.4 of a point of output per point of GDP; tax-based consolidations cost about twice that over two
+    // years (IMF WEO Oct 2010 ch. 3: 1 % of GDP -> -1.3 %; Alesina, Favero & Giavazzi 2019: ~2 %; Romer & Romer
+    // 2010: up to 3 %), consumption taxes hitting demand fastest. The extra is ~0.7 per point, fading in ~3 years
+    pub fn tax_impulse(&self, b: &Budget, o: u16) -> f64 {
+        let c = self.compliance(b, o) * if b.teff > 0.0 { b.teff } else { 1.0 } * (1.0 - b.shadow);
+        let sb = |t: &dyn Fn(usize) -> f64| (0..NTAX).filter(|&k| k != T_NDPI).map(|k| TAXES[k].base * t(k)).sum::<f64>();
+        -0.7 * (sb(&|k| b.tax[k]) - sb(&|k| b.tr(k))) * c
+    }
     // the target of the output gap (% of potential): fiscal impulse, real interest rate, confidence, war
     fn gap_target(&self, b: &Budget, o: u16) -> f64 {
         let gdp = self.income(o).max(1.0);
@@ -989,6 +1114,8 @@ impl Sim {
         t += 0.3 * self.union_gap(o);
         // strikes and a banking crisis (the player's groups)
         t += self.group_gap(b);
+        // a tax rise squeezes demand beyond what the smaller deficit does, until people get used to it
+        t += self.tax_impulse(b, o);
         // sanctions bite as hard as the share of the world economy that imposes them (a full blockade ~ -5 %)
         t -= 5.0 * b.sanc;
         // dearer imported fuel and metals take spending power away (a terms-of-trade shock)
@@ -1008,8 +1135,15 @@ impl Sim {
         let ageing = -0.02 * (b.age[2] - 0.15).max(0.0) * 10.0;
         let dh = self.human_target(b) / b.human.max(0.1) - 1.0;
         let (cust, subs) = self.policy_tfp(b, o);
-        let da = self.tfp_growth(b, o) - cust - subs;
-        let gap_move = (self.gap_target(b, o) - b.gap) * 0.85;
+        let ttfp = self.tax_tfp(b);
+        let da = self.tfp_growth(b, o) - cust - subs - ttfp;
+        // the taxes: labour supply moving toward what the present rates give (half the way in a year), their
+        // squeeze on demand fading, their pull on investment and innovation
+        let mut lt = b.clone();
+        lt.tlag = lt.tax.clone();
+        let lab = (1.0 - ALPHA) * ((self.labour_tax(&lt) / self.labour_tax(b).max(0.01)).powf(0.5) - 1.0) * 100.0;
+        let imp = self.tax_impulse(b, o);
+        let gap_move = (self.gap_target(b, o) - imp - b.gap) * 0.85;
         let p = &self.g.market.price;
         let mut f: Vec<Factor> = vec![
             ("Капитал (инвестиции)", ALPHA * dk * 100.0),
@@ -1020,6 +1154,15 @@ impl Sim {
             ("Субсидии промышленности и селу", subs * 100.0),
             ("Спрос (бюджет, ставки)", gap_move),
         ];
+        if lab.abs() > 0.005 {
+            f.push(("Налоги: занятость (налоговый клин)", lab));
+        }
+        if ttfp.abs() > 0.00005 {
+            f.push(("Налоги: инновации и бегство капитала", ttfp * 100.0));
+        }
+        if imp.abs() > 0.02 {
+            f.push(("Налоги: сжатие спроса", imp * 0.85));
+        }
         if b.resva > 0.0 && gdp > 0.0 {
             // the commodity sector: its value moves with world prices (an export windfall or a slump)
             let avg = (0..NCOM).map(|g| p[g]).sum::<f64>() / NCOM as f64;
@@ -1074,6 +1217,27 @@ impl Sim {
             raw
         }
     }
+    // private investment the taxes on capital add or take (% of GDP) against the start: Djankov et al. 2010 (AEJ
+    // Macro: 10 points of effective profit tax, -2.2 points of investment to GDP); the cost of equity through
+    // dividend taxes (Yagan 2015 finds little, Becker et al. 2013 some: ~0.08); bank levies cut lending (~0.12);
+    // a wealth tax drives capital abroad (~1 point of investment per point of tax: Brulhart et al. 2022)
+    pub fn tax_inv(&self, b: &Budget) -> f64 {
+        let d = |k: usize| b.tax[k] - b.t0(k);
+        -0.22 * (corp_rate(&|k| b.tax[k]) - corp_rate(&|k| b.t0(k))) - 0.08 * d(T_DIV) - 0.12 * d(T_BANK) - 0.05 * d(T_CARBON) - 1.0 * d(T_WEALTH)
+    }
+    // productivity growth taxes add or take a year: innovation answers the net-of-tax return of inventors and
+    // firms (Akcigit, Grigsby, Nicholas & Stantcheva 2022, QJE: elasticity ~0.8 to the top personal rate, ~0.6
+    // to the profit tax) on the ~0.6 %/yr of the frontier's growth that comes from new ideas; the rich leaving
+    // (wealth, inheritance, luxury); dearer energy, fewer tourists, dearer foreign services, less bank credit
+    pub fn tax_tfp(&self, b: &Budget) -> f64 {
+        let net = |k: usize, t: &dyn Fn(usize) -> f64| (1.0 - t(k) / 100.0).max(0.05);
+        let top = (net(T_HIGH, &|k| b.tl(k)) / net(T_HIGH, &|k| b.t0(k))).powf(0.8);
+        let corp = ((1.0 - corp_rate(&|k| b.tl(k)) / 100.0) / (1.0 - corp_rate(&|k| b.t0(k)) / 100.0).max(0.05)).powf(0.6);
+        let d = |k: usize| b.tl(k) - b.t0(k);
+        0.006 * (top * corp - 1.0) - d(T_WEALTH) * 0.0015 - d(T_INHER) * 0.00005 - d(T_LUX) * 0.00005 - d(T_CARBON) * 0.0003 - d(T_TOUR) * 0.0002
+            - d(T_DIGI) * 0.0002
+            - d(T_BANK) * 0.0002
+    }
     // productivity effects of trade and industrial policy: tariffs cut trade (~-0.06 pt a year per point above
     // 4 %), subsidies help a little (and less the more is spent)
     fn policy_tfp(&self, b: &Budget, o: u16) -> (f64, f64) {
@@ -1085,7 +1249,7 @@ impl Sim {
         (cust, subs)
     }
     // productivity growth a year: the frontier's ~1 %, catch-up for poorer economies, science, institutions,
-    // high inflation and taxes as drags
+    // high inflation and taxes on innovation as drags
     fn tfp_growth(&self, b: &Budget, o: u16) -> f64 {
         let pc = self.gdp_pc(o);
         let stab = self.g.nat[o as usize].stab;
@@ -1093,13 +1257,12 @@ impl Sim {
         let sci = (b.g(SCI) - 0.8) * 0.003;
         let inst = (stab - 60.0) * 0.0002;
         let infl = -(b.infl - 6.0).max(0.0) * 0.0008;
-        let tax = -(self.tax_burden(b, o) - 30.0).max(0.0) * 0.0004;
-        // the rich leave and stop investing when the top income tax or a wealth tax is high
-        let top = -(b.tax[T_HIGH] - 35.0).max(0.0) * 0.0002 - b.tax[T_WEALTH] * 0.0015 - b.tax[T_INHER] * 0.00005 - b.tax[T_LUX] * 0.00005;
-        // dearer energy, fewer tourists, dearer foreign services, less bank credit
-        let other = -b.tax[T_CARBON] * 0.0003 - b.tax[T_TOUR] * 0.0002 - b.tax[T_DIGI] * 0.0002 - b.tax[T_BANK] * 0.0002;
+        // the overall burden: across rich countries 10 points more taxes to GDP go with 0.5-1 point slower growth
+        // (Bergh & Henrekson 2011, J. Econ. Surveys; Romero-Avila & Strauch 2008); and what changed rates do to
+        // innovation and the rich (`tax_tfp`)
+        let tax = -(self.tax_burden(b, o) - 30.0).max(0.0) * 0.0004 + self.tax_tfp(b);
         let (cust, subs) = self.policy_tfp(b, o);
-        0.01 + catch + sci + inst + infl + tax + top + other + cust + subs
+        0.01 + catch + sci + inst + infl + tax + cust + subs
     }
     // a month of a nation's economy
     pub fn econ_month(&mut self, o: u16) {
@@ -1109,6 +1272,18 @@ impl Sim {
         let me = self.g.player;
         let mut b = self.bud(o).cloned().unwrap();
         let gdp = self.income(o).max(1.0);
+        // consumption taxes raised or cut this month move the price level at once (Benedek, de Mooij, Keen &
+        // Wingender 2020: a standard VAT rate passes ~fully into the prices of what it covers, ~60 % of the CPI;
+        // excise ~7 %, energy ~8 % of the basket; Amiti, Redding & Weinstein 2019: tariffs pass through ~fully to
+        // imports, ~20 % of the basket). It stays in the year-on-year inflation for about a year
+        b.tax_anchor();
+        let lvl = |k: usize, w: f64, b: &Budget| w * (b.tax[k] - b.tprev[k]) / (100.0 + b.tprev[k]) * 100.0;
+        let jump = lvl(T_VAT, 0.6, &b) + lvl(T_EXC, 0.07, &b) + lvl(T_CARBON, 0.08, &b) + lvl(T_CUST, 0.2, &b);
+        let pshock0 = b.pshock;
+        b.pshock = b.pshock * 11.0 / 12.0 + jump;
+        b.tprev = b.tax.clone();
+        // behaviour and habits follow the rates
+        b.tax_adjust();
         // social policy per person: a budget saved before it takes it from its lines; otherwise the lines follow
         // the amounts (more pensioners, more jobless, a smaller economy: a bigger share of GDP)
         if b.mw <= 0.0 {
@@ -1159,8 +1334,8 @@ impl Sim {
         // private investment follows the cost of money, the profit tax and confidence
         let base = if b.inv0 > 0.0 { b.inv0 } else { START.iter().find(|x| x.0 == self.w.nations[o as usize].iso).map(|x| x.3).unwrap_or(20.0) };
         let stab = self.g.nat[o as usize].stab;
-        // ... and the taxes on profit, dividends and wealth, and the state's own borrowing at home
-        let inv_t = (base - 0.6 * (b.rate - 4.0) - 0.10 * (b.tax[T_CORP] - 22.0) - 0.05 * (b.tax[T_MIDB] - 18.0) - 0.02 * (b.tax[T_SMALL] - 10.0) - 0.12 * b.tax[T_BANK] - 0.05 * b.tax[T_CARBON] - 0.08 * (b.tax[T_DIV] - 13.0) - 1.0 * b.tax[T_WEALTH] - 0.4 * b.crowd + 0.1 * (stab - 60.0) + self.group_inv(&b)
+        // ... and the taxes on capital against the start, and the state's own borrowing at home
+        let inv_t = (base - 0.6 * (b.rate - 4.0) + self.tax_inv(&b) - 0.4 * b.crowd + 0.1 * (stab - 60.0) + self.group_inv(&b)
             - if self.at_war_any(o) { if self.union_shield(o) { 1.5 } else { 3.0 } } else { 0.0 })
         .clamp(5.0, 45.0);
         b.inv += (inv_t - b.inv) * 0.05;
@@ -1236,7 +1411,10 @@ impl Sim {
         }
         b.pie += (3.0 - b.pie) / 30.0;
         let infl_t = b.pie + 0.5 * b.gap + 0.6 * (deficit - 3.0).max(0.0) + 0.5 * b.tot.max(0.0) + if self.at_war_any(o) { 2.0 } else { 0.0 };
-        b.infl += (infl_t - b.infl) * 0.08;
+        // (the core moves slowly; the one-off price rise from consumption taxes sits on top of it)
+        let mut core = b.infl - pshock0;
+        core += (infl_t - core) * 0.08;
+        b.infl = core + b.pshock;
         // unemployment (Okun): a negative gap puts people out of work
         // ... around the country's own natural rate (South Africa ~30 %, Japan ~2.5 %)
         let natural = (if b.u0 != 0.0 { b.u0 } else { 5.0 }) + self.unemp_policy(&b, o);
@@ -1244,25 +1422,28 @@ impl Sim {
         b.unemp = b.unemp.clamp(1.5, 40.0);
         // stability: welfare against what an ageing population needs, health and order calm people; taxes,
         // prices and joblessness anger them
-        let burden = self.tax_burden(&b, o);
         // ... and who pays: the poor (low income tax, VAT, excise), owners (property), farmers, culture
         let t = &b.tax;
+        // ... a rise people have not got used to yet (~3 years) angers them, an old one much less (loss aversion
+        // and habituation: Kahneman & Tversky; the gilets jaunes rose against a fresh fuel tax)
+        let up = |k: usize| (t[k] - b.tr(k)).max(0.0);
+        let fresh = -self.tax_impulse(&b, o) / 0.7;
         let ds = (b.g(SOCIAL) - self.social_need(&b)) * 0.06 + (b.g(HEALTH) - 5.5) * 0.05 + (b.g(ADMIN) - 3.5) * 0.08
-            - (t[T_LOW] - 10.0).max(0.0) * 0.02
-            - (t[T_VAT] - 18.0).max(0.0) * 0.02
-            - (t[T_PROP] - 0.5).max(0.0) * 0.3
-            - (t[T_EXC] - 40.0).max(0.0) * 0.004
+            - up(T_LOW) * 0.04
+            - up(T_VAT) * 0.04
+            - up(T_PROP) * 0.6
+            - up(T_EXC) * 0.008
             + (b.spend[L_AGRI] - 0.4) * 0.05
             + (b.spend[L_ECO] - 0.4) * 0.03
             + (b.spend[L_CULT] - 0.4) * 0.06
-            - (burden - 30.0).max(0.0) * 0.04
+            - fresh.max(0.0) * 0.08
             - (b.infl - 6.0).max(0.0) * 0.08
             - (b.unemp - 8.0).max(0.0) * 0.1
             // small business owners, the rich, drivers and heating bills
-            - (t[T_SMALL] - 15.0).max(0.0) * 0.01
-            - (t[T_LUX] - 15.0).max(0.0) * 0.003
-            - (t[T_INHER] - 30.0).max(0.0) * 0.003
-            - (t[T_CARBON] - 10.0).max(0.0) * 0.006
+            - up(T_SMALL) * 0.02
+            - up(T_LUX) * 0.006
+            - up(T_INHER) * 0.006
+            - up(T_CARBON) * 0.012
             // pensions and the minimum wage against wages, as against the start; pensioners in poverty
             + (self.pension_ratio(&b, o) - b.pr0).clamp(-0.3, 0.3) * 0.15
             - (0.2 - self.pension_ratio(&b, o)).max(0.0) * 0.3

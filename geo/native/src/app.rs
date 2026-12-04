@@ -1107,6 +1107,8 @@ impl App {
             })
             .collect();
         let trev = s.tax_revenue(&b, p);
+        // what each tax brings once people and firms have adjusted to its rate (the base shrinks over ~2 years)
+        let tlr = s.tax_revenue_lr(&b, p);
         let taxes: Vec<Value> = (0..crate::econ::NTAX)
             .map(|k| json!({"k":k,"name":crate::econ::TAXES[k].name,"v":format!("{} %", b.tax[k]).replace('.', ","),"amt":format!("+${}", fmt(trev[k]))}))
             .collect();
@@ -1141,7 +1143,7 @@ impl App {
             let grp = match k { 0..=2 => "Налоги на доходы людей", 3..=5 => "Налог на прибыль по размеру бизнеса", 6..=9 => "Налоги на потребление и торговлю",
                 10..=13 => "Имущество, сырьё и капитал", _ => "Особые налоги" };
             v["grp"] = json!(grp);
-            v["num"] = json!(b.tax[k]); v["max"] = json!(t.max); v["val"] = json!(trev[k]); v["hint"] = json!(t.hint); v["norm"] = json!(t.def); v["step"] = json!(if t.max <= 5.0 { 0.1 } else { 0.5 });
+            v["num"] = json!(b.tax[k]); v["max"] = json!(t.max); v["val"] = json!(trev[k]); v["hint"] = json!(if (tlr[k] - trev[k]).abs() > trev[k].abs() * 0.03 + 0.5 { format!("{} · когда люди и фирмы приспособятся: ${} в год", t.hint, fmt(tlr[k])) } else { t.hint.to_string() }); v["norm"] = json!(t.def); v["step"] = json!(if t.max <= 5.0 { 0.1 } else { 0.5 });
             v
         }).collect();
         let spend: Vec<Value> = spend.into_iter().enumerate().map(|(k, mut v)| {

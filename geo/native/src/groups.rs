@@ -12,9 +12,9 @@
 // - pensioners (below 35): protests (stability);
 // - the security services (below 25): a coup becomes possible.
 // Content groups help: investment, output, human capital.
-// The shadow economy: a tax burden above what people were used to (the start, +2 points of GDP) and an angry
-// business push activity out of sight over two to three years (up to 35 % of the tax base): high taxes first
-// bring money, then less and less.
+// The shadow economy: a tax burden above what people were used to (the start, +1 point of GDP), contributions
+// and the small-firm tax, and an angry business push activity out of sight over two to three years (up to 35 %
+// of the tax base), faster where institutions are weak: high taxes first bring money, then less and less.
 // A tax rise of more than ~1 % of GDP in a month: strikes and protests at once, business confidence falls.
 use crate::econ::{Budget, PP_LINES};
 use crate::sim::Sim;
@@ -131,11 +131,17 @@ impl Sim {
         d.sort_by(|a, c| a.1.partial_cmp(&c.1).unwrap_or(std::cmp::Ordering::Equal));
         ((60.0 + sum).clamp(0.0, 100.0), d)
     }
-    // the shadow economy heads for: the burden above what people were used to, an angry business
+    // the shadow economy heads for: the burden above what people were used to, an angry business. Schneider &
+    // Buehn (2018) and Medina & Schneider (IMF WP/18/17): the tax and social-security burden is the strongest
+    // driver, ~0.4 of a point of shadow output per point of burden where institutions are sound; weak rule of
+    // law and corruption make it two to three times that (Johnson, Kaufmann & Zoido-Lobaton 1998; Friedman et
+    // al. 2000). Contributions and the tax on small firms push work off the books most (informal employment)
     pub fn shadow_target(&self, b: &Budget, o: u16) -> f64 {
         let burden = self.tax_burden_gross(b, o);
         let biz = if b.gt0.is_empty() { 60.0 } else { b.grp[G_BIZ] };
-        (0.012 * (burden - b.burden0 - 2.0) + 0.004 * (40.0 - biz).max(0.0)).clamp(0.0, 0.35)
+        let weak = 1.0 + ((60.0 - self.g.nat[o as usize].stab) / 30.0).clamp(0.0, 2.0);
+        let informal = 0.1 * ((b.tax[7] - b.t0(7)).max(0.0) + (b.tax[3] - b.t0(3)).max(0.0));
+        ((0.004 * (burden - b.burden0 - 1.0) + 0.001 * informal) * weak + 0.004 * (40.0 - biz).max(0.0)).clamp(0.0, 0.35)
     }
     // a month of the shadow economy (every nation) and, for the player, of the groups, their deeds and events
     pub fn groups_month(&mut self, b: &mut Budget, o: u16) {
