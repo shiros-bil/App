@@ -1030,6 +1030,49 @@ impl Sim {
         b.loans.iter().filter(|l| l.region >= 0).map(|l| rent(l.region)).sum::<f64>()
             + self.g.conc.iter().filter(|c| self.g.owner.get(c[0] as usize) == Some(&p)).map(|c| rent(c[0])).sum::<f64>()
     }
+    // what a region pledged against a loan gives the creditor a year: its mining rent and a share of the taxes
+    // collected there (2 % of its GDP), so any region can be put up, a rich mining one for more
+    pub fn pledge_income(&self, r: usize) -> f64 {
+        self.g.rva.get(r).copied().unwrap_or(0.0) * 0.5 + self.g.gdp.get(r).copied().unwrap_or(0.0).max(0.0) * 0.02
+    }
+    // the most a lender gives against a region: five years of what it brings, at most a tenth of GDP
+    pub fn pledge_limit(&self, r: usize) -> f64 {
+        (self.pledge_income(r) * 5.0).min(self.income(self.g.player).max(1.0) * 0.1)
+    }
+    // a loan against a region: the player picks the region, the lender, the sum (tenths of a % of GDP, capped by
+    // what the region is worth) and the term
+    pub fn pledge_loan(&mut self, r: usize, lender: u16, amount: i64, years: i64) {
+        let p = self.g.player;
+        if self.bud(p).is_none() {
+            self.econ_init_all();
+        }
+        let Some(mut b) = self.bud(p).cloned() else { return };
+        b.migrate();
+        let gdp = self.income(p).max(1.0);
+        let lim = self.pledge_limit(r);
+        let v = if amount > 0 { (gdp * amount as f64 / 1000.0).min(lim) } else { lim };
+        if r >= self.g.owner.len() || self.g.owner[r] != p || lim <= 0.0 {
+            self.toast("Этот регион нельзя заложить");
+            return;
+        } else if b.loans.iter().any(|l| l.region == r as i64) {
+            self.toast("Этот регион уже в залоге");
+            return;
+        }
+        match self.lender_rate(lender, p) {
+            Err(why) => self.toast(why),
+            Ok(_) if self.g.nat[lender as usize].money < v => self.toast(format!("У {} нет столько свободных денег", self.nm(lender))),
+            Ok(_) => {
+                self.g.nat[lender as usize].money -= v;
+                self.take_loan(&mut b, 4, lender as i64, r as i64, v, years.clamp(1, 30));
+            }
+        }
+        b.rev = self.revenue(&b, p);
+        b.exp = self.spending(&b, p);
+        b.rate = self.interest_rate(&b, p);
+        b.interest = self.interest_total(&b, p);
+        self.set_bud(p, b);
+        self.dirty_ui = true;
+    }
     // what the army and divisions cost a year: the defence line never falls below it
     pub fn army_upkeep(&self, o: u16) -> f64 {
         let n = &self.g.nat[o as usize];
@@ -1810,10 +1853,9 @@ impl Sim {
             "coll" => {
                 let r = k as usize;
                 let lender = e as u16;
-                let rent = self.g.rva.get(r).copied().unwrap_or(0.0) * 0.5;
-                let v = (rent * 5.0).min(gdp * 0.1);
-                if r >= self.g.owner.len() || self.g.owner[r] != p || rent <= 0.0 {
-                    self.toast("В регионе нет ренты для залога");
+                let v = self.pledge_limit(r);
+                if r >= self.g.owner.len() || self.g.owner[r] != p || v <= 0.0 {
+                    self.toast("Этот регион нельзя заложить");
                 } else if b.loans.iter().any(|l| l.region == r as i64) {
                     self.toast("Рента этого региона уже в залоге");
                 } else {
@@ -1951,7 +1993,7 @@ impl Sim {
             1 => format!("Размещены еврооблигации на {} лет", years),
             2 => format!("Кредит от «{}» на {} лет", self.nm(lender as u16), years),
             3 => format!("МВФ дал кредит на {} лет: дефицит должен опуститься ниже 3% за два года", years),
-            _ => format!("Кредит от «{}» под залог ренты «{}» на {} лет", self.nm(lender as u16), self.rn[region as usize], years),
+            _ => format!("Кредит от «{}» под залог региона «{}» на {} лет", self.nm(lender as u16), self.rn[region as usize], years),
         };
         let msg = format!("{}: +${} под {:.1}%", what, crate::sim::fmt(amount), rate);
         self.add_log(msg.clone());
@@ -1987,7 +2029,10 @@ impl Sim {
         for c in self.g.conc.clone() {
             if self.g.owner.get(c[0] as usize) == Some(&p) {
                 let v = self.g.rva.get(c[0] as usize).copied().unwrap_or(0.0) * 0.5 / 12.0;
-                self.g.nat[c[1] as usize].money += v;
+                // and the share of the region's taxes, out of the treasury
+                let t = self.g.gdp.get(c[0] as usize).copied().unwrap_or(0.0).max(0.0) * 0.02 / 12.0;
+                self.g.nat[c[1] as usize].money += v + t;
+                self.g.nat[p as usize].money -= t;
             }
         }
         for i in done.into_iter().rev() {

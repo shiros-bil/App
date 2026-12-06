@@ -26,4 +26,5 @@ object Native {
     external fun zoomToNat(n: Int)
     external fun minimap(w: Int, h: Int): ByteArray
     external fun natmap(w: Int, h: Int): ByteArray
+    external fun natregs(w: Int, h: Int): ByteArray
 }

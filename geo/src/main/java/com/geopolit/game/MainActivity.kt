@@ -953,9 +953,6 @@ class MainActivity : Activity() {
     }
 
     // borrowing choices kept between redraws: amount (tenths of a % of GDP), term (years), the chosen lender
-    private var debtAmt = 20
-    private var debtTerm = 5
-    private var debtLender = -1
 
     // the debt: who holds it, every loan (repay or default), and where to borrow: bonds at home, eurobonds,
     // the IMF, a country, or a loan against a region's mining rent
@@ -990,71 +987,349 @@ class MainActivity : Activity() {
                 })
             }
         }, if (gridCols() >= 3) 3 else 2)
-        // borrowing: the amount (a tile opening the editor) and the term (chips), then where
-        val bk = card(c, "Взять в долг", if (d.optBoolean("defaulted")) "после дефолта ставки выше на несколько лет" else "сумма и срок для облигаций, МВФ и кредитов стран")
-        val amount = debtAmt / 10.0
-        tileGrid(bk, listOf(
-            editTile("Сумма займа", pctTxt(amount, "% ВВП"), C.TXT, "нажмите, чтобы изменить", "", amount / 10.0, "bamount") {
-                openEditor("Сумма займа", "в процентах ВВП; больше 2–3% за раз заметно поднимает ставку", amount, 0.5, 10.0, 0.5, 2.0, "обычно",
-                    { v -> pctTxt(v, "% ВВП") }, { v -> 1.0 - (v - 2.0).coerceAtLeast(0.0) / 8.0 }, emptyList(), "% ВВП") { v -> debtAmt = Math.round(v * 10).toInt(); stateScroll = stateSv?.scrollY ?: 0; fillState() }
-            },
-            u.col().apply {
-                background = u.bg(SCARD2, 14f, SLINE); setPadding(u.dp(12), u.dp(10), u.dp(10), u.dp(10))
-                addView(u.text("Срок", 12f, C.MUT))
-                val terms = listOf(1, 3, 5, 10, 20)
-                val bar = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(6), 0, 0) }
-                for (t in terms) bar.addView(chip("$t " + if (t == 1) "год" else if (t < 5) "года" else "лет", t == debtTerm, "bterm_${terms.indexOf(t)}") { debtTerm = t; stateScroll = stateSv?.scrollY ?: 0; fillState() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(5) })
-                addView(HorizontalScrollView(this@MainActivity).apply { isHorizontalScrollBarEnabled = false; addView(bar) })
-            }), 2)
-        fun offer(title: String, sub: String, rate: String, desc: String, onClick: () -> Unit) = cell {
-            addView(u.text(title, 13f, C.TXT, true).apply { maxLines = 2 })
-            addView(u.text(rate, 20f, C.GOLD, true).apply { setPadding(0, u.dp(4), 0, u.dp(2)) })
-            addView(u.text(sub, 11f, C.MUT).apply { maxLines = 3; setPadding(0, 0, 0, u.dp(8)) })
-            addView(btn("Взять ${pctTxt(amount, "% ВВП")}", C.ACC, Color.WHITE, desc) { onClick() })
-        }
-        tileGrid(bk, listOf(
-            offer("Облигации внутреннего займа", "покупают население и банки; меньше частных инвестиций", d.optString("dom"), "bdom") { stateCmd("bdom", debtAmt.toLong(), debtTerm.toLong()) },
-            offer("Еврооблигации", "мировой рынок; закрыт под санкциями и после дефолта", d.optString("euro"), "beuro") { stateCmd("beuro", debtAmt.toLong(), debtTerm.toLong()) },
-            offer("Кредит МВФ", "дёшево, до 10% ВВП; дефицит должен упасть ниже 3% за два года", d.optString("imf"), "bimf") { stateCmd("bimf", debtAmt.toLong(), minOf(debtTerm, 10).toLong()) }
-        ), 3)
-        // countries: a card each; the chosen one is also the lender for a pledge
-        val lenders = d.optJSONArray("lenders") ?: JSONArray()
-        val ck = card(c, "Кредиты стран", "ставка зависит от отношений; выбранная страна будет кредитором и для займа под залог")
-        tileGrid(ck, (0 until lenders.length()).map { i ->
-            val l = lenders.getJSONObject(i)
-            val o = l.optInt("o"); val ok = l.optBoolean("ok"); val sel = o == debtLender
-            u.col().apply {
-                background = if (sel) u.bg(Color.argb(50, 76, 141, 255), 12f, Color.argb(160, 76, 141, 255)) else u.bg(SCARD2, 12f, Color.TRANSPARENT)
-                setPadding(u.dp(10), u.dp(9), u.dp(10), u.dp(10))
-                addView(LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                    addView(u.flag(l.optString("flag"), 27, 18)); addView(u.space(8, 1))
-                    addView(u.text(l.optString("name"), 13f, C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f))
-                })
-                if (ok) {
-                    addView(u.text(l.optString("rate"), 17f, C.GOLD, true).apply { setPadding(0, u.dp(4), 0, 0) })
-                    addView(u.text("в казне " + l.optString("cash"), 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(8)) })
-                    addView(btn("Взять", C.ACC, Color.WHITE, "bcountry_$o") { stateCmd2("bcountry", o.toLong(), debtTerm.toLong(), debtAmt.toString()) })
-                    setOnClickListener { debtLender = o; stateScroll = stateSv?.scrollY ?: 0; fillState() }
-                } else addView(u.text(l.optString("rate"), 11.5f, Color.rgb(255, 130, 120)).apply { maxLines = 3; setPadding(0, u.dp(4), 0, 0) })
+        // borrowing: one button opening the loan window (who lends, how much, for how long, against what)
+        val bk = card(c, "Взять в долг", if (d.optBoolean("defaulted")) "после дефолта ставки выше на несколько лет" else "облигации, МВФ или кредит любой страны — можно под залог региона")
+        bk.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            fun rate(t: String, v: String) = u.col().apply {
+                setPadding(0, 0, u.dp(18), 0)
+                addView(u.text(t, 11f, C.MUT)); addView(u.text(v, 15f, C.GOLD, true))
             }
+            addView(rate("Облигации", d.optString("dom")))
+            addView(rate("Еврооблигации", d.optString("euro")))
+            addView(rate("МВФ", d.optString("imf")))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(u.button("Новый займ", "plus", null, "p") { loanData = d; loanRegion = -1; loanIds = null; showLoan() }, LinearLayout.LayoutParams(u.dp(190), u.dp(50)))
         })
-        // pledges
-        val pl = d.optJSONArray("pledges") ?: JSONArray()
-        if (pl.length() > 0) {
-            val pk = card(c, "Кредит под залог сырьевой ренты", "дешевле на 2 п.п.; рента региона идёт кредитору, пока долг не выплачен, а при дефолте — навсегда")
-            if (debtLender < 0) pk.addView(u.text("Сначала выберите страну-кредитора выше", 12f, C.GOLD).apply { setPadding(0, 0, 0, u.dp(6)) })
-            tileGrid(pk, (0 until pl.length()).map { i ->
-                val r = pl.getJSONObject(i); val busy = r.optBoolean("busy")
-                cell {
-                    addView(u.text(r.optString("name"), 13f, C.TXT, true).apply { maxLines = 2 })
-                    addView(u.text("можно взять " + r.optString("loan"), 15f, C.GOLD, true).apply { setPadding(0, u.dp(3), 0, 0) })
-                    addView(u.text("рента " + r.optString("rent"), 11f, C.MUT).apply { setPadding(0, 0, 0, u.dp(8)) })
-                    if (busy) addView(u.text("в залоге", 12f, C.MUT, true))
-                    else if (debtLender >= 0) addView(btn("Заложить", C.ACC, Color.WHITE, "bcoll_" + r.optInt("r")) { stateCmd2("bcoll", r.optLong("r"), debtTerm.toLong(), debtLender.toString()) })
-                }
+    }
+
+    // ---------------- the loan window ----------------
+    // who lends (0 bonds at home, 1 eurobonds, 2 the IMF, 3 a country), the country, the sum (tenths of a % of
+    // GDP), the term (years), a pledge (a region, picked on the map), the search over countries, which pane the
+    // right side shows (0 countries, 1 the map)
+    private var loanData: JSONObject? = null
+    private var loanView: View? = null
+    private var loanSrc = 3
+    private var loanLender = -1
+    private var loanAmt = 20
+    private var loanTerm = 5
+    private var loanPledge = false
+    private var loanRegion = -1
+    private var loanQuery = ""
+    private var loanPane = 0
+    private var loanIds: IntArray? = null
+    private val LW = 640; private val LH = 400
+    private fun closeLoan() { loanView?.let { root.removeView(it) }; loanView = null }
+    private fun showLoan() {
+        val d = loanData ?: return
+        val keepScroll = (loanView?.findViewWithTag<ScrollView>("loan_left"))?.scrollY ?: 0
+        val keepList = (loanView?.findViewWithTag<ScrollView>("loan_list"))?.scrollY ?: 0
+        closeLoan()
+        val gdp = d.optDouble("gdpv", 1.0)
+        val lenders = d.optJSONArray("lenders") ?: JSONArray()
+        val pledges = d.optJSONArray("pledges") ?: JSONArray()
+        val lender = (0 until lenders.length()).map { lenders.getJSONObject(it) }.firstOrNull { it.optInt("o") == loanLender }
+        val preg = (0 until pledges.length()).map { pledges.getJSONObject(it) }.firstOrNull { it.optInt("r") == loanRegion }
+        val pledging = loanSrc == 3 && loanPledge
+        // the most this source gives (tenths of a % of GDP)
+        val maxAmt = when {
+            pledging && preg != null -> maxOf(1, Math.floor(preg.optDouble("limv") / gdp * 1000).toInt())
+            loanSrc == 3 && lender != null && lender.optBoolean("ok") -> maxOf(1, minOf(100, Math.floor(lender.optDouble("cashv") / gdp * 1000).toInt()))
+            else -> 100
+        }
+        val amt = loanAmt.coerceIn(1, maxOf(1, maxAmt))
+        val sum = gdp * amt / 1000.0
+        val term = if (loanSrc == 2) minOf(loanTerm, 10) else loanTerm
+        val rate: Double? = when (loanSrc) {
+            0 -> d.optDouble("domv")
+            1 -> d.optDouble("eurov").takeIf { it >= 0 }
+            2 -> 2.5
+            else -> lender?.takeIf { it.optBoolean("ok") }?.optDouble("ratev")?.let { if (pledging) maxOf(1.0, it - 2.0) else it }
+        }
+        val why: String? = when {
+            loanSrc == 1 && rate == null -> "Мировые рынки закрыты: санкции или недавний дефолт"
+            loanSrc == 3 && lender == null -> "Выберите страну-кредитора"
+            loanSrc == 3 && !lender!!.optBoolean("ok") -> lender.optString("rate")
+            pledging && preg == null -> "Нажмите на регион на карте, чтобы заложить его"
+            pledging && preg!!.optBoolean("busy") -> "Этот регион уже в залоге"
+            else -> null
+        }
+
+        val dim = FrameLayout(this).apply { setBackgroundColor(Color.argb(170, 0, 0, 0)); isClickable = true; setOnClickListener { closeLoan() } }
+        val panel = u.col().apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(24, 34, 60), Color.rgb(13, 19, 36))).apply {
+                cornerRadius = u.dp(20).toFloat(); setStroke(u.dp(1), Color.argb(90, 140, 170, 220))
+            }
+            setPadding(u.dp(18), u.dp(14), u.dp(18), u.dp(14)); isClickable = true; elevation = u.dp(16).toFloat()
+        }
+        // heading
+        panel.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(FrameLayout(this@MainActivity).apply {
+                background = u.bg(Color.argb(50, 242, 193, 78), 12f, Color.TRANSPARENT)
+                addView(u.icon("coins", C.GOLD, 20), FrameLayout.LayoutParams(u.dp(20), u.dp(20), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(u.dp(40), u.dp(40)))
+            addView(u.col().apply {
+                setPadding(u.dp(12), 0, 0, 0)
+                addView(u.text("Новый займ", 18f, C.TXT, true))
+                addView(u.text("госдолг сейчас ${d.optString("total")}", 11.5f, C.MUT))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(FrameLayout(this@MainActivity).apply {
+                addView(u.icon("x", C.TXT, 18), FrameLayout.LayoutParams(u.dp(18), u.dp(18), Gravity.CENTER))
+                background = u.bg(Color.argb(34, 255, 255, 255), 14f, Color.TRANSPARENT); contentDescription = "loan_close"
+                setOnClickListener { closeLoan() }
+            }, LinearLayout.LayoutParams(u.dp(40), u.dp(40)))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(12) })
+
+        fun head(t: String) = u.text(t, 12f, C.GOLD, true).apply { setPadding(0, u.dp(12), 0, u.dp(6)) }
+        // ---- the left side: source, sum, term, pledge, the total
+        val left = u.col()
+        left.addView(u.text("Кто даёт", 12f, C.GOLD, true).apply { setPadding(0, 0, 0, u.dp(6)) })
+        fun src(i: Int, title: String, sub: String, r: String): View = u.col().apply {
+            val on = i == loanSrc
+            background = if (on) u.bg(Color.argb(60, 76, 141, 255), 12f, Color.argb(200, 76, 141, 255)) else u.bg(SCARD2, 12f, Color.TRANSPARENT)
+            setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8))
+            addView(u.text(title, 12.5f, C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+            addView(u.text(r, 15f, C.GOLD, true))
+            addView(u.text(sub, 10.5f, C.MUT).apply { maxLines = 2 })
+            contentDescription = "loan_src_$i"
+            setOnClickListener { loanSrc = i; if (i == 3 && loanLender < 0) loanPane = 0; showLoan() }
+        }
+        tileGrid(left, listOf(
+            src(0, "Облигации", "население и банки", d.optString("dom")),
+            src(1, "Еврооблигации", "мировой рынок", d.optString("euro")),
+            src(2, "МВФ", "до 10% ВВП, условие по дефициту", d.optString("imf")),
+            src(3, "Страна", lender?.optString("name") ?: "любая страна мира", lender?.takeIf { it.optBoolean("ok") }?.optString("rate") ?: "—"),
+        ), 2)
+        if (loanSrc == 3) {
+            left.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(8), 0, 0)
+                if (lender != null) { addView(u.flag(lender.optString("flag"), 27, 18)); addView(u.space(8, 1)) }
+                addView(u.text(lender?.optString("name") ?: "Страна не выбрана", 13f, if (lender != null) C.TXT else C.MUT, true), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(chip(if (loanPane == 0) "Список стран" else "Сменить страну", loanPane == 0, "loan_pick_lender") { loanPane = 0; showLoan() })
             })
         }
+        // the sum
+        left.addView(head("Сумма"))
+        val big = u.text("", 22f, C.TXT, true)
+        val small = u.text("", 11.5f, C.MUT)
+        fun sumText(a: Int) { big.text = money(gdp * a / 1000.0); small.text = pctTxt(a / 10.0, "% ВВП") + if (maxAmt < 100) " · можно до " + money(gdp * maxAmt / 1000.0) else "" }
+        sumText(amt)
+        left.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM
+            addView(big); addView(u.space(10, 1)); addView(small, LinearLayout.LayoutParams(0, -2, 1f).apply { bottomMargin = u.dp(3) })
+        })
+        val top = maxOf(1.0, maxAmt / 10.0)
+        left.addView(SliderView(this, 0.1, maxOf(top, 0.2), amt / 10.0, 0.1, minOf(2.0, top), { v -> 1.0 - (v - 2.0).coerceAtLeast(0.0) / 8.0 },
+            { v -> sumText(Math.round(v * 10).toInt()) }, { v -> loanAmt = Math.round(v * 10).toInt().coerceAtLeast(1); showLoan() }).apply { contentDescription = "loan_amount" },
+            LinearLayout.LayoutParams(-1, u.dp(40)))
+        // the term
+        left.addView(head("Срок"))
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (t in listOf(1, 3, 5, 10, 15, 20, 30)) {
+            if (loanSrc == 2 && t > 10) continue
+            bar.addView(chip("$t " + if (t == 1) "год" else if (t < 5) "года" else "лет", t == term, "loan_term_$t") { loanTerm = t; showLoan() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(5) })
+        }
+        left.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) })
+        // the pledge
+        if (loanSrc == 3) {
+            left.addView(head("Залог"))
+            left.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(chip("Без залога", !loanPledge, "loan_nopledge") { loanPledge = false; loanPane = 0; showLoan() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(6) })
+                addView(chip("Регион в залог · −2 п.п.", loanPledge, "loan_pledge") { loanPledge = true; if (loanLender >= 0) loanPane = 1; showLoan() })
+            })
+            if (loanPledge) left.addView(u.text(if (preg != null) "Залог: ${preg.optString("name")} — кредитору ${preg.optString("rent")}" else "Выберите регион на карте",
+                12f, if (preg != null) C.TXT else C.GOLD).apply { setPadding(0, u.dp(6), 0, 0) })
+            if (loanPledge && loanLender >= 0 && loanPane == 0) left.addView(chip("Открыть карту регионов", false, "loan_map") { loanPane = 1; showLoan() }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = u.dp(6) })
+        }
+        // the total
+        val tot = u.col().apply {
+            background = u.bg(Color.argb(40, 0, 0, 0), 14f, SLINE); setPadding(u.dp(14), u.dp(12), u.dp(14), u.dp(12))
+        }
+        fun line(a: String, b: String, col: Int = C.TXT) = tot.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, u.dp(2), 0, u.dp(2))
+            addView(u.text(a, 12.5f, C.MUT), LinearLayout.LayoutParams(0, -2, 1f)); addView(u.text(b, 12.5f, col, true))
+        })
+        val months = term * 12
+        if (rate != null) {
+            line("Ставка", String.format(java.util.Locale.US, "%.1f%% годовых", rate).replace('.', ','), C.GOLD)
+            line("Первый платёж в месяц", money(sum / months + sum * rate / 100.0 / 12.0))
+            line("Переплата за весь срок", money(sum * rate / 100.0 * (months + 1) / 24.0), Color.rgb(255, 150, 120))
+        }
+        line("Срок", "$months мес.")
+        if (why != null) tot.addView(u.text(why, 12f, Color.rgb(255, 150, 120)).apply { setPadding(0, u.dp(6), 0, 0) })
+        tot.addView(u.button("Взять ${money(sum)}", null, null, if (why == null) "go" else "", why == null) {
+            when (loanSrc) {
+                0 -> Native.cmd("bdom", amt.toLong(), term.toLong(), "")
+                1 -> Native.cmd("beuro", amt.toLong(), term.toLong(), "")
+                2 -> Native.cmd("bimf", amt.toLong(), term.toLong(), "")
+                else -> if (pledging) Native.cmd("bpledge", loanRegion.toLong(), term.toLong(), "$loanLender,$amt")
+                    else Native.cmd("bcountry", loanLender.toLong(), term.toLong(), amt.toString())
+            }
+            closeLoan(); stateScroll = stateSv?.scrollY ?: 0; fillState(); refreshHudOnly()
+        }.apply { contentDescription = "loan_take" }, LinearLayout.LayoutParams(-1, u.dp(50)).apply { topMargin = u.dp(10) })
+        left.addView(tot, LinearLayout.LayoutParams(-1, -2).apply { topMargin = u.dp(14) })
+
+        // ---- the right side: countries, the map, or what the source is
+        val right = u.col()
+        when {
+            loanSrc == 3 && loanPane == 1 && loanPledge -> loanMap(right, pledges)
+            loanSrc == 3 -> loanCountries(right, lenders, keepList)
+            else -> {
+                val (t, lines) = when (loanSrc) {
+                    0 -> "Облигации внутреннего займа" to listOf("Покупают население и банки вашей страны", "Ставка — рыночная, растёт с долгом и дефицитом", "Отвлекают деньги от частных инвестиций: рост чуть медленнее")
+                    1 -> "Еврооблигации" to listOf("Деньги мирового рынка, обычно дешевле внутренних", "Бедной стране дороже, под санкциями — закрыты", "После дефолта рынок закрыт на три года")
+                    else -> "Кредит МВФ" to listOf("Самая низкая ставка — 2,5% годовых", "Не больше 10% ВВП на все кредиты МВФ", "Условие: дефицит ниже 3% через два года, иначе ставка +3 п.п.", "Если Запад против вас — откажут")
+                }
+                right.addView(u.col().apply {
+                    background = u.bg(SCARD2, 16f, Color.TRANSPARENT); setPadding(u.dp(18), u.dp(16), u.dp(18), u.dp(16))
+                    addView(u.text(t, 16f, C.TXT, true).apply { setPadding(0, 0, 0, u.dp(10)) })
+                    for (x in lines) addView(u.text("▸ $x", 13f, C.TXT).apply { setPadding(0, u.dp(3), 0, u.dp(3)) })
+                    addView(u.text("Нужен кредит другой страны или под залог региона — выберите «Страна».", 12f, C.MUT).apply { setPadding(0, u.dp(12), 0, 0) })
+                })
+            }
+        }
+
+        val wide = root.width > u.dp(760)
+        if (wide) {
+            panel.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(ScrollView(this@MainActivity).apply { tag = "loan_left"; isVerticalScrollBarEnabled = false; addView(left); post { scrollTo(0, keepScroll) } },
+                    LinearLayout.LayoutParams(0, -1, 0.95f).apply { rightMargin = u.dp(16) })
+                addView(right, LinearLayout.LayoutParams(0, -1, 1.15f))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+        } else {
+            panel.addView(ScrollView(this).apply {
+                tag = "loan_left"; isVerticalScrollBarEnabled = false
+                addView(u.col().apply { addView(left); addView(right, LinearLayout.LayoutParams(-1, u.dp(440)).apply { topMargin = u.dp(14) }) })
+                post { scrollTo(0, keepScroll) }
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        dim.addView(panel, FrameLayout.LayoutParams(minOf(u.dp(1180), root.width - u.dp(24)), root.height - u.dp(24), Gravity.CENTER))
+        root.addView(dim, FrameLayout.LayoutParams(-1, -1))
+        loanView = dim
+    }
+    // every country of the world: search, then a line each with its flag, rate (or why it will not lend) and
+    // free money
+    private fun loanCountries(right: LinearLayout, lenders: JSONArray, keep: Int) {
+        val list = u.col()
+        fun fill(q: String) {
+            list.removeAllViews()
+            val qq = q.trim().lowercase()
+            var n = 0
+            for (i in 0 until lenders.length()) {
+                val l = lenders.getJSONObject(i)
+                if (qq.isNotEmpty() && !l.optString("name").lowercase().contains(qq)) continue
+                n++
+                val o = l.optInt("o"); val ok = l.optBoolean("ok"); val on = o == loanLender
+                list.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    setPadding(u.dp(10), u.dp(8), u.dp(12), u.dp(8))
+                    background = if (on) u.bg(Color.argb(60, 76, 141, 255), 10f, Color.argb(200, 76, 141, 255)) else u.bg(if (n % 2 == 0) Color.argb(14, 255, 255, 255) else Color.TRANSPARENT, 10f, Color.TRANSPARENT)
+                    addView(u.flag(l.optString("flag"), 30, 20)); addView(u.space(10, 1))
+                    addView(u.col().apply {
+                        addView(u.text(l.optString("name"), 13.5f, if (ok) C.TXT else C.MUT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                        if (!ok) addView(u.text(l.optString("rate"), 11f, Color.rgb(255, 140, 120)).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                        else addView(u.text("в казне " + l.optString("cash"), 11f, C.MUT))
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (ok) addView(u.text(l.optString("rate"), 15f, C.GOLD, true))
+                    alpha = if (ok) 1f else 0.6f
+                    contentDescription = "loan_lender_$o"
+                    setOnClickListener { if (ok) { loanLender = o; loanSrc = 3; if (loanPledge) loanPane = 1; showLoan() } }
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(2) })
+            }
+            if (n == 0) list.addView(u.text("Ничего не найдено", 12.5f, C.MUT).apply { setPadding(u.dp(10), u.dp(10), 0, 0) })
+        }
+        right.addView(u.text("Страна-кредитор", 12f, C.GOLD, true).apply { setPadding(0, 0, 0, u.dp(6)) })
+        right.addView(EditText(this).apply {
+            hint = "Поиск страны"; setHintTextColor(C.MUT); setTextColor(C.TXT); setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = u.bg(SCARD2, 12f, SLINE); setPadding(u.dp(14), u.dp(9), u.dp(14), u.dp(9)); setSingleLine(true)
+            setText(loanQuery); contentDescription = "loan_search"
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: Editable?) { loanQuery = e?.toString() ?: ""; fill(loanQuery) }
+            })
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(8) })
+        fill(loanQuery)
+        right.addView(ScrollView(this).apply { tag = "loan_list"; isVerticalScrollBarEnabled = false; addView(list); post { scrollTo(0, keep) } }, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+    // the country's map for a pledge, and what the picked region holds
+    private fun loanMap(right: LinearLayout, pledges: JSONArray) {
+        val ids = loanIds ?: try {
+            val b = Native.natregs(LW, LH)
+            IntArray(LW * LH).also { java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(it) }
+        } catch (_: Throwable) { IntArray(LW * LH) { -1 } }
+        loanIds = ids
+        val value = HashMap<Int, Double>(); val busy = HashSet<Int>()
+        for (i in 0 until pledges.length()) { val p = pledges.getJSONObject(i); value[p.optInt("r")] = p.optDouble("val"); if (p.optBoolean("busy")) busy.add(p.optInt("r")) }
+        right.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, u.dp(6))
+            addView(u.text("Регион в залог — нажмите на карту", 12f, C.GOLD, true), LinearLayout.LayoutParams(0, -2, 1f))
+            // the legend: little → a lot, pledged
+            addView(u.text("мало", 10.5f, C.MUT)); addView(u.space(4, 1))
+            addView(View(this@MainActivity).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(36, 64, 120), Color.rgb(36, 132, 150), Color.rgb(70, 178, 110), Color.rgb(242, 193, 78))).apply { cornerRadius = u.dp(3).toFloat() }
+            }, LinearLayout.LayoutParams(u.dp(70), u.dp(7)))
+            addView(u.space(4, 1)); addView(u.text("много", 10.5f, C.MUT)); addView(u.space(10, 1))
+            addView(View(this@MainActivity).apply { background = u.bg(Color.rgb(120, 58, 62), 3f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(10), u.dp(10)))
+            addView(u.space(4, 1)); addView(u.text("в залоге", 10.5f, C.MUT))
+        })
+        right.addView(PledgeMapView(this, ids, LW, LH, value, busy, loanRegion) { r -> loanRegion = r; showLoan() }.apply { contentDescription = "loan_map_view" },
+            LinearLayout.LayoutParams(-1, 0, 1.25f))
+        // the picked region: what it is, what it raises, what lies in it
+        val info = u.col().apply { setPadding(0, u.dp(10), 0, 0) }
+        val ri = if (loanRegion >= 0) try { JSONObject(Native.cmd("pledgeinfo", loanRegion.toLong(), 0, "")) } catch (_: Throwable) { null } else null
+        if (ri == null || !ri.has("name")) {
+            // the richest regions as quick picks
+            info.addView(u.text("Самые ценные для залога", 12f, C.MUT, true).apply { setPadding(0, 0, 0, u.dp(6)) })
+            val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until minOf(8, pledges.length())) {
+                val p = pledges.getJSONObject(i); if (p.optBoolean("busy")) continue
+                bar.addView(chip(p.optString("name") + " · " + p.optString("loan"), false, "loan_reg_" + p.optInt("r")) { loanRegion = p.optInt("r"); showLoan() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(6) })
+            }
+            info.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bar) })
+        } else {
+            info.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(u.col().apply {
+                    addView(u.text(ri.optString("name"), 16f, C.TXT, true))
+                    addView(u.text("население ${ri.optString("pop")} · ВВП ${ri.optString("gdp")} · рента ${ri.optString("rent")}", 11.5f, C.MUT))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(u.col().apply {
+                    gravity = Gravity.END
+                    addView(u.text("можно занять", 10.5f, C.MUT).apply { gravity = Gravity.END })
+                    addView(u.text(if (ri.optBoolean("busy")) "в залоге" else ri.optString("limit"), 17f, if (ri.optBoolean("busy")) Color.rgb(255, 140, 120) else C.GOLD, true).apply { gravity = Gravity.END })
+                    addView(u.text("кредитору " + ri.optString("income"), 10.5f, C.MUT).apply { gravity = Gravity.END })
+                })
+            })
+            val res = ri.optJSONArray("res") ?: JSONArray()
+            val main = (0 until res.length()).map { res.getJSONArray(it) }.filter { it.optInt(2) == 0 }
+            val build = (0 until res.length()).map { res.getJSONArray(it) }.filter { it.optInt(2) == 1 }
+            info.addView(u.text("Ресурсы", 12f, C.GOLD, true).apply { setPadding(0, u.dp(10), 0, u.dp(4)) })
+            if (main.isEmpty()) info.addView(u.text("Ценных полезных ископаемых нет — залог держится на налогах региона", 12f, C.MUT))
+            else {
+                val cells = main.take(12).map { x ->
+                    u.col().apply {
+                        background = u.bg(SCARD2, 10f, Color.TRANSPARENT); setPadding(u.dp(10), u.dp(6), u.dp(10), u.dp(7))
+                        addView(u.text(x.optString(0), 11.5f, C.MUT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                        addView(u.text(x.optString(1), 13.5f, C.TXT, true).apply { maxLines = 1 })
+                    }
+                }
+                tileGrid(info, cells, 3)
+            }
+            if (build.isNotEmpty()) info.addView(u.text("Стройматериалы: " + build.joinToString(" · ") { it.optString(0).lowercase() + " " + it.optString(1) }, 11f, C.MUT).apply { setPadding(0, u.dp(6), 0, 0) })
+            val deps = ri.optJSONArray("deps") ?: JSONArray()
+            if (deps.length() > 0) {
+                info.addView(u.text("Месторождения", 12f, C.GOLD, true).apply { setPadding(0, u.dp(10), 0, u.dp(4)) })
+                for (j in 0 until minOf(6, deps.length())) {
+                    val x = deps.getJSONArray(j)
+                    info.addView(u.text("▸ ${x.optString(0)} — ${x.optString(1).lowercase()}" + (x.optString(2).takeIf { it.isNotEmpty() }?.let { ", $it" } ?: ""), 12f, C.TXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                }
+            }
+        }
+        right.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(info) }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     private fun stateCmd2(c: String, a: Long, b: Long, s: String) {
         Native.cmd(c, a, b, s)
@@ -3362,6 +3637,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            loanView != null -> closeLoan()
             modal != null -> { if (started || inMenu) closeModal() }
             stateView != null -> closeState()
             setView != null -> (setBack ?: { closeSettings() })()

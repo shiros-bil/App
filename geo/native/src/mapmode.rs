@@ -501,13 +501,11 @@ impl App {
     // the player's country alone, for the overview: its land in its colour, neighbours dim, water clear; the
     // frame is the country's extent with a margin (a country across the date line is taken from the side where
     // it is compact)
-    pub fn natmap(&self, w: usize, h: usize) -> Vec<u8> {
-        let (w, h) = (w.clamp(16, 1024), h.clamp(16, 1024));
+    fn nat_frame(&self, w: usize, h: usize) -> Option<(f32, f32, f32, f32)> {
         let p = if self.started { self.s.g.player } else { 0 };
         let regs: Vec<u32> = self.s.terr(p).clone();
-        let mut px = vec![0u8; w * h * 4];
         if regs.is_empty() {
-            return px;
+            return None;
         }
         let mw = crate::topo::MW;
         // the main body: land-connected own regions around the most populous one (overseas lands and
@@ -554,6 +552,14 @@ impl App {
         } else {
             sy = sx / aspect;
         }
+        Some((cx, cy, sx, sy))
+    }
+
+    pub fn natmap(&self, w: usize, h: usize) -> Vec<u8> {
+        let (w, h) = (w.clamp(16, 1024), h.clamp(16, 1024));
+        let p = if self.started { self.s.g.player } else { 0 };
+        let mut px = vec![0u8; w * h * 4];
+        let Some((cx, cy, sx, sy)) = self.nat_frame(w, h) else { return px };
         let nd = &self.w.nations[p as usize];
         let c = nat_color(p as usize, &nd.iso, &nd.e);
         let mut own = vec![0u8; w * h];
@@ -593,6 +599,33 @@ impl App {
             }
         }
         px
+    }
+    // the player's country as a grid of regions for the pledge map: per pixel a little-endian i32, the region
+    // (own land), -2 another country's land, -1 water; framed like natmap
+    pub fn natregs(&self, w: usize, h: usize) -> Vec<u8> {
+        let (w, h) = (w.clamp(16, 1024), h.clamp(16, 1024));
+        let p = if self.started { self.s.g.player } else { 0 };
+        let mut out = vec![0u8; w * h * 4];
+        let fr = self.nat_frame(w, h);
+        for j in 0..h {
+            for i in 0..w {
+                let mut v: i32 = -1;
+                if let Some((cx, cy, sx, sy)) = fr {
+                    let my = cy - sy / 2.0 + (j as f32 + 0.5) / h as f32 * sy;
+                    let mx = cx - sx / 2.0 + (i as f32 + 0.5) / w as f32 * sx;
+                    if my >= 0.0 && my < crate::topo::MH {
+                        let ci = self.s.cell_at(mx, my);
+                        let rg = self.w.reg[ci];
+                        if rg != 0 {
+                            let r = rg as usize - 1;
+                            v = if self.started && self.s.g.owner.get(r) == Some(&p) { r as i32 } else { -2 };
+                        }
+                    }
+                }
+                out[(j * w + i) * 4..(j * w + i) * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        out
     }
     // minimap: the world as w x h RGBA in the current map mode, borders between nations a little darker
     pub fn minimap(&self, w: usize, h: usize) -> Vec<u8> {

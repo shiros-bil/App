@@ -1332,17 +1332,21 @@ impl App {
         let market_rate = s.interest_rate(&b, p);
         let mut big: Vec<u16> = s.nations();
         big.sort_by(|a, c| s.income(*c).partial_cmp(&s.income(*a)).unwrap_or(std::cmp::Ordering::Equal));
-        let lenders: Vec<Value> = big.iter().filter(|&&o| o != p).take(14).map(|&o| {
+        let lenders: Vec<Value> = big.iter().filter(|&&o| o != p).map(|&o| {
             match s.lender_rate(o, p) {
-                Ok(r) => json!({"o":o,"name":s.nm(o),"flag":self.flag(o),"rate":format!("{:.1}%", r).replace('.', ","),"ok":true,"cash":format!("${}", fmt(s.g.nat[o as usize].money.max(0.0)))}),
+                Ok(r) => json!({"o":o,"name":s.nm(o),"flag":self.flag(o),"rate":format!("{:.1}%", r).replace('.', ","),"ratev":r,"ok":true,"cash":format!("${}", fmt(s.g.nat[o as usize].money.max(0.0))),"cashv":s.g.nat[o as usize].money.max(0.0)}),
                 Err(why) => json!({"o":o,"name":s.nm(o),"flag":self.flag(o),"rate":why,"ok":false,"cash":""}),
             }
         }).collect();
-        let mut rents: Vec<(u32, f64)> = s.terr(p).iter().map(|&r| (r, s.g.rva.get(r as usize).copied().unwrap_or(0.0) * 0.5)).filter(|x| x.1 > 1.0).collect();
-        rents.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let pledges: Vec<Value> = rents.iter().take(8).map(|&(r, v)| {
-            let busy = b.loans.iter().any(|l| l.region == r as i64);
-            json!({"r":r,"name":s.rn[r as usize],"rent":format!("${} в год", fmt(v)),"loan":format!("${}", fmt((v * 5.0).min(gdp * 0.1))),"busy":busy})
+        // every own region can be pledged: what it brings the creditor a year, the most it can raise, and how
+        // rich it is against the others (for the map's colour)
+        let regs: Vec<u32> = s.terr(p).iter().copied().filter(|&r| s.g.owner.get(r as usize) == Some(&p)).collect();
+        let top = regs.iter().map(|&r| s.pledge_limit(r as usize)).fold(0.0f64, f64::max).max(1e-9);
+        let mut pl: Vec<(u32, f64)> = regs.iter().map(|&r| (r, s.pledge_limit(r as usize))).collect();
+        pl.sort_by(|a, c| c.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let pledges: Vec<Value> = pl.iter().map(|&(r, lim)| {
+            let busy = b.loans.iter().any(|l| l.region == r as i64) || s.g.conc.iter().any(|c| c[0] == r as i64);
+            json!({"r":r,"name":s.rn[r as usize],"rent":format!("${} в год", fmt(s.pledge_income(r as usize))),"loan":format!("${}", fmt(lim)),"limv":lim,"val":lim / top,"busy":busy})
         }).collect();
         let creditors = {
             let mut m: Vec<(String, f64)> = vec![("Старый рыночный долг".into(), b.market_debt())];
@@ -1355,7 +1359,7 @@ impl App {
         let debt_info = json!({"loans":loans,"lenders":lenders,"pledges":pledges,"creditors":creditors,
             "dom":format!("{:.1}%", market_rate).replace('.', ","),
             "euro":if b.sanc > 0.3 || b.default_until > s.g.day { "закрыты".to_string() } else { format!("{:.1}%", (market_rate - 0.5 + b.sanc * 10.0 + if s.gdp_pc(p) < 10000.0 { 1.5 } else { 0.0 }).max(0.8)).replace('.', ",") },
-            "imf":"2,5%","defaulted":b.default_until > s.g.day,"total":format!("${}", fmt(b.debt))});
+            "imf":"2,5%","domv":market_rate,"eurov":if b.sanc > 0.3 || b.default_until > s.g.day { -1.0 } else { (market_rate - 0.5 + b.sanc * 10.0 + if s.gdp_pc(p) < 10000.0 { 1.5 } else { 0.0 }).max(0.8) },"gdpv":gdp,"defaulted":b.default_until > s.g.day,"total":format!("${}", fmt(b.debt))});
         let presets = json!(["Сбалансированный", "Социальное государство", "Военная экономика", "Рост и инвестиции", "Жёсткая экономия"]);
         json!({"rows":rows,"kpi":kpi,"hist":hist,"market":market,"debtinfo":debt_info,"social":social,"socrows":soc_rows,"groups":groups,"events":events,"shadow":b.shadow * 100.0,"budget":{"taxes":taxes,"spend":spend,"factors":factors,"presets":presets,
           "revv":rev,"expv":exp,"intv":interest,"balv":bal,"debtpct":dg,"burden":s.tax_burden(&b, p),
@@ -1888,6 +1892,26 @@ impl App {
             "bimf" => self.s.budget_cmd3("imf", 0, a, b),
             "bcountry" => self.s.budget_cmd3("country", a, b, sarg.parse().unwrap_or(10)),
             "bcoll" => self.s.budget_cmd3("coll", a, b, sarg.parse().unwrap_or(0)),
+            // a loan against a region: "bpledge" region, term, "lender,amount (tenths of a % of GDP)"
+            "bpledge" => {
+                let mut it = sarg.split(',').map(|x| x.trim().parse::<i64>().unwrap_or(0));
+                let (l, v) = (it.next().unwrap_or(-1), it.next().unwrap_or(0));
+                if l >= 0 {
+                    self.s.pledge_loan(a as usize, l as u16, v, b);
+                }
+            }
+            // what a region holds, for the pledge map: "pledgeinfo" region
+            "pledgeinfo" => {
+                let r = a as usize;
+                let s = &self.s;
+                if r >= s.g.owner.len() {
+                    return "{}".into();
+                }
+                let busy = s.bud(s.g.player).map_or(false, |b| b.loans.iter().any(|l| l.region == r as i64)) || s.g.conc.iter().any(|c| c[0] == r as i64);
+                return json!({"name":s.rn[r],"pop":fmt_n(s.g.pop[r]),"gdp":format!("${}", fmt(s.g.gdp[r])),"rent":format!("${}", fmt(s.g.rva.get(r).copied().unwrap_or(0.0) * 0.5)),
+                    "income":format!("${} в год", fmt(s.pledge_income(r))),"limit":format!("${}", fmt(s.pledge_limit(r))),"limv":s.pledge_limit(r),"busy":busy,
+                    "res":self.reserves_json(r),"deps":self.deposits_json(r)}).to_string();
+            }
             "brepayloan" => self.s.budget_cmd("repayloan", a, 0),
             "bdefault" => self.s.budget_cmd("default", a, 0),
             "pcsign" => {
