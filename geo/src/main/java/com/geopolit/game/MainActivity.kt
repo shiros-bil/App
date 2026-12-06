@@ -584,26 +584,89 @@ class MainActivity : Activity() {
         }
         tileGrid(k, cells, if (gridCols() >= 3) 3 else 2)
     }
-    // a ring with its legend, from [name, value] pairs
-    private fun ringCard(k: LinearLayout, arr: JSONArray, total: String, sub: String) {
-        val vals = (0 until arr.length()).map { arr.getJSONArray(it).optDouble(1).coerceAtLeast(0.0) }
-        val sum = vals.sum().takeIf { it > 0 } ?: 1.0
-        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        r.addView(DonutView(this, vals, total, sub), LinearLayout.LayoutParams(u.dp(150), u.dp(150)))
-        val leg = u.col().apply { setPadding(u.dp(16), 0, 0, 0) }
-        for (i in 0 until arr.length()) {
-            val v = vals[i]
-            if (v / sum < 0.004) continue
-            leg.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, u.dp(3), 0, u.dp(3))
-                addView(View(this@MainActivity).apply { background = u.bg(RING[i % RING.size], 3f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(10), u.dp(10)))
+    // which ring legends are open past their top lines (by their caption)
+    private val ringOpen = HashSet<String>()
+    // a ring with a short legend, from [name, value] pairs: the biggest parts first, each a line with its colour,
+    // a bar of its share, the share and (money) the sum; the small rest folded into one line that opens
+    private fun ringCard(k: LinearLayout, arr: JSONArray, total: String, sub: String, amounts: Boolean = false, top: Int = 6, ring: Int = 150) {
+        val all = (0 until arr.length()).map { Pair(arr.getJSONArray(it).optString(0), arr.getJSONArray(it).optDouble(1).coerceAtLeast(0.0)) }
+        val sum = all.sumOf { it.second }.takeIf { it > 0 } ?: 1.0
+        val items = all.filter { it.second / sum >= 0.004 }.sortedByDescending { it.second }
+        val open = sub in ringOpen
+        val shown = if (open || items.size <= top + 1) items.size else top
+        val rest = items.drop(shown)
+        // the ring: the shown parts in their colours, the folded rest as one grey arc
+        val vals = items.take(shown).map { it.second } + listOfNotNull(rest.sumOf { it.second }.takeIf { rest.isNotEmpty() })
+        val cols = items.take(shown).indices.map { RING[it % RING.size] } + listOfNotNull(Color.rgb(70, 82, 108).takeIf { rest.isNotEmpty() })
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+        r.addView(DonutView(this, vals, total, sub, cols), LinearLayout.LayoutParams(u.dp(ring), u.dp(ring)))
+        val leg = u.col().apply { setPadding(u.dp(14), 0, 0, 0) }
+        val mx = items.firstOrNull()?.second ?: 1.0
+        fun line(name: String, v: Double, col: Int, bold: Boolean = false) = u.col().apply {
+            setPadding(0, u.dp(4), 0, u.dp(4))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(View(this@MainActivity).apply { background = u.bg(col, 3f, Color.TRANSPARENT) }, LinearLayout.LayoutParams(u.dp(9), u.dp(9)))
                 addView(u.space(8, 1))
-                addView(u.text(arr.getJSONArray(i).optString(0), 12.5f, C.TXT).apply { maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(u.text(String.format(java.util.Locale.US, "%.0f%%", v / sum * 100), 12.5f, C.MUT, true))
+                addView(u.text(name, 12.5f, if (bold) C.MUT else C.TXT, bold).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (amounts) addView(u.text(money(v), 11.5f, C.MUT).apply { setPadding(u.dp(8), 0, u.dp(8), 0) })
+                addView(u.text(String.format(java.util.Locale.US, "%.0f%%", v / sum * 100), 12.5f, C.TXT, true).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(u.dp(38), -2))
             })
+            addView(BarView(this@MainActivity, (v / mx).coerceIn(0.0, 1.0), col), LinearLayout.LayoutParams(-1, u.dp(3)).apply { setMargins(u.dp(17), u.dp(4), 0, 0) })
         }
+        for ((i, it) in items.take(shown).withIndex()) leg.addView(line(it.first, it.second, RING[i % RING.size]))
+        if (rest.isNotEmpty()) leg.addView(line("Ещё ${rest.size} — показать", rest.sumOf { it.second }, Color.rgb(70, 82, 108), true).apply {
+            contentDescription = "ring_more_$sub"; setOnClickListener { ringOpen.add(sub); fillState() }
+        })
+        else if (open && items.size > top + 1) leg.addView(u.text("Свернуть", 12f, C.ACC, true).apply {
+            setPadding(u.dp(17), u.dp(6), 0, u.dp(2)); contentDescription = "ring_less_$sub"; setOnClickListener { ringOpen.remove(sub); fillState() }
+        })
         r.addView(leg, LinearLayout.LayoutParams(0, -2, 1f))
         k.addView(r)
+    }
+    // the year's budget at a glance: what comes in, what goes out and the gap between, then the two rings side by
+    // side (one under the other on a narrow screen)
+    private fun budgetRings(c: LinearLayout, r: JSONObject) {
+        val rev = r.optJSONArray("rev") ?: JSONArray(); val exp = r.optJSONArray("exp") ?: JSONArray()
+        fun tot(a: JSONArray) = (0 until a.length()).sumOf { a.getJSONArray(it).optDouble(1).coerceAtLeast(0.0) }
+        val rs = tot(rev); val es = tot(exp); val gap = rs - es
+        val k = card(c, "Годовой бюджет")
+        // the balance: two numbers, the gap, and a bar of income against spending
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        fun stat(label: String, v: String, col: Int) = u.col().apply {
+            addView(u.text(label, 11.5f, C.MUT)); addView(u.text(v, 17f, col, true))
+        }
+        head.addView(stat("Доходы", money(rs), C.GOOD), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(stat("Расходы", money(es), Color.rgb(255, 140, 120)), LinearLayout.LayoutParams(0, -2, 1f))
+        val ok = gap >= 0
+        head.addView(u.col().apply {
+            gravity = Gravity.CENTER
+            setPadding(u.dp(14), u.dp(6), u.dp(14), u.dp(6))
+            background = u.bg(if (ok) Color.argb(36, 63, 208, 122) else Color.argb(46, 230, 80, 70), 12f, Color.TRANSPARENT)
+            addView(u.text(if (ok) "Профицит" else "Дефицит", 11f, C.MUT).apply { gravity = Gravity.CENTER })
+            addView(u.text((if (ok) "+" else "−") + money(Math.abs(gap)), 15f, if (ok) C.GOOD else Color.rgb(255, 130, 110), true).apply { gravity = Gravity.CENTER })
+            if (rs > 0) addView(u.text(String.format(java.util.Locale.US, "%.0f%% доходов", Math.abs(gap) / rs * 100), 10.5f, C.MUT).apply { gravity = Gravity.CENTER })
+        }, LinearLayout.LayoutParams(-2, -2))
+        k.addView(head)
+        val mxs = maxOf(rs, es, 1.0)
+        k.addView(BarView(this, rs / mxs, C.GOOD), LinearLayout.LayoutParams(-1, u.dp(6)).apply { topMargin = u.dp(10) })
+        k.addView(BarView(this, es / mxs, Color.rgb(255, 140, 120)), LinearLayout.LayoutParams(-1, u.dp(6)).apply { topMargin = u.dp(4); bottomMargin = u.dp(14) })
+        val wide = root.width > u.dp(900)
+        val box = LinearLayout(this).apply { orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
+        fun side(title: String) = u.col().apply {
+            background = u.bg(SCARD2, 14f, Color.TRANSPARENT); setPadding(u.dp(14), u.dp(12), u.dp(14), u.dp(12))
+            addView(u.text(title, 13f, C.TXT, true).apply { setPadding(0, 0, 0, u.dp(10)) })
+        }
+        val a = side("Откуда деньги"); ringCard(a, rev, money(rs), "доходы", amounts = true, top = 5, ring = 116)
+        val b = side("Куда уходят"); ringCard(b, exp, money(es), "расходы", amounts = true, top = 5, ring = 116)
+        if (wide) {
+            box.addView(a, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = u.dp(6) })
+            box.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = u.dp(6) })
+        } else {
+            box.addView(a, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = u.dp(10) })
+            box.addView(b, LinearLayout.LayoutParams(-1, -2))
+        }
+        k.addView(box)
     }
     // two-by-two charts of monthly series: (title, series, colour, formatter)
     private fun chartsCard(c: LinearLayout, title: String, items: List<Triple<String, List<Double>, Pair<Int, (Double) -> String>>>) {
@@ -1033,12 +1096,7 @@ class MainActivity : Activity() {
         }
         body.optJSONArray("kpi")?.let { tiles(c, it) }
         lines(card(c, "Государство"), body.optJSONArray("rows") ?: JSONArray())
-        body.optJSONObject("ring")?.let { r ->
-            val k = card(c, "Годовой бюджет", "откуда деньги и куда уходят")
-            ringCard(k, r.optJSONArray("rev") ?: JSONArray(), r.optString("rsum"), "доходы")
-            k.addView(View(this).apply { setBackgroundColor(SLINE) }, LinearLayout.LayoutParams(-1, 1).apply { setMargins(0, u.dp(12), 0, u.dp(12)) })
-            ringCard(k, r.optJSONArray("exp") ?: JSONArray(), r.optString("esum"), "расходы")
-        }
+        body.optJSONObject("ring")?.let { budgetRings(c, it) }
         val h = body.optJSONObject("hist")
         chartsCard(c, "Динамика", listOf(
             Triple("ВВП", series(h, "gdp"), Pair(Color.rgb(63, 208, 122), { v: Double -> money(v) })),
@@ -1243,7 +1301,7 @@ class MainActivity : Activity() {
                 val ring = JSONArray()
                 for (i in 0 until taxes.length()) { val t = taxes.getJSONObject(i); ring.put(JSONArray().put(t.optString("name")).put(t.optDouble("val"))) }
                 val k0 = card(c, "Откуда налоги", "налоговая нагрузка " + pctf(bud.optDouble("burden")) + " ВВП")
-                ringCard(k0, ring, money(bud.optDouble("revv")), "доходы")
+                ringCard(k0, ring, money(bud.optDouble("revv")), "доходы ", amounts = true)
                 note(c, "Нажмите на налог, чтобы изменить ставку. Цвет: зелёный — мягко, красный — душит экономику и злит людей")
                 for ((grp, items) in grouped(taxes)) {
                     val k = card(c, grp)
@@ -1259,7 +1317,7 @@ class MainActivity : Activity() {
                 val sp = bud.optJSONArray("spend") ?: JSONArray()
                 val ring = JSONArray()
                 for (i in 0 until sp.length()) { val t = sp.getJSONObject(i); ring.put(JSONArray().put(t.optString("name")).put(t.optDouble("val"))) }
-                ringCard(card(c, "Куда уходят деньги"), ring, money(bud.optDouble("expv")), "расходы")
+                ringCard(card(c, "Куда уходят деньги"), ring, money(bud.optDouble("expv")), "расходы ", amounts = true)
                 note(c, "Нажмите на статью, чтобы изменить её долю в ВВП. Полоска — уровень против обычного для страны вашего богатства: красная — недофинансировано. Пенсии, пособия, школы и медицину удобнее задавать на человека во вкладке «Соцполитика»")
                 val order = listOf("Безопасность и управление", "Образование и наука", "Здоровье и соцзащита", "Инфраструктура", "Экономика и прочее")
                 for ((grp, items) in grouped(sp).sortedBy { order.indexOf(it.first) }) {

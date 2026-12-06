@@ -15,7 +15,7 @@ val RING = intArrayOf(
 )
 
 // a ring (donut) of shares with the total in the middle
-class DonutView(ctx: Context, private val values: List<Double>, private val center: String, private val sub: String) : View(ctx) {
+class DonutView(ctx: Context, private val values: List<Double>, private val center: String, private val sub: String, private val colors: List<Int>? = null) : View(ctx) {
     private val d = ctx.resources.displayMetrics.density
     private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 16f * d; strokeCap = Paint.Cap.BUTT }
     private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(238, 243, 255); textAlign = Paint.Align.CENTER; isFakeBoldText = true; textSize = 15f * d }
@@ -29,10 +29,14 @@ class DonutView(ctx: Context, private val values: List<Double>, private val cent
         for ((i, v) in values.withIndex()) {
             val sw = (v / tot * 360.0).toFloat()
             if (sw <= 0f) continue
-            arc.color = RING[i % RING.size]
+            arc.color = colors?.getOrNull(i) ?: RING[i % RING.size]
             c.drawArc(r, a, maxOf(sw - 1.2f, 0.5f), false, arc)
             a += sw
         }
+        // the total shrinks to fit inside a small ring
+        txt.textSize = 15f * d
+        val room = s - arc.strokeWidth * 2 - 14 * d
+        if (txt.measureText(center) > room) txt.textSize *= room / txt.measureText(center)
         c.drawText(center, width / 2f, height / 2f + 2 * d, txt)
         c.drawText(sub, width / 2f, height / 2f + 16 * d, small)
     }
