@@ -1086,7 +1086,6 @@ class MainActivity : Activity() {
                     setPadding(u.dp(4), u.dp(5), u.dp(4), u.dp(5))
                     addView(u.icon(b.optString("icon"), if (on) C.GOLD else C.MUT, 22))
                     addView(u.text(b.optString("name"), 11.5f, if (on) Color.WHITE else C.TXT, on).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; gravity = Gravity.CENTER })
-                    addView(u.text("${b.optInt("lvl")}/${b.optInt("max")}", 10f, C.MUT).apply { gravity = Gravity.CENTER })
                 }, FrameLayout.LayoutParams(-1, -1))
                 // how many of its technologies are being researched
                 if (act > 0) addView(u.text("$act", 10.5f, Color.rgb(30, 22, 4), true).apply {
@@ -1102,21 +1101,18 @@ class MainActivity : Activity() {
         val b = br.getJSONObject(resBranch)
         val k = b.optInt("k")
         val subs = b.optJSONArray("subs") ?: JSONArray()
-        // the science money (the budget line, − / +), what the running projects take of the year's money, the
-        // education bonus
+        // the science money (set in the budget, shown here) and what the running projects take of the year's money
         val bar2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(u.dp(14), u.dp(7), u.dp(14), u.dp(7))
             setBackgroundColor(Color.rgb(13, 19, 35))
         }
         bar2.addView(u.text("Наука", 12f, C.MUT), LinearLayout.LayoutParams(-2, -2).apply { rightMargin = u.dp(8) })
-        bar2.addView(stepBtn("−", "res_sci_minus") { stateCmd("bspend", 13L, -1L) }, LinearLayout.LayoutParams(u.dp(32), u.dp(30)))
         bar2.addView(u.col().apply {
             gravity = Gravity.CENTER
             addView(u.text("${sci.optString("pct")} ВВП", 13f, C.TXT, true).apply { gravity = Gravity.CENTER })
             addView(u.text(sci.optString("money"), 10.5f, C.GOOD).apply { gravity = Gravity.CENTER })
         }, LinearLayout.LayoutParams(u.dp(104), -2))
-        bar2.addView(stepBtn("+", "res_sci_plus") { stateCmd("bspend", 13L, 1L) }, LinearLayout.LayoutParams(u.dp(32), u.dp(30)))
         val n = (body.optJSONArray("projects") ?: JSONArray()).length()
         val load = sci.optDouble("load", 0.0)
         bar2.addView(u.col().apply {
@@ -1125,9 +1121,6 @@ class MainActivity : Activity() {
                 12f, if (n == 0) Color.rgb(255, 150, 120) else C.TXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
             addView(BarView(this@MainActivity, load.coerceIn(0.0, 1.0), if (load > 1.0) Color.rgb(255, 130, 120) else C.GOLD), LinearLayout.LayoutParams(-1, u.dp(5)).apply { topMargin = u.dp(5) })
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        bar2.addView(u.text("🎓 образование ${sci.optString("edu")}", 11.5f, C.GOOD, true).apply {
-            setPadding(u.dp(10), u.dp(5), u.dp(10), u.dp(5)); background = u.bg(Color.argb(30, 63, 208, 122), 12f, Color.TRANSPARENT)
-        })
         page.addView(bar2, LinearLayout.LayoutParams(-1, -2))
         // the tree fills the rest; the zoom buttons sit in its corner
         val area = FrameLayout(this)

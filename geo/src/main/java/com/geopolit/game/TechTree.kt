@@ -70,7 +70,8 @@ class TechTreeView(
     }
     private val contentW get() = pad * 2 + subs.length() * colW - (colW - nodeW)
     private val contentH get() = headH + pad + rows * rowH + pad
-    private val minSc get() = minOf(1f, minOf(width / contentW, height / contentH) * 0.98f).coerceAtLeast(0.15f)
+    // zoomed out the branch fills the width and scrolls down (fitting all of its height made it a thin strip)
+    private val minSc get() = minOf(1f, width / contentW).coerceAtLeast(0.3f)
     private fun clamp() {
         sc = sc.coerceIn(minSc, 1.8f)
         val w = contentW * sc; val h = contentH * sc
@@ -85,7 +86,7 @@ class TechTreeView(
         oy = -((headH + pad + r * rowH) * sc - height / 3f)
         clamp()
     }
-    // the whole branch on the screen
+    // zoomed all the way out: the branch across the whole width
     fun fitAll() { sc = minSc; clamp(); onMove(ox, oy, sc); invalidate() }
     // zoom around the middle of the view
     fun zoomBy(f: Float) {

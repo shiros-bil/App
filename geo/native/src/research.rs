@@ -1434,32 +1434,7 @@ impl Sim {
                 r.pts[b] = 0.0;
             }
         }
-        // a new game (or one before projects): the cheapest open technology of every branch, then more of the
-        // cheapest while the year's money has room (eight at most)
-        if self.g.res[p as usize].proj.is_empty() {
-            let mut open: Vec<(usize, usize, f64)> = (0..NB)
-                .filter(|&b| b != B_NUKE || self.g.res[p as usize].tot(B_NUKE) > 0)
-                .flat_map(|b| (0..BRANCHES[b].subs.len()).map(move |s| (b, s)))
-                .filter(|&(b, s)| self.tech_blocked(p, b, s).is_none())
-                .filter_map(|(b, s)| self.tech_price(p, b, s).map(|c| (b, s, c)))
-                .collect();
-            open.sort_by(|a, c| a.2.partial_cmp(&c.2).unwrap_or(std::cmp::Ordering::Equal));
-            for b in 0..NB {
-                if let Some(&(_, s, _)) = open.iter().find(|x| x.0 == b) {
-                    if self.can_start(b, s) {
-                        self.g.res[p as usize].proj.push([b as u8, s as u8]);
-                    }
-                }
-            }
-            for (b, s, _) in open {
-                if self.g.res[p as usize].proj.len() >= 8 {
-                    break;
-                }
-                if self.can_start(b, s) {
-                    self.g.res[p as usize].proj.push([b as u8, s as u8]);
-                }
-            }
-        }
+        // a new game starts with nothing being researched: the player picks every technology
     }
     // the year's science money, and what the running projects take of it (the sum of their prices)
     pub fn sci_capacity(&self) -> (f64, f64) {
@@ -1481,7 +1456,7 @@ impl Sim {
         r.proj.is_empty() || used + price <= year * 1.0001
     }
     // a month of the player's projects: the money split in proportion to their prices (all advance at the same
-    // pace: a year when the money is just enough); a finished direction goes on to its next technology if it can
+    // pace: a year when the money is just enough); a finished technology frees its slot
     pub fn player_research(&mut self, money: f64) {
         self.player_res_ready();
         let p = self.g.player;
@@ -1495,24 +1470,22 @@ impl Sim {
         for (i, x) in proj.iter().enumerate() {
             let (b, s) = (x[0] as usize, x[1] as usize);
             self.g.res[p as usize].sp[b][s] += money * prices[i] / total;
-            for _ in 0..4 {
-                if self.tech_blocked(p, b, s).is_some() {
-                    break;
+            // one technology at a time: once done, the direction leaves its slot (nothing goes on by itself)
+            if self.tech_blocked(p, b, s).is_none() {
+                if let Some(price) = self.tech_price(p, b, s) {
+                    if self.g.res[p as usize].sp[b][s] >= price {
+                        self.g.res[p as usize].sp[b][s] -= price;
+                        let k = self.g.res[p as usize].lv[b][s];
+                        self.g.res[p as usize].disc.retain(|d| !(d.0 as usize == b && d.1 as usize == s && d.2 <= k));
+                        self.tech_done(p, b, s);
+                        advanced.push(*x);
+                    }
                 }
-                let Some(price) = self.tech_price(p, b, s) else { break };
-                if self.g.res[p as usize].sp[b][s] < price {
-                    break;
-                }
-                self.g.res[p as usize].sp[b][s] -= price;
-                let k = self.g.res[p as usize].lv[b][s];
-                self.g.res[p as usize].disc.retain(|d| !(d.0 as usize == b && d.1 as usize == s && d.2 <= k));
-                self.tech_done(p, b, s);
-                advanced.push(*x);
             }
         }
         // finished directions, ones now waiting for another branch, and ones whose next technology the year's
         // money no longer covers (with the others running) leave their slot; the dearest go first
-        let mut gone: Vec<[u8; 2]> = self.g.res[p as usize].proj.iter().filter(|x| self.next_tech(p, x[0] as usize, x[1] as usize).is_none() || self.tech_blocked(p, x[0] as usize, x[1] as usize).is_some()).cloned().collect();
+        let mut gone: Vec<[u8; 2]> = self.g.res[p as usize].proj.iter().filter(|x| advanced.contains(x) || self.next_tech(p, x[0] as usize, x[1] as usize).is_none() || self.tech_blocked(p, x[0] as usize, x[1] as usize).is_some()).cloned().collect();
         let (year, _) = self.sci_capacity();
         let mut left: Vec<([u8; 2], f64)> = self.g.res[p as usize].proj.iter().filter(|x| !gone.contains(x)).map(|x| (*x, self.tech_price(p, x[0] as usize, x[1] as usize).unwrap_or(0.0))).collect();
         left.sort_by(|a, c| a.1.partial_cmp(&c.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -1520,7 +1493,7 @@ impl Sim {
         for (i, (x, c)) in left.iter().enumerate() {
             // (a project the player started alone above the money keeps going; one that just moved on to a
             // dearer technology goes on only if the money covers it)
-            if (i > 0 || advanced.contains(x)) && used + c > year * 1.0001 {
+            if i > 0 && used + c > year * 1.0001 {
                 gone.push(*x);
             } else {
                 used += c;
